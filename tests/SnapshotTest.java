@@ -70,6 +70,23 @@ public class SnapshotTest{
   byte[] eqChanged=original.clone();putDoubleBE(eqChanged,9726+50,141.0);
   String eqDiff=Snapshot.compare(original,eqChanged);
   if(!eqDiff.contains("PEQ B1: 140.000 → 141.000 Hz"))throw new AssertionError("PEQ change not reported: "+eqDiff);
+  if(!eqDiff.contains("BIN F/Q/G: 0x2630/0x2638/0x2640"))
+   throw new AssertionError("PEQ field offsets missing: "+eqDiff);
+  byte[] qChanged=original.clone();
+  putDoubleBE(qChanged,4610+58,4.80033);
+  putDoubleBE(qChanged,5889+58,4.80033);
+  String qDiff=Snapshot.compare(qChanged,original);
+  if(count(qDiff,"Q 4.80033 → 4.362")!=2||count(qDiff,"PEQ B1:")!=2)
+   throw new AssertionError("Expected both synthetic output B1 Q differences: "+qDiff);
+  byte[] unknownEqHeader=original.clone();
+  unknownEqHeader[126+24]=9;
+  byte[] unknownEqAddress=original.clone();
+  unknownEqAddress[9726+27+14*48]^=1;
+  if(Snapshot.channels(unknownEqHeader)[0].eqLayoutRecognized||Snapshot.channels(unknownEqAddress)[12].eqLayoutRecognized)
+   throw new AssertionError("Plausible PEQ values cannot override an unfamiliar header or slot address");
+  if(!Snapshot.compare(original,unknownEqAddress).contains("PEQ-поля второго BIN не распознаны")
+    ||!Snapshot.compare(unknownEqAddress,original).contains("PEQ-поля первого BIN не распознаны"))
+   throw new AssertionError("Unrecognized PEQ layout must be reported in either comparison direction");
   byte[] filterChanged=original.clone();putDoubleBE(filterChanged,4610+832,66.0);
   String filterDiff=Snapshot.compare(original,filterChanged);
   if(!filterDiff.contains("Filter frequency candidates A/B: 65.000/200.000 → 66.000/200.000 Hz"))
@@ -87,6 +104,8 @@ public class SnapshotTest{
   byte[] unknownFilter=original.clone();putDoubleBE(unknownFilter,4610+832,Double.NaN);
   if(Snapshot.channels(unknownFilter)[8].hasFilterFrequencyCandidates)
    throw new AssertionError("Unknown filter candidate should be skipped");
+  if(!Snapshot.compare(original,unknownFilter).contains("Частоты фильтров второго BIN не распознаны"))
+   throw new AssertionError("Unrecognized filter layout must be reported");
   if(!Snapshot.describe(unknownFilter).contains("PEQ-кандидат"))
    throw new AssertionError("Unknown filter candidate should not block PEQ decoding");
   System.out.println("PASS: captured 15005-byte replay, 18 channels, 16 delay raw records, 10/15 EQ-like slots, filter-frequency candidates, EQ/delay/filter diff and unknown-layout rejection");

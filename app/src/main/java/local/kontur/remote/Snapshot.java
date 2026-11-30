@@ -7,6 +7,7 @@ public final class Snapshot {
  private static final int[] OFF={126,684,1242,1800,2358,2916,3474,4032,4610,5889,7168,8447,9726,11005,12284,13563,14842,14933};
  private static final int[] GAIN={0x44f5,0x44f9,0x44fd,0x4501,0x4505,0x4509,0x450d,0x4511,0x4561,0x455d,0x4559,0x4555,0x4551,0x454d,0x4549,0x4545,0x4521,0x451d};
  private static final int[] MUTE={0x44d5,0x44d9,0x44dd,0x44e1,0x44e5,0x44e9,0x44ed,0x44f1,0x4525,0x4529,0x452d,0x4531,0x4535,0x4539,0x453d,0x4541,0x4515,0x4519};
+ private static final int EQ_RECORD_START=26, EQ_RECORD_SIZE=48, EQ_FREQUENCY_OFFSET=24;
  private Snapshot(){}
  static int u(byte[] b,int i){return b[i]&255;}
  static int id(byte[] b,int i){return (u(b,i)<<8)|u(b,i+1);}
@@ -25,6 +26,10 @@ public final class Snapshot {
   public final double frequencyHz,q,gainDb;
   private EqBand(int number,double frequencyHz,double q,double gainDb){
    this.number=number;this.frequencyHz=frequencyHz;this.q=q;this.gainDb=gainDb;
+  }
+  private boolean differsFrom(EqBand other){
+   return Double.compare(frequencyHz,other.frequencyHz)!=0
+     ||Double.compare(q,other.q)!=0||Double.compare(gainDb,other.gainDb)!=0;
   }
   public boolean matchesNeutralPattern(){
    return Math.abs(frequencyHz-1000.0)<0.000001&&Math.abs(q-4.362)<0.000001&&Math.abs(gainDb)<0.000001;
@@ -58,9 +63,18 @@ public final class Snapshot {
    int expectedDelayAddress=(i<8?0x0048:0x0548)+(i<8?i:i-8);
    boolean hasDelay=i<16&&u(b,p+10)==0x04&&id(b,p+12)==expectedDelayAddress;
    long delay=hasDelay?value(b,p+14):0;int delayAddress=hasDelay?expectedDelayAddress:-1;
-   EqBand[] eq=new EqBand[i<8?10:i<16?15:0];boolean eqLayoutRecognized=eq.length>0;
-   for(int k=0;k<eq.length;k++){
-    int at=p+50+k*48;
+   int eqSlots=i<8?10:i<16?15:0;
+   EqBand[] eq=new EqBand[eqSlots];
+   boolean eqLayoutRecognized=eqSlots>0&&u(b,p+22)==0x05&&id(b,p+23)==eqSlots;
+   // The captured input addresses increase by channel, while output addresses decrease.
+   int firstEqAddress=i<8?0x0050+50*i:0x04fd-75*(i-8);
+   for(int k=0;eqLayoutRecognized&&k<eqSlots;k++){
+    int record=p+EQ_RECORD_START+k*EQ_RECORD_SIZE;
+    if(id(b,record)!=firstEqAddress+5*k){
+     eqLayoutRecognized=false;
+     break;
+    }
+    int at=record+EQ_FREQUENCY_OFFSET;
     double frequency=doubleBE(b,at),q=doubleBE(b,at+8),gain=doubleBE(b,at+16);
     if(!Double.isFinite(frequency)||frequency<0||frequency>96000||!Double.isFinite(q)||q<0||q>1000||!Double.isFinite(gain)||Math.abs(gain)>100){
      eqLayoutRecognized=false;break;
@@ -127,28 +141,38 @@ public final class Snapshot {
    boolean gainChanged=x.gainRaw!=y.gainRaw,muteChanged=x.muteRaw!=y.muteRaw;
    boolean delayChanged=x.hasDelay&&y.hasDelay&&x.delayRaw!=y.delayRaw;
    boolean eqChanged=false;
+   boolean eqLayoutChanged=x.eqLayoutRecognized!=y.eqLayoutRecognized;
+   boolean filterLayoutChanged=x.hasFilterFrequencyCandidates!=y.hasFilterFrequencyCandidates;
    boolean filterChanged=x.hasFilterFrequencyCandidates&&y.hasFilterFrequencyCandidates&&
      (Double.compare(x.filterFrequencyAHz,y.filterFrequencyAHz)!=0||Double.compare(x.filterFrequencyBHz,y.filterFrequencyBHz)!=0);
    for(int k=0;k<Math.min(x.eqBands.length,y.eqBands.length);k++){
     EqBand e=x.eqBands[k],n=y.eqBands[k];
-    if(Double.compare(e.frequencyHz,n.frequencyHz)!=0||Double.compare(e.q,n.q)!=0||Double.compare(e.gainDb,n.gainDb)!=0){eqChanged=true;break;}
+    if(e.differsFrom(n)){eqChanged=true;break;}
    }
-   if(gainChanged||muteChanged||delayChanged||eqChanged||filterChanged){
+   if(gainChanged||muteChanged||delayChanged||eqChanged||filterChanged||eqLayoutChanged||filterLayoutChanged){
     changes++;
-    s.append(y.name).append(": ");
+    s.append(y.group).append(" / ").append(y.name).append(": ");
     if(gainChanged)s.append(String.format(Locale.ROOT,"gain %.2f → %.2f дБ; ",x.gainDb,y.gainDb));
     if(muteChanged)s.append("Mute raw ").append(x.muteRaw).append(" → ").append(y.muteRaw).append("; ");
     if(delayChanged)s.append("Delay raw ").append(x.delayRaw).append(" → ").append(y.delayRaw).append(" (единица не подтверждена); ");
     if(filterChanged)s.append(String.format(Locale.ROOT,"Filter frequency candidates A/B: %.3f/%.3f → %.3f/%.3f Hz (HPF/LPF mapping unknown); ",x.filterFrequencyAHz,x.filterFrequencyBHz,y.filterFrequencyAHz,y.filterFrequencyBHz));
+    if(eqLayoutChanged)
+     s.append(x.eqLayoutRecognized?"PEQ-поля второго BIN не распознаны; ":"PEQ-поля первого BIN не распознаны; ");
+    if(filterLayoutChanged)
+     s.append(x.hasFilterFrequencyCandidates?"Частоты фильтров второго BIN не распознаны; ":"Частоты фильтров первого BIN не распознаны; ");
     for(int k=0;k<Math.min(x.eqBands.length,y.eqBands.length);k++){
      EqBand e=x.eqBands[k],n=y.eqBands[k];
-     if(Double.compare(e.frequencyHz,n.frequencyHz)!=0||Double.compare(e.q,n.q)!=0||Double.compare(e.gainDb,n.gainDb)!=0)
-      s.append(String.format(Locale.ROOT,"PEQ B%d: %.3f → %.3f Hz; Q %.3f → %.3f; gain %.2f → %.2f дБ; ",k+1,e.frequencyHz,n.frequencyHz,e.q,n.q,e.gainDb,n.gainDb));
+     if(e.differsFrom(n)){
+      int frequencyOffset=OFF[i]+EQ_RECORD_START+k*EQ_RECORD_SIZE+EQ_FREQUENCY_OFFSET;
+      s.append(String.format(Locale.ROOT,"PEQ B%d: %.3f → %.3f Hz; Q %s → %s; gain %.2f → %.2f дБ; BIN F/Q/G: 0x%04X/0x%04X/0x%04X; ",
+        k+1,e.frequencyHz,n.frequencyHz,Double.toString(e.q),Double.toString(n.q),e.gainDb,n.gainDb,
+        frequencyOffset,frequencyOffset+8,frequencyOffset+16));
+     }
     }
     s.append("\n");
    }
   }
-  if(changes==0)s.append("Gain, Mute и известные raw-поля Delay совпадают. Остальные параметры пока не декодируются.\n");
+  if(changes==0)s.append("Среди полей, распознанных в обоих BIN, различий нет.\n");
   s.append(rawDiff(original,now));
   return s.toString();
  }

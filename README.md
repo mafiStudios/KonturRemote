@@ -1,8 +1,8 @@
-# Kontur Remote 1.2.4
+# Kontur Remote 1.2.5
 
 Диагностическая версия: Wi-Fi без интернета, TCP 7001, отдельные соединения для определения модели и чтения настроек (как в успешных тестах Termux). Проверяется CRC каждого блока, идентичные повторы пропускаются с ACK, при CRC/сетевой ошибке вся операция повторяется до трёх раз. Экспорт полного BIN через Android, копирование журнала. BIN — снимок, а не проверенный формат восстановления. Никаких команд изменения звука.
 
-GitHub Actions: Build Android APK, artifact KonturRemote-1.2.4-APK. Перед тестом остановить музыку и закрыть оригинальное ПО. Сравнить SHA-256 двух чтений. Реальное устройство для этой версии ещё не проверено.
+GitHub Actions: Build Android APK, artifact KonturRemote-1.2.5-APK. Перед тестом остановить музыку и закрыть оригинальное ПО. Сравнить SHA-256 двух чтений. Реальное устройство для этой версии ещё не проверено.
 
 Команды: 0x30 — модель, 0x41 — чтение 15005 байт (30 блоков), 0x24 — опрос (только старый replay). 0x29 и 0x45 пока не разрешены. Проверка работы команд записи требует отдельного теста на A8.
 
@@ -55,3 +55,7 @@ Made provisional decoder fields tolerant: if a delay, PEQ or filter-frequency ca
 ## 1.2.4
 
 Added structured read-only dialogs for decoded channel Gain/Mute/Delay/PEQ/filter-candidate data and the ten preset names. Wi-Fi selection now prefers the Android network with the most-specific non-default route matching the entered DSP IPv4 address; the address field accepts valid numeric IPv4 addresses rather than only 192.168.1.x. The IPv4 parser has regression tests. No DSP write commands or preset switching were enabled.
+
+## 1.2.5
+
+Офлайн-декодер проверяет тип и число PEQ-записей, а также адрес каждого слота по структуре сохранённого обмена. При сравнении BIN отчёт показывает смещения частоты, Q и gain изменившейся полосы, сохраняет точность Q и сообщает, с какой стороны поля PEQ или частоты фильтров не распознаны. Сравнение двух Q на выходах в тесте использует искусственные изменения сохранённого снимка. Частота, Q и gain остаются кандидатной расшифровкой, частоты A/B сохраняют нейтральные обозначения, Mute показывается в сыром виде. Смещения в BIN не являются адресами команд записи.
