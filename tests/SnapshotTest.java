@@ -42,6 +42,8 @@ public class SnapshotTest{
   byte[] changed=original.clone();changed[126+17]=1;
   String diff=Snapshot.compare(original,changed);
   if(!diff.contains("Delay raw 0 → 1"))throw new AssertionError("Delay change not reported: "+diff);
+  if(!diff.contains("0x008F–0x008F (1 байт)"))throw new AssertionError("Raw byte offset missing: "+diff);
+  if(!Snapshot.rawDiff(original,original).contains("отличий нет"))throw new AssertionError("Identical raw diff should be empty");
   byte[] unknown=original.clone();unknown[126+10]=0x05;
   try{Snapshot.describe(unknown);throw new AssertionError("Unknown delay record accepted");}catch(IOException expected){}
   System.out.println("PASS: captured 15005-byte replay, 18 channels, 16 delay raw records, unknown-layout rejection, delay diff");

@@ -11,10 +11,10 @@ import java.util.Date;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
- private static final int SAVE=41, ORIGINAL=42;
+ private static final int SAVE=41, ORIGINAL=42, COMPARE=43;
  private EditText ip;
  private TextView status,log;
- private Button read,save,original;
+ private Button read,save,original,compareFile;
  private byte[] settings;
  private volatile boolean closing;
  public void onCreate(Bundle state){
@@ -25,6 +25,7 @@ public class MainActivity extends Activity {
   read=new Button(this);read.setText("Подключиться и считать настройки");root.addView(read);
   save=new Button(this);save.setText("Экспорт считанного BIN");save.setEnabled(false);root.addView(save);
   original=new Button(this);original.setText("Экспорт исходного снимка ZIP");original.setEnabled(false);root.addView(original);
+  compareFile=new Button(this);compareFile.setText("Сравнить BIN-файл с текущим чтением");compareFile.setEnabled(false);root.addView(compareFile);
   Button preview=new Button(this);preview.setText("Проверить регулировку (офлайн)");root.addView(preview);
   preview.setOnClickListener(v->previewGain());
   Button copy=new Button(this);copy.setText("Скопировать журнал");root.addView(copy);
@@ -32,6 +33,7 @@ public class MainActivity extends Activity {
   ScrollView scroll=new ScrollView(this);log=new TextView(this);log.setTextIsSelectable(true);scroll.addView(log);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);
   read.setOnClickListener(v->start());save.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("application/octet-stream");i.putExtra(Intent.EXTRA_TITLE,"KonturA8_settings.bin");startActivityForResult(i,SAVE);});
   original.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("application/zip");i.putExtra(Intent.EXTRA_TITLE,"KonturA8_ORIGINAL.zip");startActivityForResult(i,ORIGINAL);});
+  compareFile.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("*/*");i.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"application/octet-stream","application/x-binary","application/macbinary"});startActivityForResult(i,COMPARE);});
   try{Backup.load(getFilesDir());original.setEnabled(true);status.setText("Исходный снимок сохранён. Восстановление пока не проверено.");}catch(IOException ignored){}
   copy.setOnClickListener(v->{ClipboardManager cm=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);cm.setPrimaryClip(ClipData.newPlainText("Kontur log",log.getText()));Toast.makeText(this,"Скопировано",Toast.LENGTH_SHORT).show();});
  }
@@ -54,7 +56,7 @@ public class MainActivity extends Activity {
  private void start(){
   String host=ip.getText().toString().trim();
   if(!host.matches("192\\.168\\.1\\.[0-9]{1,3}")||Integer.parseInt(host.substring(host.lastIndexOf('.')+1))>254||host.endsWith(".0")){status.setText("Укажи IP 192.168.1.x");return;}
-  read.setEnabled(false);save.setEnabled(false);settings=null;log.setText("");status.setText("Подключение…");
+  read.setEnabled(false);save.setEnabled(false);compareFile.setEnabled(false);settings=null;log.setText("");status.setText("Подключение…");
   new Thread(()->{
    boolean presetsAvailable=false;
    try{
@@ -105,7 +107,7 @@ public class MainActivity extends Activity {
     try{line(Snapshot.describe(result));if(initial!=null)line(Snapshot.compare(initial,result));}
     catch(IOException unknown){line("Декодирование части настроек недоступно: "+unknown.getMessage());}
     final boolean presetResult=presetsAvailable;
-    runOnUiThread(()->{if(closing)return;settings=result;status.setText(presetResult?"Настройки считаны · список пресетов доступен":"Настройки считаны · список пресетов недоступен");save.setEnabled(true);original.setEnabled(true);read.setEnabled(true);});
+    runOnUiThread(()->{if(closing)return;settings=result;status.setText(presetResult?"Настройки считаны · список пресетов доступен":"Настройки считаны · список пресетов недоступен");save.setEnabled(true);original.setEnabled(true);compareFile.setEnabled(true);read.setEnabled(true);});
     line("========== ИТОГ: ЧТЕНИЕ НАСТРОЕК УСПЕШНО ==========");
    }catch(Exception e){
     String message=e.getClass().getSimpleName()+": "+(e.getMessage()==null?"без дополнительной информации":e.getMessage());
@@ -118,6 +120,21 @@ public class MainActivity extends Activity {
  @Override protected void onActivityResult(int request,int result,Intent data){
   super.onActivityResult(request,result,data);
   if(request==ORIGINAL&&result==RESULT_OK&&data!=null){try{byte[] initial=Backup.load(getFilesDir());try(OutputStream out=getContentResolver().openOutputStream(data.getData())){if(out==null)throw new IOException("Нет файла");Backup.export(out,initial);}Toast.makeText(this,"Исходный ZIP сохранён",Toast.LENGTH_LONG).show();}catch(Exception e){line(e.toString());}}
+  if(request==COMPARE&&result==RESULT_OK&&data!=null){
+   if(settings==null){Toast.makeText(this,"Сначала считай настройки процессора",Toast.LENGTH_LONG).show();return;}
+   try(InputStream in=getContentResolver().openInputStream(data.getData());ByteArrayOutputStream out=new ByteArrayOutputStream()){
+    if(in==null)throw new IOException("Не удалось открыть BIN-файл");
+    byte[] buffer=new byte[4096];int n;
+    while((n=in.read(buffer))!=-1){if(out.size()+n>Protocol.SIZE)throw new IOException("Файл больше "+Protocol.SIZE+" байт");out.write(buffer,0,n);}
+    byte[] reference=out.toByteArray();
+    if(reference.length!=Protocol.SIZE)throw new IOException("Неверный размер BIN: "+reference.length+" байт, ожидалось "+Protocol.SIZE);
+    line("========== СРАВНЕНИЕ ВНЕШНЕГО BIN С ТЕКУЩИМ ==========");
+    line("Файл: "+data.getData());
+    line(Snapshot.compare(reference,settings));
+    line("========== СРАВНЕНИЕ ЗАВЕРШЕНО ==========");
+    Toast.makeText(this,"Сравнение добавлено в журнал",Toast.LENGTH_LONG).show();
+   }catch(Exception e){line("Ошибка сравнения BIN: "+e.getClass().getSimpleName()+": "+e.getMessage());Toast.makeText(this,"Не удалось сравнить BIN: "+e.getMessage(),Toast.LENGTH_LONG).show();}
+  }
   if(request==SAVE&&result==RESULT_OK&&data!=null&&settings!=null){try(OutputStream out=getContentResolver().openOutputStream(data.getData())){if(out==null)throw new IOException("Нет файла");out.write(settings);Toast.makeText(this,"BIN сохранён",Toast.LENGTH_SHORT).show();}catch(Exception e){line(e.toString());}}
  }
  @Override protected void onDestroy(){closing=true;super.onDestroy();}

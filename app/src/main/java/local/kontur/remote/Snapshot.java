@@ -47,6 +47,33 @@ public final class Snapshot {
   }
   return result;
  }
+ public static String rawDiff(byte[] original,byte[] now)throws IOException{
+  if(original==null||now==null||original.length!=Protocol.SIZE||now.length!=Protocol.SIZE)
+   throw new IOException("BIN должен содержать ровно "+Protocol.SIZE+" байт");
+  int changed=0,ranges=0,shown=0;StringBuilder s=new StringBuilder("Побайтовое сравнение: ");
+  for(int i=0;i<original.length;i++)if(original[i]!=now[i])changed++;
+  if(changed==0)return s.append("отличий нет (0 байт).\\n").toString();
+  s.append(changed).append(" изменённых байт.\\n");
+  int i=0;
+  while(i<original.length){
+   if(original[i]==now[i]){i++;continue;}
+   int start=i;while(i<original.length&&original[i]!=now[i])i++;
+   int end=i-1;ranges++;
+   if(shown<40){
+    int length=end-start+1,display=Math.min(length,24);
+    s.append(String.format(Locale.ROOT,"0x%04X–0x%04X (%d байт): OLD ",start,end,length));
+    for(int j=0;j<display;j++)s.append(String.format(Locale.ROOT,"%02X ",original[start+j]&255));
+    if(length>display)s.append("…");
+    s.append(" NEW ");
+    for(int j=0;j<display;j++)s.append(String.format(Locale.ROOT,"%02X ",now[start+j]&255));
+    if(length>display)s.append("…");
+    s.append("\\n");shown++;
+   }
+  }
+  if(ranges>shown)s.append("Ещё диапазонов не показано: ").append(ranges-shown).append(".\\n");
+  s.append("Всего диапазонов: ").append(ranges).append(".\\n");
+  return s.toString();
+ }
  public static String compare(byte[] original,byte[] now)throws IOException{
   Channel[] a=channels(original),b=channels(now);
   StringBuilder s=new StringBuilder("Изменённые параметры каналов:\n");int changes=0;
