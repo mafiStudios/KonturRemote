@@ -23,6 +23,10 @@ public class SnapshotTest{
   if(expectedBlock!=30||offset!=Protocol.SIZE)throw new IOException("Replay snapshot incomplete: "+expectedBlock+" blocks, "+offset+" bytes");
   return data;
  }
+ private static void putDoubleBE(byte[] b,int offset,double value){
+  long bits=Double.doubleToLongBits(value);
+  for(int i=0;i<8;i++)b[offset+i]=(byte)(bits>>>(56-i*8));
+ }
  private static int count(String text,String token){int n=0,p=0;while((p=text.indexOf(token,p))>=0){n++;p+=token.length();}return n;}
  public static void main(String[] args)throws Exception{
   double[] d={0,1.75,2,2.5,2.75,3};long[] v={0x1000000,0x139241a,0x14248f0,0x15561a9,0x15f599a,0x1699c0f};
@@ -38,6 +42,15 @@ public class SnapshotTest{
    if(!channels[i].hasDelay||channels[i].delayRaw!=0)throw new AssertionError("Unexpected delay raw for channel "+i);
   }
   if(channels[16].hasDelay||channels[17].hasDelay)throw new AssertionError("TOSLINK layout incorrectly classified as delay");
+  if(channels[0].eqBands.length!=10||channels[8].eqBands.length!=15||channels[16].eqBands.length!=0)
+   throw new AssertionError("Unexpected PEQ slot counts");
+  Snapshot.EqBand inputBand=channels[0].eqBands[0],outBand=channels[12].eqBands[0],subBand=channels[15].eqBands[0];
+  if(inputBand.frequencyHz!=1000.0||Math.abs(inputBand.q-4.362)>0.000001||inputBand.gainDb!=0.0)
+   throw new AssertionError("Input PEQ neutral pattern mismatch");
+  if(outBand.frequencyHz!=140.0||outBand.q!=5.0||outBand.gainDb!=-9.0)
+   throw new AssertionError("Output PEQ candidate tuple mismatch");
+  if(subBand.frequencyHz!=49.0||Math.abs(subBand.q-1.4)>0.000001||subBand.gainDb!=-7.0)
+   throw new AssertionError("Output 8 PEQ candidate tuple mismatch");
   if(!report.contains("единица не подтверждена"))throw new AssertionError("Delay unit caveat missing");
   byte[] changed=original.clone();changed[126+17]=1;
   String diff=Snapshot.compare(original,changed);
@@ -45,8 +58,11 @@ public class SnapshotTest{
   if(!diff.contains("0x008F–0x008F (1 байт)"))throw new AssertionError("Raw byte offset missing: "+diff);
   if(!diff.contains("[Входы / "))throw new AssertionError("Raw diff channel label missing: "+diff);
   if(!Snapshot.rawDiff(original,original).contains("отличий нет"))throw new AssertionError("Identical raw diff should be empty");
+  byte[] eqChanged=original.clone();putDoubleBE(eqChanged,9726+50,141.0);
+  String eqDiff=Snapshot.compare(original,eqChanged);
+  if(!eqDiff.contains("PEQ B1: 140.000 → 141.000 Hz"))throw new AssertionError("PEQ change not reported: "+eqDiff);
   byte[] unknown=original.clone();unknown[126+10]=0x05;
   try{Snapshot.describe(unknown);throw new AssertionError("Unknown delay record accepted");}catch(IOException expected){}
-  System.out.println("PASS: captured 15005-byte replay, 18 channels, 16 delay raw records, unknown-layout rejection, delay diff");
+  System.out.println("PASS: captured 15005-byte replay, 18 channels, 16 delay raw records, 10/15 EQ-like slots, EQ/delay diff and unknown-layout rejection");
  }
 }

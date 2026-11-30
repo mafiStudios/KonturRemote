@@ -11,10 +11,25 @@ public final class Snapshot {
  static int u(byte[] b,int i){return b[i]&255;}
  static int id(byte[] b,int i){return (u(b,i)<<8)|u(b,i+1);}
  static long value(byte[] b,int i){return ((long)u(b,i)<<24)|((long)u(b,i+1)<<16)|((long)u(b,i+2)<<8)|u(b,i+3);}
+ static double doubleBE(byte[] b,int i){
+  long bits=((long)u(b,i)<<56)|((long)u(b,i+1)<<48)|((long)u(b,i+2)<<40)|((long)u(b,i+3)<<32)
+    |((long)u(b,i+4)<<24)|((long)u(b,i+5)<<16)|((long)u(b,i+6)<<8)|u(b,i+7);
+  return Double.longBitsToDouble(bits);
+ }
  static String name(byte[] b,int i,int n){int end=i;while(end<i+n&&b[end]!=0)end++;return new String(b,i,end-i,Charset.forName("windows-1251")).trim();}
  public static double db(long v){return v==0?Double.NEGATIVE_INFINITY:20*Math.log10(v/16777216.0);}
  public static long encode(double db){if(!Double.isFinite(db)||db< -100||db>18)throw new IllegalArgumentException("Gain outside offline calculation range");return Math.round(16777216.0*Math.pow(10,db/20));}
 
+ public static final class EqBand {
+  public final int number;
+  public final double frequencyHz,q,gainDb;
+  private EqBand(int number,double frequencyHz,double q,double gainDb){
+   this.number=number;this.frequencyHz=frequencyHz;this.q=q;this.gainDb=gainDb;
+  }
+  public boolean matchesNeutralPattern(){
+   return Math.abs(frequencyHz-1000.0)<0.000001&&Math.abs(q-4.362)<0.000001&&Math.abs(gainDb)<0.000001;
+  }
+ }
  public static final class Channel {
   public final String group,name;
   public final long gainRaw;
@@ -23,9 +38,10 @@ public final class Snapshot {
   public final boolean hasDelay;
   public final long delayRaw;
   public final int delayAddress;
-  private Channel(String group,String name,long gainRaw,int muteRaw,boolean hasDelay,long delayRaw,int delayAddress){
+  public final EqBand[] eqBands;
+  private Channel(String group,String name,long gainRaw,int muteRaw,boolean hasDelay,long delayRaw,int delayAddress,EqBand[] eqBands){
    this.group=group;this.name=name;this.gainRaw=gainRaw;this.gainDb=db(gainRaw);this.muteRaw=muteRaw;
-   this.hasDelay=hasDelay;this.delayRaw=delayRaw;this.delayAddress=delayAddress;
+   this.hasDelay=hasDelay;this.delayRaw=delayRaw;this.delayAddress=delayAddress;this.eqBands=eqBands;
   }
  }
  public static Channel[] channels(byte[] b)throws IOException{
@@ -42,8 +58,16 @@ public final class Snapshot {
      throw new IOException("Unknown delay record for channel "+(i+1)+": type=0x"+Integer.toHexString(u(b,p+10))+", address=0x"+Integer.toHexString(id(b,p+12)));
     delay=value(b,p+14);
    }
+   EqBand[] eq=new EqBand[i<8?10:i<16?15:0];
+   for(int k=0;k<eq.length;k++){
+    int at=p+50+k*48;
+    double frequency=doubleBE(b,at),q=doubleBE(b,at+8),gain=doubleBE(b,at+16);
+    if(!Double.isFinite(frequency)||frequency<0||frequency>96000||!Double.isFinite(q)||q<0||q>1000||!Double.isFinite(gain)||Math.abs(gain)>100)
+     throw new IOException("Unknown EQ-like record on channel "+(i+1)+", band "+(k+1));
+    eq[k]=new EqBand(k+1,frequency,q,gain);
+   }
    String group=i<8?"Входы":i<16?"Выходы":"TOSLINK";
-   result[i]=new Channel(group,name(b,p-43,32),value(b,p+4),u(b,p-5),hasDelay,delay,delayAddress);
+   result[i]=new Channel(group,name(b,p-43,32),value(b,p+4),u(b,p-5),hasDelay,delay,delayAddress,eq);
   }
   return result;
  }
@@ -93,12 +117,22 @@ public final class Snapshot {
    Channel x=a[i],y=b[i];
    boolean gainChanged=x.gainRaw!=y.gainRaw,muteChanged=x.muteRaw!=y.muteRaw;
    boolean delayChanged=x.hasDelay&&y.hasDelay&&x.delayRaw!=y.delayRaw;
-   if(gainChanged||muteChanged||delayChanged){
+   boolean eqChanged=false;
+   for(int k=0;k<Math.min(x.eqBands.length,y.eqBands.length);k++){
+    EqBand e=x.eqBands[k],n=y.eqBands[k];
+    if(Double.compare(e.frequencyHz,n.frequencyHz)!=0||Double.compare(e.q,n.q)!=0||Double.compare(e.gainDb,n.gainDb)!=0){eqChanged=true;break;}
+   }
+   if(gainChanged||muteChanged||delayChanged||eqChanged){
     changes++;
     s.append(y.name).append(": ");
     if(gainChanged)s.append(String.format(Locale.ROOT,"gain %.2f → %.2f дБ; ",x.gainDb,y.gainDb));
     if(muteChanged)s.append("Mute raw ").append(x.muteRaw).append(" → ").append(y.muteRaw).append("; ");
     if(delayChanged)s.append("Delay raw ").append(x.delayRaw).append(" → ").append(y.delayRaw).append(" (единица не подтверждена); ");
+    for(int k=0;k<Math.min(x.eqBands.length,y.eqBands.length);k++){
+     EqBand e=x.eqBands[k],n=y.eqBands[k];
+     if(Double.compare(e.frequencyHz,n.frequencyHz)!=0||Double.compare(e.q,n.q)!=0||Double.compare(e.gainDb,n.gainDb)!=0)
+      s.append(String.format(Locale.ROOT,"PEQ B%d: %.3f → %.3f Hz; Q %.3f → %.3f; gain %.2f → %.2f дБ; ",k+1,e.frequencyHz,n.frequencyHz,e.q,n.q,e.gainDb,n.gainDb));
+    }
     s.append("\n");
    }
   }
@@ -116,6 +150,13 @@ public final class Snapshot {
    s.append(String.format(Locale.ROOT,"%s: %s дБ · Mute raw=%d",c.name,c.gainRaw==0?"−∞":String.format(Locale.ROOT,"%+.2f",c.gainDb),c.muteRaw));
    if(c.hasDelay)s.append(" · Delay raw=").append(c.delayRaw).append(" (единица не подтверждена)");
    s.append("\n");
+   if(c.eqBands.length>0){
+    int active=0;for(EqBand band:c.eqBands)if(!band.matchesNeutralPattern())active++;
+    s.append("  PEQ-кандидат: ").append(c.eqBands.length).append(" слотов; не нейтральных по шаблону: ").append(active).append("\n");
+    for(EqBand band:c.eqBands)if(!band.matchesNeutralPattern())
+     s.append(String.format(Locale.ROOT,"    B%d: %.3f Hz · Q=%.3f · gain=%+.2f дБ\\n",band.number,band.frequencyHz,band.q,band.gainDb));
+    s.append("  Примечание: frequency/Q/gain — предварительная расшифровка; требуется сверка с изменением одного поля в KADSP.\\n");
+   }
   }
   return s.toString();
  }
