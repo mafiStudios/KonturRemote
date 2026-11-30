@@ -1,8 +1,8 @@
-# Kontur Remote 1.0
+# Kontur Remote 1.1
 
 Диагностическая версия: Wi-Fi без интернета, TCP 7001, отдельные соединения для определения модели и чтения настроек (как в успешных тестах Termux). Проверяется CRC каждого блока, идентичные повторы пропускаются с ACK, при CRC/сетевой ошибке вся операция повторяется до трёх раз. Экспорт полного BIN через Android, копирование журнала. BIN — снимок, а не проверенный формат восстановления. Никаких команд изменения звука.
 
-GitHub Actions: Build Android APK, artifact KonturRemote-0.8.1-APK. Перед тестом остановить музыку и закрыть оригинальное ПО. Сравнить SHA-256 двух чтений. Реальное устройство для этой версии ещё не проверено.
+GitHub Actions: Build Android APK, artifact KonturRemote-1.1-APK. Перед тестом остановить музыку и закрыть оригинальное ПО. Сравнить SHA-256 двух чтений. Реальное устройство для этой версии ещё не проверено.
 
 Команды: 0x30 — модель, 0x41 — чтение 15005 байт (30 блоков), 0x24 — опрос (только старый replay). 0x29 и 0x45 пока не разрешены. Проверка работы команд записи требует отдельного теста на A8.
 
@@ -34,3 +34,7 @@ Offline snapshot decoder now validates the captured 0x04 delay records for 16 in
 
 ## 1.0
 Added import-and-compare for any 15005-byte BIN against the current live read. Comparison reports known Gain/Mute/Delay fields and a byte-level diff with offsets, old/new bytes and changed ranges (first 40 ranges shown). This creates a practical offline workflow for reverse-engineering EQ/crossover/mixer fields by comparing captures after changing one control at a time. No write commands were added.
+
+## 1.1
+
+Added a structured read-only screen for decoded channel Gain/Mute/Delay data and a separate view for the ten preset names. Wi-Fi selection now prefers the Android network with the most-specific non-default route matching the entered DSP IPv4 address; the address field accepts valid numeric IPv4 addresses rather than only 192.168.1.x. External BIN comparison reports both known decoded-field changes and raw byte ranges. The new IPv4 parser has regression tests. No DSP write commands or preset switching were enabled.
