@@ -1,4 +1,4 @@
-# Kontur Remote 0.8.1
+# Kontur Remote 0.9
 
 Диагностическая версия: Wi-Fi без интернета, TCP 7001, отдельные соединения для определения модели и чтения настроек (как в успешных тестах Termux). Проверяется CRC каждого блока, идентичные повторы пропускаются с ACK, при CRC/сетевой ошибке вся операция повторяется до трёх раз. Экспорт полного BIN через Android, копирование журнала. BIN — снимок, а не проверенный формат восстановления. Никаких команд изменения звука.
 
@@ -28,3 +28,6 @@ Preset-list read now emits phase-by-phase diagnostics. READY and 326-byte respon
 Added timestamped phase-by-phase logs for Wi-Fi selection, TCP connect, model identification, settings header, each block/CRC/ACK, preset READY and 326-byte response. Connect timeout 5s; identify/header timeout 8s; per-block timeout 10s; settings transfer deadline 60s; overall read deadline 90s; preset READY timeout 5s and response deadline 10s. Errors distinguish settings unavailable from preset-list unavailable. Added simulated timeout tests for identify, settings header and block reads. No DSP write commands.
 
 0.8.1 hotfix: socket read timeouts are rethrown with the exact protocol stage and partial byte count, so diagnostics retain the failed stage.
+
+## 0.9
+Offline snapshot decoder now validates the captured 0x04 delay records for 16 input/output channels and reports their raw 32-bit values alongside gain and mute. The two TOSLINK records are deliberately not labelled as delay because the captured layout uses a different record type. Delay units remain unconfirmed; values are shown as raw only. Snapshot comparison now reports raw delay changes. Regression test reconstructs all 15005 bytes from the captured desktop replay, checks every block CRC, validates 18 channels/16 delay records, and tests unknown-layout rejection. No hardware write path was added.

@@ -1,9 +1,49 @@
 package local.kontur.remote;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+
 public class SnapshotTest{
+ private static byte[] capturedSnapshot(Path path)throws Exception{
+  List<String> lines=Files.readAllLines(path,StandardCharsets.US_ASCII);
+  byte[] data=new byte[Protocol.SIZE];int offset=0,expectedBlock=0;
+  for(int i=2;i<lines.size()&&expectedBlock<30;i++){
+   String line=lines.get(i).trim();if(line.isEmpty())continue;
+   String[] parts=line.split("\\s+");if(parts.length<2)continue;
+   byte[] packet=HexFormat.of().parseHex(parts[1]);
+   if(packet.length<6)continue;
+   int block=(packet[4]&255)|((packet[5]&255)<<8);
+   if(block!=expectedBlock)continue;
+   Protocol.check(packet);
+   int n=packet.length-6;
+   if(offset+n>data.length)throw new IOException("Replay exceeds snapshot size");
+   System.arraycopy(packet,6,data,offset,n);offset+=n;expectedBlock++;
+  }
+  if(expectedBlock!=30||offset!=Protocol.SIZE)throw new IOException("Replay snapshot incomplete: "+expectedBlock+" blocks, "+offset+" bytes");
+  return data;
+ }
+ private static int count(String text,String token){int n=0,p=0;while((p=text.indexOf(token,p))>=0){n++;p+=token.length();}return n;}
  public static void main(String[] args)throws Exception{
- double[] d={0,1.75,2,2.5,2.75,3};long[] v={0x1000000,0x139241a,0x14248f0,0x15561a9,0x15f599a,0x1699c0f};
- for(int i=0;i<d.length;i++){if(Snapshot.encode(d[i])!=v[i]||Math.abs(Snapshot.db(v[i])-d[i])>0.00001)throw new AssertionError("Gain "+d[i]);}
- try{Snapshot.describe(new byte[Protocol.SIZE]);throw new AssertionError("Invalid layout accepted");}catch(java.io.IOException expected){}
- System.out.println("PASS: captured gain vectors and layout rejection");
+  double[] d={0,1.75,2,2.5,2.75,3};long[] v={0x1000000,0x139241a,0x14248f0,0x15561a9,0x15f599a,0x1699c0f};
+  for(int i=0;i<d.length;i++){if(Snapshot.encode(d[i])!=v[i]||Math.abs(Snapshot.db(v[i])-d[i])>0.00001)throw new AssertionError("Gain "+d[i]);}
+  try{Snapshot.describe(new byte[Protocol.SIZE]);throw new AssertionError("Invalid layout accepted");}catch(IOException expected){}
+  if(args.length==0)throw new AssertionError("Supply tests/replay.txt");
+  byte[] original=capturedSnapshot(Paths.get(args[0]));
+  String report=Snapshot.describe(original);
+  Snapshot.Channel[] channels=Snapshot.channels(original);
+  if(channels.length!=18)throw new AssertionError("Expected 18 channels");
+  if(count(report,"Delay raw=")!=16)throw new AssertionError("Expected 16 decoded delay raw records");
+  for(int i=0;i<16;i++){
+   if(!channels[i].hasDelay||channels[i].delayRaw!=0)throw new AssertionError("Unexpected delay raw for channel "+i);
+  }
+  if(channels[16].hasDelay||channels[17].hasDelay)throw new AssertionError("TOSLINK layout incorrectly classified as delay");
+  if(!report.contains("единица не подтверждена"))throw new AssertionError("Delay unit caveat missing");
+  byte[] changed=original.clone();changed[126+17]=1;
+  String diff=Snapshot.compare(original,changed);
+  if(!diff.contains("Delay raw 0 → 1"))throw new AssertionError("Delay change not reported: "+diff);
+  byte[] unknown=original.clone();unknown[126+10]=0x05;
+  try{Snapshot.describe(unknown);throw new AssertionError("Unknown delay record accepted");}catch(IOException expected){}
+  System.out.println("PASS: captured 15005-byte replay, 18 channels, 16 delay raw records, unknown-layout rejection, delay diff");
  }
 }

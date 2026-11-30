@@ -2,33 +2,81 @@ package local.kontur.remote;
 import java.io.*;
 import java.nio.charset.Charset;
 import java.util.*;
+
 public final class Snapshot {
  private static final int[] OFF={126,684,1242,1800,2358,2916,3474,4032,4610,5889,7168,8447,9726,11005,12284,13563,14842,14933};
  private static final int[] GAIN={0x44f5,0x44f9,0x44fd,0x4501,0x4505,0x4509,0x450d,0x4511,0x4561,0x455d,0x4559,0x4555,0x4551,0x454d,0x4549,0x4545,0x4521,0x451d};
  private static final int[] MUTE={0x44d5,0x44d9,0x44dd,0x44e1,0x44e5,0x44e9,0x44ed,0x44f1,0x4525,0x4529,0x452d,0x4531,0x4535,0x4539,0x453d,0x4541,0x4515,0x4519};
+ private Snapshot(){}
  static int u(byte[] b,int i){return b[i]&255;}
  static int id(byte[] b,int i){return (u(b,i)<<8)|u(b,i+1);}
  static long value(byte[] b,int i){return ((long)u(b,i)<<24)|((long)u(b,i+1)<<16)|((long)u(b,i+2)<<8)|u(b,i+3);}
  static String name(byte[] b,int i,int n){int end=i;while(end<i+n&&b[end]!=0)end++;return new String(b,i,end-i,Charset.forName("windows-1251")).trim();}
  public static double db(long v){return v==0?Double.NEGATIVE_INFINITY:20*Math.log10(v/16777216.0);}
  public static long encode(double db){if(!Double.isFinite(db)||db< -100||db>18)throw new IllegalArgumentException("Gain outside offline calculation range");return Math.round(16777216.0*Math.pow(10,db/20));}
- public static String compare(byte[] original,byte[] now)throws IOException{
-  describe(original);describe(now);StringBuilder s=new StringBuilder("Изменённые параметры каналов:\n");int changes=0;
-  if(original[0]!=now[0]||original[1]!=now[1])s.append("Номер пресета отличается\n");
-  for(int i=0;i<OFF.length;i++){int p=OFF[i];long a=value(original,p+4),b=value(now,p+4);int m=u(original,p-5),k=u(now,p-5);
-   if(a!=b||m!=k){changes++;s.append(String.format(Locale.ROOT,"%s: gain %.2f → %.2f дБ; Mute raw %d → %d\n",name(now,p-43,32),db(a),db(b),m,k));}
+
+ public static final class Channel {
+  public final String group,name;
+  public final long gainRaw;
+  public final double gainDb;
+  public final int muteRaw;
+  public final boolean hasDelay;
+  public final long delayRaw;
+  public final int delayAddress;
+  private Channel(String group,String name,long gainRaw,int muteRaw,boolean hasDelay,long delayRaw,int delayAddress){
+   this.group=group;this.name=name;this.gainRaw=gainRaw;this.gainDb=db(gainRaw);this.muteRaw=muteRaw;
+   this.hasDelay=hasDelay;this.delayRaw=delayRaw;this.delayAddress=delayAddress;
   }
-  if(changes==0)s.append("Усиление и Mute совпадают. Другие параметры проверяются только побайтно.\n");return s.toString();
  }
- public static String describe(byte[] b)throws IOException{
-  if(b.length!=Protocol.SIZE)throw new IOException("Unknown snapshot size");
-  StringBuilder s=new StringBuilder("Пресет (заголовок): "+id(new byte[]{b[1],b[0]},0)+" · "+name(b,2,32)+"\n");
+ public static Channel[] channels(byte[] b)throws IOException{
+  if(b==null||b.length!=Protocol.SIZE)throw new IOException("Unknown snapshot size");
+  Channel[] result=new Channel[OFF.length];
   for(int i=0;i<OFF.length;i++){
    int p=OFF[i];
-   if(u(b,p)!=0x10||id(b,p+2)!=GAIN[i]||u(b,p-9)!=0x11||id(b,p-7)!=MUTE[i]||u(b,p-5)>1)throw new IOException("Unknown channel record "+(i+1));
-   if(i==0||i==8||i==16)s.append(i==0?"\nВходные записи\n":i==8?"\nВыходные записи\n":"\nTOSLINK\n");
-   String label=name(b,p-43,32);long raw=value(b,p+4);
-   s.append(String.format(Locale.ROOT,"%s: %s дБ · Mute raw=%d\n",label,raw==0?"−∞":String.format(Locale.ROOT,"%+.2f",db(raw)),u(b,p-5)));
+   if(u(b,p)!=0x10||id(b,p+2)!=GAIN[i]||u(b,p-9)!=0x11||id(b,p-7)!=MUTE[i]||u(b,p-5)>1)
+    throw new IOException("Unknown gain/mute record for channel "+(i+1));
+   boolean hasDelay=i<16;long delay=0;int delayAddress=-1;
+   if(hasDelay){
+    delayAddress=(i<8?0x0048:0x0548)+(i<8?i:i-8);
+    if(u(b,p+10)!=0x04||id(b,p+12)!=delayAddress)
+     throw new IOException("Unknown delay record for channel "+(i+1)+": type=0x"+Integer.toHexString(u(b,p+10))+", address=0x"+Integer.toHexString(id(b,p+12)));
+    delay=value(b,p+14);
+   }
+   String group=i<8?"Входы":i<16?"Выходы":"TOSLINK";
+   result[i]=new Channel(group,name(b,p-43,32),value(b,p+4),u(b,p-5),hasDelay,delay,delayAddress);
+  }
+  return result;
+ }
+ public static String compare(byte[] original,byte[] now)throws IOException{
+  Channel[] a=channels(original),b=channels(now);
+  StringBuilder s=new StringBuilder("Изменённые параметры каналов:\n");int changes=0;
+  if(original[0]!=now[0]||original[1]!=now[1])s.append("Номер пресета отличается\n");
+  for(int i=0;i<a.length;i++){
+   Channel x=a[i],y=b[i];
+   boolean gainChanged=x.gainRaw!=y.gainRaw,muteChanged=x.muteRaw!=y.muteRaw;
+   boolean delayChanged=x.hasDelay&&y.hasDelay&&x.delayRaw!=y.delayRaw;
+   if(gainChanged||muteChanged||delayChanged){
+    changes++;
+    s.append(y.name).append(": ");
+    if(gainChanged)s.append(String.format(Locale.ROOT,"gain %.2f → %.2f дБ; ",x.gainDb,y.gainDb));
+    if(muteChanged)s.append("Mute raw ").append(x.muteRaw).append(" → ").append(y.muteRaw).append("; ");
+    if(delayChanged)s.append("Delay raw ").append(x.delayRaw).append(" → ").append(y.delayRaw).append(" (единица не подтверждена); ");
+    s.append("\n");
+   }
+  }
+  if(changes==0)s.append("Gain, Mute и известные raw-поля Delay совпадают. Остальные параметры пока не декодируются.\n");
+  return s.toString();
+ }
+ public static String describe(byte[] b)throws IOException{
+  if(b==null||b.length!=Protocol.SIZE)throw new IOException("Unknown snapshot size");
+  Channel[] channels=channels(b);
+  StringBuilder s=new StringBuilder("Пресет (заголовок): "+id(new byte[]{b[1],b[0]},0)+" · "+name(b,2,32)+"\n");
+  for(int i=0;i<channels.length;i++){
+   Channel c=channels[i];
+   if(i==0||i==8||i==16)s.append("\n").append(c.group).append("\n");
+   s.append(String.format(Locale.ROOT,"%s: %s дБ · Mute raw=%d",c.name,c.gainRaw==0?"−∞":String.format(Locale.ROOT,"%+.2f",c.gainDb),c.muteRaw));
+   if(c.hasDelay)s.append(" · Delay raw=").append(c.delayRaw).append(" (единица не подтверждена)");
+   s.append("\n");
   }
   return s.toString();
  }
