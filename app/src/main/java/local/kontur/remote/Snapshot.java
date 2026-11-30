@@ -39,9 +39,12 @@ public final class Snapshot {
   public final long delayRaw;
   public final int delayAddress;
   public final EqBand[] eqBands;
-  private Channel(String group,String name,long gainRaw,int muteRaw,boolean hasDelay,long delayRaw,int delayAddress,EqBand[] eqBands){
+  public final boolean hasFilterFrequencyCandidates;
+  public final double filterFrequencyAHz,filterFrequencyBHz;
+  private Channel(String group,String name,long gainRaw,int muteRaw,boolean hasDelay,long delayRaw,int delayAddress,EqBand[] eqBands,boolean hasFilterFrequencyCandidates,double filterFrequencyAHz,double filterFrequencyBHz){
    this.group=group;this.name=name;this.gainRaw=gainRaw;this.gainDb=db(gainRaw);this.muteRaw=muteRaw;
    this.hasDelay=hasDelay;this.delayRaw=delayRaw;this.delayAddress=delayAddress;this.eqBands=eqBands;
+   this.hasFilterFrequencyCandidates=hasFilterFrequencyCandidates;this.filterFrequencyAHz=filterFrequencyAHz;this.filterFrequencyBHz=filterFrequencyBHz;
   }
  }
  public static Channel[] channels(byte[] b)throws IOException{
@@ -66,8 +69,14 @@ public final class Snapshot {
      throw new IOException("Unknown EQ-like record on channel "+(i+1)+", band "+(k+1));
     eq[k]=new EqBand(k+1,frequency,q,gain);
    }
+   boolean hasFilterCandidates=i>=8&&i<16;double filterA=0,filterB=0;
+   if(hasFilterCandidates){
+    filterA=doubleBE(b,p+832);filterB=doubleBE(b,p+925);
+    if(!Double.isFinite(filterA)||filterA<0||filterA>96000||!Double.isFinite(filterB)||filterB<0||filterB>96000)
+     throw new IOException("Unknown filter-frequency candidate fields for output channel "+(i-7));
+   }
    String group=i<8?"Входы":i<16?"Выходы":"TOSLINK";
-   result[i]=new Channel(group,name(b,p-43,32),value(b,p+4),u(b,p-5),hasDelay,delay,delayAddress,eq);
+   result[i]=new Channel(group,name(b,p-43,32),value(b,p+4),u(b,p-5),hasDelay,delay,delayAddress,eq,hasFilterCandidates,filterA,filterB);
   }
   return result;
  }
@@ -118,16 +127,19 @@ public final class Snapshot {
    boolean gainChanged=x.gainRaw!=y.gainRaw,muteChanged=x.muteRaw!=y.muteRaw;
    boolean delayChanged=x.hasDelay&&y.hasDelay&&x.delayRaw!=y.delayRaw;
    boolean eqChanged=false;
+   boolean filterChanged=x.hasFilterFrequencyCandidates&&y.hasFilterFrequencyCandidates&&
+     (Double.compare(x.filterFrequencyAHz,y.filterFrequencyAHz)!=0||Double.compare(x.filterFrequencyBHz,y.filterFrequencyBHz)!=0);
    for(int k=0;k<Math.min(x.eqBands.length,y.eqBands.length);k++){
     EqBand e=x.eqBands[k],n=y.eqBands[k];
     if(Double.compare(e.frequencyHz,n.frequencyHz)!=0||Double.compare(e.q,n.q)!=0||Double.compare(e.gainDb,n.gainDb)!=0){eqChanged=true;break;}
    }
-   if(gainChanged||muteChanged||delayChanged||eqChanged){
+   if(gainChanged||muteChanged||delayChanged||eqChanged||filterChanged){
     changes++;
     s.append(y.name).append(": ");
     if(gainChanged)s.append(String.format(Locale.ROOT,"gain %.2f → %.2f дБ; ",x.gainDb,y.gainDb));
     if(muteChanged)s.append("Mute raw ").append(x.muteRaw).append(" → ").append(y.muteRaw).append("; ");
     if(delayChanged)s.append("Delay raw ").append(x.delayRaw).append(" → ").append(y.delayRaw).append(" (единица не подтверждена); ");
+    if(filterChanged)s.append(String.format(Locale.ROOT,"Filter frequency candidates A/B: %.3f/%.3f → %.3f/%.3f Hz (HPF/LPF mapping unknown); ",x.filterFrequencyAHz,x.filterFrequencyBHz,y.filterFrequencyAHz,y.filterFrequencyBHz));
     for(int k=0;k<Math.min(x.eqBands.length,y.eqBands.length);k++){
      EqBand e=x.eqBands[k],n=y.eqBands[k];
      if(Double.compare(e.frequencyHz,n.frequencyHz)!=0||Double.compare(e.q,n.q)!=0||Double.compare(e.gainDb,n.gainDb)!=0)
@@ -150,6 +162,8 @@ public final class Snapshot {
    s.append(String.format(Locale.ROOT,"%s: %s дБ · Mute raw=%d",c.name,c.gainRaw==0?"−∞":String.format(Locale.ROOT,"%+.2f",c.gainDb),c.muteRaw));
    if(c.hasDelay)s.append(" · Delay raw=").append(c.delayRaw).append(" (единица не подтверждена)");
    s.append("\n");
+   if(c.hasFilterFrequencyCandidates)
+    s.append(String.format(Locale.ROOT,"  Частоты фильтров-кандидаты A/B: %.3f / %.3f Hz (назначение HPF/LPF не установлено)\\n",c.filterFrequencyAHz,c.filterFrequencyBHz));
    if(c.eqBands.length>0){
     int active=0;for(EqBand band:c.eqBands)if(!band.matchesNeutralPattern())active++;
     s.append("  PEQ-кандидат: ").append(c.eqBands.length).append(" слотов; не нейтральных по шаблону: ").append(active).append("\n");

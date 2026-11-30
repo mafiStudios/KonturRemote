@@ -51,6 +51,12 @@ public class SnapshotTest{
    throw new AssertionError("Output PEQ candidate tuple mismatch");
   if(subBand.frequencyHz!=49.0||Math.abs(subBand.q-1.4)>0.000001||subBand.gainDb!=-7.0)
    throw new AssertionError("Output 8 PEQ candidate tuple mismatch");
+  if(!channels[8].hasFilterFrequencyCandidates||channels[8].filterFrequencyAHz!=65.0||channels[8].filterFrequencyBHz!=200.0)
+   throw new AssertionError("Output 1 filter frequency candidates mismatch");
+  if(channels[10].filterFrequencyAHz!=8000.0||channels[10].filterFrequencyBHz!=6300.0)
+   throw new AssertionError("Output 3 filter frequency candidates mismatch");
+  if(channels[15].filterFrequencyAHz!=10.0||channels[15].filterFrequencyBHz!=65.0)
+   throw new AssertionError("Output 8 filter frequency candidates mismatch");
   if(!report.contains("единица не подтверждена"))throw new AssertionError("Delay unit caveat missing");
   byte[] changed=original.clone();changed[126+17]=1;
   String diff=Snapshot.compare(original,changed);
@@ -61,8 +67,12 @@ public class SnapshotTest{
   byte[] eqChanged=original.clone();putDoubleBE(eqChanged,9726+50,141.0);
   String eqDiff=Snapshot.compare(original,eqChanged);
   if(!eqDiff.contains("PEQ B1: 140.000 → 141.000 Hz"))throw new AssertionError("PEQ change not reported: "+eqDiff);
+  byte[] filterChanged=original.clone();putDoubleBE(filterChanged,4610+832,66.0);
+  String filterDiff=Snapshot.compare(original,filterChanged);
+  if(!filterDiff.contains("Filter frequency candidates A/B: 65.000/200.000 → 66.000/200.000 Hz"))
+   throw new AssertionError("Filter candidate change not reported: "+filterDiff);
   byte[] unknown=original.clone();unknown[126+10]=0x05;
   try{Snapshot.describe(unknown);throw new AssertionError("Unknown delay record accepted");}catch(IOException expected){}
-  System.out.println("PASS: captured 15005-byte replay, 18 channels, 16 delay raw records, 10/15 EQ-like slots, EQ/delay diff and unknown-layout rejection");
+  System.out.println("PASS: captured 15005-byte replay, 18 channels, 16 delay raw records, 10/15 EQ-like slots, filter-frequency candidates, EQ/delay/filter diff and unknown-layout rejection");
  }
 }
