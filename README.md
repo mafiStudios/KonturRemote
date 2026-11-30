@@ -1,4 +1,4 @@
-# Kontur Remote 1.0
+# Kontur Remote 1.0.1
 
 Диагностическая версия: Wi-Fi без интернета, TCP 7001, отдельные соединения для определения модели и чтения настроек (как в успешных тестах Termux). Проверяется CRC каждого блока, идентичные повторы пропускаются с ACK, при CRC/сетевой ошибке вся операция повторяется до трёх раз. Экспорт полного BIN через Android, копирование журнала. BIN — снимок, а не проверенный формат восстановления. Никаких команд изменения звука.
 
@@ -34,3 +34,5 @@ Offline snapshot decoder now validates the captured 0x04 delay records for 16 in
 
 ## 1.0
 Added import-and-compare for any 15005-byte BIN against the current live read. Comparison reports known Gain/Mute/Delay fields and a byte-level diff with offsets, old/new bytes and changed ranges (first 40 ranges shown). This creates a practical offline workflow for reverse-engineering EQ/crossover/mixer fields by comparing captures after changing one control at a time. No write commands were added.
+
+1.0.1: fixed byte-diff newlines, included raw byte differences in channel comparisons, and labels each changed byte range with its containing input/output/TOSLINK channel when the captured layout permits it.

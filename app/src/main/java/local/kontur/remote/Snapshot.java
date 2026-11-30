@@ -47,6 +47,17 @@ public final class Snapshot {
   }
   return result;
  }
+ private static String region(byte[] data,int offset){
+  if(offset<OFF[0]-43)return "заголовок снимка";
+  for(int i=0;i<OFF.length;i++){
+   int start=OFF[i]-43,end=i+1<OFF.length?OFF[i+1]-43:Protocol.SIZE;
+   if(offset>=start&&offset<end){
+    String group=i<8?"Входы":i<16?"Выходы":"TOSLINK";
+    return group+" / "+name(data,start,32);
+   }
+  }
+  return "неразмеченная область";
+ }
  public static String rawDiff(byte[] original,byte[] now)throws IOException{
   if(original==null||now==null||original.length!=Protocol.SIZE||now.length!=Protocol.SIZE)
    throw new IOException("BIN должен содержать ровно "+Protocol.SIZE+" байт");
@@ -61,7 +72,7 @@ public final class Snapshot {
    int end=i-1;ranges++;
    if(shown<40){
     int length=end-start+1,display=Math.min(length,24);
-    s.append(String.format(Locale.ROOT,"0x%04X–0x%04X (%d байт): OLD ",start,end,length));
+    s.append(String.format(Locale.ROOT,"0x%04X–0x%04X (%d байт) [%s]: OLD ",start,end,length,region(original,start)));
     for(int j=0;j<display;j++)s.append(String.format(Locale.ROOT,"%02X ",original[start+j]&255));
     if(length>display)s.append("…");
     s.append(" NEW ");

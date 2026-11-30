@@ -43,6 +43,7 @@ public class SnapshotTest{
   String diff=Snapshot.compare(original,changed);
   if(!diff.contains("Delay raw 0 → 1"))throw new AssertionError("Delay change not reported: "+diff);
   if(!diff.contains("0x008F–0x008F (1 байт)"))throw new AssertionError("Raw byte offset missing: "+diff);
+  if(!diff.contains("[Входы / "))throw new AssertionError("Raw diff channel label missing: "+diff);
   if(!Snapshot.rawDiff(original,original).contains("отличий нет"))throw new AssertionError("Identical raw diff should be empty");
   byte[] unknown=original.clone();unknown[126+10]=0x05;
   try{Snapshot.describe(unknown);throw new AssertionError("Unknown delay record accepted");}catch(IOException expected){}
