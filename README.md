@@ -1,8 +1,8 @@
-# Kontur Remote 0.6
+# Kontur Remote 0.7
 
 Диагностическая версия: Wi-Fi без интернета, TCP 7001, отдельные соединения для определения модели и чтения настроек (как в успешных тестах Termux). Проверяется CRC каждого блока, идентичные повторы пропускаются с ACK, при CRC/сетевой ошибке вся операция повторяется до трёх раз. Экспорт полного BIN через Android, копирование журнала. BIN — снимок, а не проверенный формат восстановления. Никаких команд изменения звука.
 
-GitHub Actions: Build Android APK, artifact KonturRemote-0.6-APK. Перед тестом остановить музыку и закрыть оригинальное ПО. Сравнить SHA-256 двух чтений. Реальное устройство для этой версии ещё не проверено.
+GitHub Actions: Build Android APK, artifact KonturRemote-0.7-APK. Перед тестом остановить музыку и закрыть оригинальное ПО. Сравнить SHA-256 двух чтений. Реальное устройство для этой версии ещё не проверено.
 
 Команды: 0x30 — модель, 0x41 — чтение 15005 байт (30 блоков), 0x24 — опрос (только старый replay). 0x29 и 0x45 пока не разрешены. Проверка работы команд записи требует отдельного теста на A8.
 
@@ -20,3 +20,6 @@ Read-only preset list (0x43): ready 01, host ACK 01, 326-byte CRC-protected resp
 
 ## 0.6
 Offline-only parameter frame generator for 8 captured parameter tuples. Regression test against 23 exact captured frames, plus range/ACK checks. No write transport exposed; Protocol.frame still rejects 0x29. UI previews gain for the three captured channels, compares decoded gain/Mute against the original. Mute semantics and delay units still require verification. No restore operation is known. Do not interpret a snapshot as a restorable preset.
+
+## 0.7
+Preset-list read now emits phase-by-phase diagnostics. READY and 326-byte response each have an absolute deadline (10 seconds by default), so a peer sending occasional partial bytes cannot extend the wait indefinitely. Preset-list failure is logged but does not discard the successfully read settings BIN. Added tests for success, missing READY and stalled partial response. Still unverified on physical A8; no write commands are sent.

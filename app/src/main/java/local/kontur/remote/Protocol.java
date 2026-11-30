@@ -65,16 +65,45 @@ public final class Protocol {
   }
   throw last;
  }
- public static String[] presets(Connect connect)throws IOException{
+ private static byte[] readBeforeDeadline(DataInputStream in,Socket socket,int count,int timeoutMs,String stage)throws IOException{
+  if(timeoutMs<1)throw new IllegalArgumentException("timeoutMs");
+  long deadline=System.nanoTime()+timeoutMs*1000000L;
+  byte[] data=new byte[count];int offset=0;
+  while(offset<count){
+   long remaining=deadline-System.nanoTime();
+   if(remaining<=0)throw new SocketTimeoutException("Тайм-аут "+stage+": получено "+offset+" из "+count+" байт");
+   long millis=(remaining+999999L)/1000000L;
+   socket.setSoTimeout((int)Math.max(1L,Math.min(2147483647L,millis)));
+   int n=in.read(data,offset,count-offset);
+   if(n<0)throw new EOFException("Соединение закрыто на этапе "+stage+": получено "+offset+" из "+count+" байт");
+   if(n==0)continue;
+   offset+=n;
+  }
+  return data;
+ }
+ public static String[] presets(Connect connect)throws IOException{return presets(connect,null);}
+ public static String[] presets(Connect connect,Log logger)throws IOException{return presets(connect,logger,10000,10000);}
+ static String[] presets(Connect connect,Log logger,int readyTimeoutMs,int responseTimeoutMs)throws IOException{
+  String stage="подключение";
   try(Socket s=connect.open()){
-   s.setSoTimeout(10000);DataInputStream in=new DataInputStream(s.getInputStream());OutputStream out=s.getOutputStream();
-   send(out,frame(0x43,new byte[0]));
-   if(in.readUnsignedByte()!=1)throw new IOException("Preset ready mismatch");
-   ack(out);byte[] reply=read(in,326);check(reply);
+   log(logger,"Пресеты: TCP-соединение установлено");
+   DataInputStream in=new DataInputStream(s.getInputStream());OutputStream out=s.getOutputStream();
+   stage="отправка команды 0x43";send(out,frame(0x43,new byte[0]));
+   log(logger,"Пресеты: команда 0x43 отправлена; ожидание READY (1 байт)");
+   stage="ожидание READY";byte[] ready=readBeforeDeadline(in,s,1,readyTimeoutMs,stage);
+   if((ready[0]&255)!=1)throw new IOException("READY списка пресетов: ожидался 0x01, получено 0x"+hex(ready));
+   log(logger,"Пресеты: READY 0x01 получен");
+   stage="отправка ACK READY";ack(out);
+   log(logger,"Пресеты: ACK отправлен; ожидание ответа 326 байт");
+   stage="чтение ответа 326 байт";byte[] reply=readBeforeDeadline(in,s,326,responseTimeoutMs,stage);
+   log(logger,"Пресеты: получено 326 байт; проверка CRC");
+   check(reply);
    String[] names=new String[10];
    for(int i=0;i<10;i++){int start=6+i*32,end=start;while(end<start+32&&reply[end]!=0)end++;names[i]=new String(reply,start,end-start,java.nio.charset.Charset.forName("windows-1251"));}
-   ack(out);return names;
-  }
+   stage="отправка финального ACK";ack(out);
+   log(logger,"Пресеты: CRC OK, 10 названий разобраны, финальный ACK отправлен");
+   return names;
+  }catch(IOException e){log(logger,"Пресеты: ошибка на этапе "+stage+": "+e.getClass().getSimpleName()+": "+e.getMessage());throw e;}
  }
  public static String hash(byte[] data)throws IOException{try{return hex(MessageDigest.getInstance("SHA-256").digest(data));}catch(java.security.NoSuchAlgorithmException e){throw new IOException(e);}}
  // Compatibility with original desktop replay fixture, including its status poll.
