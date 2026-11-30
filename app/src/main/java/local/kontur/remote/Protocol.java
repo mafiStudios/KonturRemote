@@ -11,7 +11,7 @@ public final class Protocol {
  public interface Connect { Socket open() throws IOException; }
  public static final int SIZE=15005, BLOCK=506;
  public static byte[] frame(int cmd,byte[] payload){
-  if(cmd!=0x30&&cmd!=0x41&&cmd!=0x24)throw new IllegalArgumentException("Read only");
+  if(cmd!=0x30&&cmd!=0x41&&cmd!=0x24&&cmd!=0x43)throw new IllegalArgumentException("Read only");
   if(payload.length>26)throw new IllegalArgumentException();
   byte[] b=new byte[32];b[0]=0x7b;b[1]=(byte)cmd;System.arraycopy(payload,0,b,6,payload.length);
   long c=crc(b,6);for(int i=0;i<4;i++)b[2+i]=(byte)(c>>>(8*i));return b;
@@ -64,6 +64,17 @@ public final class Protocol {
    }catch(IOException e){last=e;log(l,"Ошибка: "+e);if(attempt<3)try{Thread.sleep(1200);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw new IOException("Прервано",interrupted);}}
   }
   throw last;
+ }
+ public static String[] presets(Connect connect)throws IOException{
+  try(Socket s=connect.open()){
+   s.setSoTimeout(10000);DataInputStream in=new DataInputStream(s.getInputStream());OutputStream out=s.getOutputStream();
+   send(out,frame(0x43,new byte[0]));
+   if(in.readUnsignedByte()!=1)throw new IOException("Preset ready mismatch");
+   ack(out);byte[] reply=read(in,326);check(reply);
+   String[] names=new String[10];
+   for(int i=0;i<10;i++){int start=6+i*32,end=start;while(end<start+32&&reply[end]!=0)end++;names[i]=new String(reply,start,end-start,java.nio.charset.Charset.forName("windows-1251"));}
+   ack(out);return names;
+  }
  }
  public static String hash(byte[] data)throws IOException{try{return hex(MessageDigest.getInstance("SHA-256").digest(data));}catch(java.security.NoSuchAlgorithmException e){throw new IOException(e);}}
  // Compatibility with original desktop replay fixture, including its status poll.
