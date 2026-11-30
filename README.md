@@ -1,4 +1,4 @@
-# Kontur Remote 1.2.1
+# Kontur Remote 1.2.2
 
 Диагностическая версия: Wi-Fi без интернета, TCP 7001, отдельные соединения для определения модели и чтения настроек (как в успешных тестах Termux). Проверяется CRC каждого блока, идентичные повторы пропускаются с ACK, при CRC/сетевой ошибке вся операция повторяется до трёх раз. Экспорт полного BIN через Android, копирование журнала. BIN — снимок, а не проверенный формат восстановления. Никаких команд изменения звука.
 
@@ -46,3 +46,6 @@ Offline parser now exposes candidate PEQ triples from repeated IEEE-754 big-endi
 Added two output-filter frequency candidate fields found in the captured binary at fixed offsets relative to each of the eight analog output channels. Their numeric values are plausible Hz values (e.g. 65/200, 110/6000, 25/63) and are reported as A/B candidates only. The app does not label them HPF or LPF because the mapping and filter type are not yet verified. Snapshot comparisons report changes to these fields. Tests cover representative channels. No write transport was added.
 
 1.2.1: fixed line breaks in the provisional filter-frequency report and aligned app version metadata.
+
+## 1.2.2
+Made provisional decoder fields tolerant: if a delay, PEQ or filter-frequency candidate record does not match the known capture layout, the app keeps the valid BIN and continues showing other recognized fields instead of failing the whole snapshot report. The log explicitly marks unrecognized delay/PEQ sections. Tests cover unknown records and NaN candidates. No DSP writes.

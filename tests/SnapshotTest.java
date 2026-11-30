@@ -72,7 +72,18 @@ public class SnapshotTest{
   if(!filterDiff.contains("Filter frequency candidates A/B: 65.000/200.000 → 66.000/200.000 Hz"))
    throw new AssertionError("Filter candidate change not reported: "+filterDiff);
   byte[] unknown=original.clone();unknown[126+10]=0x05;
-  try{Snapshot.describe(unknown);throw new AssertionError("Unknown delay record accepted");}catch(IOException expected){}
+  Snapshot.Channel unknownChannel=Snapshot.channels(unknown)[0];
+  if(unknownChannel.hasDelay||unknownChannel.gainRaw!=channels[0].gainRaw)
+   throw new AssertionError("Unknown delay record should not block known channel fields");
+  if(!Snapshot.describe(unknown).contains("Delay record не распознан"))
+   throw new AssertionError("Unknown delay record warning missing");
+  byte[] unknownEq=original.clone();putDoubleBE(unknownEq,9726+50,Double.NaN);
+  Snapshot.Channel unknownEqChannel=Snapshot.channels(unknownEq)[12];
+  if(unknownEqChannel.eqLayoutRecognized||unknownEqChannel.eqBands.length!=0)
+   throw new AssertionError("Unknown PEQ record should be skipped, not reject the snapshot");
+  byte[] unknownFilter=original.clone();putDoubleBE(unknownFilter,4610+832,Double.NaN);
+  if(Snapshot.channels(unknownFilter)[8].hasFilterFrequencyCandidates)
+   throw new AssertionError("Unknown filter candidate should be skipped");
   System.out.println("PASS: captured 15005-byte replay, 18 channels, 16 delay raw records, 10/15 EQ-like slots, filter-frequency candidates, EQ/delay/filter diff and unknown-layout rejection");
  }
 }

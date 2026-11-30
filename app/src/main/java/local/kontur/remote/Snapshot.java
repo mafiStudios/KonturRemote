@@ -39,11 +39,12 @@ public final class Snapshot {
   public final long delayRaw;
   public final int delayAddress;
   public final EqBand[] eqBands;
+  public final boolean eqLayoutRecognized;
   public final boolean hasFilterFrequencyCandidates;
   public final double filterFrequencyAHz,filterFrequencyBHz;
-  private Channel(String group,String name,long gainRaw,int muteRaw,boolean hasDelay,long delayRaw,int delayAddress,EqBand[] eqBands,boolean hasFilterFrequencyCandidates,double filterFrequencyAHz,double filterFrequencyBHz){
+  private Channel(String group,String name,long gainRaw,int muteRaw,boolean hasDelay,long delayRaw,int delayAddress,EqBand[] eqBands,boolean eqLayoutRecognized,boolean hasFilterFrequencyCandidates,double filterFrequencyAHz,double filterFrequencyBHz){
    this.group=group;this.name=name;this.gainRaw=gainRaw;this.gainDb=db(gainRaw);this.muteRaw=muteRaw;
-   this.hasDelay=hasDelay;this.delayRaw=delayRaw;this.delayAddress=delayAddress;this.eqBands=eqBands;
+   this.hasDelay=hasDelay;this.delayRaw=delayRaw;this.delayAddress=delayAddress;this.eqBands=eqBands;this.eqLayoutRecognized=eqLayoutRecognized;
    this.hasFilterFrequencyCandidates=hasFilterFrequencyCandidates;this.filterFrequencyAHz=filterFrequencyAHz;this.filterFrequencyBHz=filterFrequencyBHz;
   }
  }
@@ -54,21 +55,19 @@ public final class Snapshot {
    int p=OFF[i];
    if(u(b,p)!=0x10||id(b,p+2)!=GAIN[i]||u(b,p-9)!=0x11||id(b,p-7)!=MUTE[i]||u(b,p-5)>1)
     throw new IOException("Unknown gain/mute record for channel "+(i+1));
-   boolean hasDelay=i<16;long delay=0;int delayAddress=-1;
-   if(hasDelay){
-    delayAddress=(i<8?0x0048:0x0548)+(i<8?i:i-8);
-    if(u(b,p+10)!=0x04||id(b,p+12)!=delayAddress)
-     throw new IOException("Unknown delay record for channel "+(i+1)+": type=0x"+Integer.toHexString(u(b,p+10))+", address=0x"+Integer.toHexString(id(b,p+12)));
-    delay=value(b,p+14);
-   }
-   EqBand[] eq=new EqBand[i<8?10:i<16?15:0];
+   int expectedDelayAddress=(i<8?0x0048:0x0548)+(i<8?i:i-8);
+   boolean hasDelay=i<16&&u(b,p+10)==0x04&&id(b,p+12)==expectedDelayAddress;
+   long delay=hasDelay?value(b,p+14):0;int delayAddress=hasDelay?expectedDelayAddress:-1;
+   EqBand[] eq=new EqBand[i<8?10:i<16?15:0];boolean eqLayoutRecognized=eq.length>0;
    for(int k=0;k<eq.length;k++){
     int at=p+50+k*48;
     double frequency=doubleBE(b,at),q=doubleBE(b,at+8),gain=doubleBE(b,at+16);
-    if(!Double.isFinite(frequency)||frequency<0||frequency>96000||!Double.isFinite(q)||q<0||q>1000||!Double.isFinite(gain)||Math.abs(gain)>100)
-     throw new IOException("Unknown EQ-like record on channel "+(i+1)+", band "+(k+1));
+    if(!Double.isFinite(frequency)||frequency<0||frequency>96000||!Double.isFinite(q)||q<0||q>1000||!Double.isFinite(gain)||Math.abs(gain)>100){
+     eqLayoutRecognized=false;break;
+    }
     eq[k]=new EqBand(k+1,frequency,q,gain);
    }
+   if(!eqLayoutRecognized)eq=new EqBand[0];
    boolean hasFilterCandidates=i>=8&&i<16;double filterA=0,filterB=0;
    if(hasFilterCandidates){
     filterA=doubleBE(b,p+832);filterB=doubleBE(b,p+925);
@@ -76,7 +75,7 @@ public final class Snapshot {
      throw new IOException("Unknown filter-frequency candidate fields for output channel "+(i-7));
    }
    String group=i<8?"Входы":i<16?"Выходы":"TOSLINK";
-   result[i]=new Channel(group,name(b,p-43,32),value(b,p+4),u(b,p-5),hasDelay,delay,delayAddress,eq,hasFilterCandidates,filterA,filterB);
+   result[i]=new Channel(group,name(b,p-43,32),value(b,p+4),u(b,p-5),hasDelay,delay,delayAddress,eq,eqLayoutRecognized,hasFilterCandidates,filterA,filterB);
   }
   return result;
  }
@@ -161,7 +160,9 @@ public final class Snapshot {
    if(i==0||i==8||i==16)s.append("\n").append(c.group).append("\n");
    s.append(String.format(Locale.ROOT,"%s: %s дБ · Mute raw=%d",c.name,c.gainRaw==0?"−∞":String.format(Locale.ROOT,"%+.2f",c.gainDb),c.muteRaw));
    if(c.hasDelay)s.append(" · Delay raw=").append(c.delayRaw).append(" (единица не подтверждена)");
+   else if(i<16)s.append(" · Delay record не распознан");
    s.append("\n");
+   if(i<16&&!c.eqLayoutRecognized)s.append("  PEQ-поля не распознаны; исходные байты сохранены.\\n");
    if(c.hasFilterFrequencyCandidates)
     s.append(String.format(Locale.ROOT,"  Частоты фильтров-кандидаты A/B: %.3f / %.3f Hz (назначение HPF/LPF не установлено)\n",c.filterFrequencyAHz,c.filterFrequencyBHz));
    if(c.eqBands.length>0){
