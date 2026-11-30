@@ -21,7 +21,7 @@ public class MainActivity extends Activity {
  public void onCreate(Bundle state){
   super.onCreate(state);
   LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(24,48,24,24);
-  TextView title=new TextView(this);title.setText("KONTUR A8 · Remote 1.2.4");title.setTextSize(24);root.addView(title);
+  TextView title=new TextView(this);title.setText("KONTUR A8 · Remote "+BuildConfig.VERSION_NAME+" (эксп.)");title.setTextSize(24);root.addView(title);
   ip=new EditText(this);ip.setSingleLine(true);ip.setText("192.168.1.10");root.addView(ip);
   read=new Button(this);read.setText("Подключиться и считать настройки");root.addView(read);
   showSettings=new Button(this);showSettings.setText("Показать считанные каналы");showSettings.setEnabled(false);root.addView(showSettings);
@@ -49,7 +49,8 @@ public class MainActivity extends Activity {
   new android.app.AlertDialog.Builder(this).setTitle("Только расчёт — не отправляется").setView(form).setNegativeButton("Отмена",null).setPositiveButton("Рассчитать",(d,w)->{
    try{WritePreview.Parameter[] p={WritePreview.Parameter.IN1_GAIN,WritePreview.Parameter.OUT1_GAIN,WritePreview.Parameter.OUT2_GAIN};
     byte[] packet=WritePreview.gain(p[ch.getSelectedItemPosition()],10,Double.parseDouble(gain.getText().toString().replace(',','.')));
-    line("ОФЛАЙН (не отправлено): "+Protocol.hex(packet));
+    WritePreview.Frame frame=WritePreview.inspect(packet);
+    line("ОФЛАЙН · "+frame.parameter+" · seq="+frame.sequence+" · raw="+frame.rawValue+" · CRC OK: "+Protocol.hex(packet));
    }catch(Exception e){line("Ошибка расчёта: "+e.getMessage());}
   }).show();
  }

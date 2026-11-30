@@ -36,6 +36,15 @@ public class SnapshotTest{
   byte[] original=capturedSnapshot(Paths.get(args[0]));
   String report=Snapshot.describe(original);
   Snapshot.Channel[] channels=Snapshot.channels(original);
+  // Match snapshot record IDs to captured write tuples. This is a layout check, not readback.
+  for (WritePreview.Parameter parameter : WritePreview.Parameter.values()) {
+   int gainOffset = parameter.channel == 0 ? 126 : parameter.channel == 0x80 ? 4610 : 5889;
+   int offset = parameter.type == 0x10 ? gainOffset : parameter.type == 0x11 ? gainOffset-9 : gainOffset+10;
+   if (Snapshot.u(original, offset) != parameter.type
+     || Snapshot.id(original, offset+2) != parameter.address) {
+    throw new AssertionError("Snapshot record ID does not match captured tuple " + parameter);
+   }
+  }
   if(channels.length!=18)throw new AssertionError("Expected 18 channels");
   if(count(report,"Delay raw=")!=16)throw new AssertionError("Expected 16 decoded delay raw records");
   for(int i=0;i<16;i++){
