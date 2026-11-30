@@ -1,8 +1,8 @@
-# Kontur Remote 1.2.3
+# Kontur Remote 1.2.4
 
 Диагностическая версия: Wi-Fi без интернета, TCP 7001, отдельные соединения для определения модели и чтения настроек (как в успешных тестах Termux). Проверяется CRC каждого блока, идентичные повторы пропускаются с ACK, при CRC/сетевой ошибке вся операция повторяется до трёх раз. Экспорт полного BIN через Android, копирование журнала. BIN — снимок, а не проверенный формат восстановления. Никаких команд изменения звука.
 
-GitHub Actions: Build Android APK, artifact KonturRemote-0.8.1-APK. Перед тестом остановить музыку и закрыть оригинальное ПО. Сравнить SHA-256 двух чтений. Реальное устройство для этой версии ещё не проверено.
+GitHub Actions: Build Android APK, artifact KonturRemote-1.2.4-APK. Перед тестом остановить музыку и закрыть оригинальное ПО. Сравнить SHA-256 двух чтений. Реальное устройство для этой версии ещё не проверено.
 
 Команды: 0x30 — модель, 0x41 — чтение 15005 байт (30 блоков), 0x24 — опрос (только старый replay). 0x29 и 0x45 пока не разрешены. Проверка работы команд записи требует отдельного теста на A8.
 
@@ -51,3 +51,7 @@ Added two output-filter frequency candidate fields found in the captured binary 
 Made provisional decoder fields tolerant: if a delay, PEQ or filter-frequency candidate record does not match the known capture layout, the app keeps the valid BIN and continues showing other recognized fields instead of failing the whole snapshot report. The log explicitly marks unrecognized delay/PEQ sections. Tests cover unknown records and NaN candidates. No DSP writes.
 
 1.2.3: unknown output filter-candidate fields now fall back to raw-only display rather than aborting snapshot decoding; corrected warning line breaks.
+
+## 1.2.4
+
+Added structured read-only dialogs for decoded channel Gain/Mute/Delay/PEQ/filter-candidate data and the ten preset names. Wi-Fi selection now prefers the Android network with the most-specific non-default route matching the entered DSP IPv4 address; the address field accepts valid numeric IPv4 addresses rather than only 192.168.1.x. The IPv4 parser has regression tests. No DSP write commands or preset switching were enabled.
