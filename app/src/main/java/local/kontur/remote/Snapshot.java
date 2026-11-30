@@ -163,7 +163,7 @@ public final class Snapshot {
    if(c.hasDelay)s.append(" · Delay raw=").append(c.delayRaw).append(" (единица не подтверждена)");
    s.append("\n");
    if(c.hasFilterFrequencyCandidates)
-    s.append(String.format(Locale.ROOT,"  Частоты фильтров-кандидаты A/B: %.3f / %.3f Hz (назначение HPF/LPF не установлено)\\n",c.filterFrequencyAHz,c.filterFrequencyBHz));
+    s.append(String.format(Locale.ROOT,"  Частоты фильтров-кандидаты A/B: %.3f / %.3f Hz (назначение HPF/LPF не установлено)\n",c.filterFrequencyAHz,c.filterFrequencyBHz));
    if(c.eqBands.length>0){
     int active=0;for(EqBand band:c.eqBands)if(!band.matchesNeutralPattern())active++;
     s.append("  PEQ-кандидат: ").append(c.eqBands.length).append(" слотов; не нейтральных по шаблону: ").append(active).append("\n");
