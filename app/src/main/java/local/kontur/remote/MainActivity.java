@@ -62,10 +62,10 @@ public class MainActivity extends Activity {
   if(settings==null)return;
   try{
    String details=Snapshot.describe(settings)
-    +"\\nПримечание: Mute показан как raw-значение; его семантика пока не подтверждена."
-    +"\\nDelay показан в raw-значениях; единица измерения пока не подтверждена."
-    +"\\nПоля PEQ пока являются кандидатной расшифровкой и требуют сверки с KADSP."
-    +"\\nЭто экран чтения — изменения в DSP не отправляются.";
+    +"\nПримечание: Mute показан как raw-значение; его семантика пока не подтверждена."
+    +"\nDelay показан в raw-значениях; единица измерения пока не подтверждена."
+    +"\nПоля PEQ пока являются кандидатной расшифровкой и требуют сверки с KADSP."
+    +"\nЭто экран чтения — изменения в DSP не отправляются.";
    TextView content=new TextView(this);content.setText(details);content.setTextIsSelectable(true);content.setTextSize(15);content.setPadding(28,20,28,20);
    ScrollView scroll=new ScrollView(this);scroll.addView(content);
    new android.app.AlertDialog.Builder(this).setTitle("Считанные каналы · только чтение").setView(scroll).setPositiveButton("Закрыть",null).show();
@@ -74,8 +74,8 @@ public class MainActivity extends Activity {
  private void showPresets(){
   if(presetNames==null)return;
   StringBuilder text=new StringBuilder();
-  for(int i=0;i<presetNames.length;i++)text.append("Слот ").append(i+1).append(": ").append(presetNames[i]==null||presetNames[i].isEmpty()?"(пустое имя)":presetNames[i]).append('\\n');
-  text.append("\\nЭто только список. Переключение пресетов пока не включено.");
+  for(int i=0;i<presetNames.length;i++)text.append("Слот ").append(i+1).append(": ").append(presetNames[i]==null||presetNames[i].isEmpty()?"(пустое имя)":presetNames[i]).append('\n');
+  text.append("\nЭто только список. Переключение пресетов пока не включено.");
   new android.app.AlertDialog.Builder(this).setTitle("Пресеты процессора").setMessage(text.toString()).setPositiveButton("Закрыть",null).show();
  }
  private Network selectWifiNetwork(ConnectivityManager cm,InetAddress target)throws IOException{
