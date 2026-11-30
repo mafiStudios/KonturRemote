@@ -1,11 +1,77 @@
 package local.kontur.remote;
-import java.io.*;import java.net.*;import java.util.*;import java.util.zip.CRC32;
+import java.io.*;
+import java.net.*;
+import java.util.*;
+import java.util.zip.CRC32;
+import java.security.MessageDigest;
+import java.nio.charset.StandardCharsets;
+
 public final class Protocol {
- public static byte[] frame(int cmd,byte[] payload){if(cmd!=0x30&&cmd!=0x41&&cmd!=0x24)throw new IllegalArgumentException("Read only");if(payload.length>26)throw new IllegalArgumentException();byte[] b=new byte[32];b[0]=0x7b;b[1]=(byte)cmd;System.arraycopy(payload,0,b,6,payload.length);long c=crc(b,6);for(int i=0;i<4;i++)b[2+i]=(byte)(c>>>(8*i));return b;}
+ public interface Log { void add(String text); }
+ public interface Connect { Socket open() throws IOException; }
+ public static final int SIZE=15005, BLOCK=506;
+ public static byte[] frame(int cmd,byte[] payload){
+  if(cmd!=0x30&&cmd!=0x41&&cmd!=0x24)throw new IllegalArgumentException("Read only");
+  if(payload.length>26)throw new IllegalArgumentException();
+  byte[] b=new byte[32];b[0]=0x7b;b[1]=(byte)cmd;System.arraycopy(payload,0,b,6,payload.length);
+  long c=crc(b,6);for(int i=0;i<4;i++)b[2+i]=(byte)(c>>>(8*i));return b;
+ }
  static long crc(byte[] b,int start){CRC32 c=new CRC32();c.update(b,start,b.length-start);return c.getValue();}
  static long le(byte[] b,int off){long n=0;for(int i=0;i<4;i++)n|=(long)(b[off+i]&255)<<(8*i);return n;}
  static void check(byte[] b)throws IOException{if(le(b,0)!=crc(b,4))throw new IOException("CRC mismatch");}
  static byte[] read(DataInputStream in,int n)throws IOException{byte[] b=new byte[n];in.readFully(b);return b;}
- public static String inspect(Socket s,File folder)throws IOException {s.setSoTimeout(5000);DataInputStream in=new DataInputStream(s.getInputStream());OutputStream out=s.getOutputStream();out.write(frame(0x30,new byte[0]));out.flush();byte[] info=read(in,128);String model=new String(info,30,32,java.nio.charset.StandardCharsets.US_ASCII).split("\u0000",2)[0];if(!model.equals("KonturAudio A8"))throw new IOException("Unexpected model: "+model);
- out.write(frame(0x41,new byte[0]));out.flush();long size=le(read(in,4),0);if(size!=15005)throw new IOException("Unexpected settings length: "+size);ByteArrayOutputStream config=new ByteArrayOutputStream();int index=0;while(config.size()<size){out.write(1);out.flush();int n=(int)Math.min(506,size-config.size());byte[] block=read(in,n+6);check(block);if(((block[4]&255)|((block[5]&255)<<8))!=index++)throw new IOException("Block order");config.write(block,6,n);}out.write(1);out.flush();out.write(frame(0x24,new byte[]{0,0x43,3}));out.flush();byte[] poll=read(in,108);check(poll);try(FileOutputStream f=new FileOutputStream(new File(folder,"settings.bin"))){config.writeTo(f);}return model+"\nНастройки: "+size+" байт\nБлоки: "+index+"\nОпрос: CRC OK\nРежим: только чтение"; }
+ static void send(OutputStream out,byte[] data)throws IOException{out.write(data);out.flush();}
+ static void ack(OutputStream out)throws IOException{send(out,new byte[]{1});}
+ static void log(Log l,String s){if(l!=null)l.add(s);}
+ static String hex(byte[] b){StringBuilder s=new StringBuilder();for(byte v:b)s.append(String.format(Locale.ROOT,"%02x",v&255));return s.toString();}
+ static byte[] identify(DataInputStream in,OutputStream out)throws IOException{
+  send(out,frame(0x30,new byte[0]));byte[] info=read(in,128);
+  if(!new String(info,StandardCharsets.US_ASCII).contains("KonturAudio A8"))throw new IOException("Неизвестная модель: "+hex(info));
+  return info;
+ }
+ static byte[] settings(DataInputStream in,OutputStream out,byte[] model,Log l)throws IOException{
+  send(out,frame(0x41,new byte[0]));byte[] header=read(in,4);
+  for(int i=0;model!=null&&Arrays.equals(header,Arrays.copyOf(model,4));i++){
+   if(i>=3)throw new IOException("Повторы модели");
+   byte[] repeated=read(in,124);
+   if(!Arrays.equals(repeated,Arrays.copyOfRange(model,4,128)))throw new IOException("Неизвестный повтор модели");
+   header=read(in,4);log(l,"Повтор модели пропущен");
+  }
+  if(le(header,0)!=SIZE)throw new IOException("Размер настроек: "+le(header,0));
+  byte[][] accepted=new byte[30][];ByteArrayOutputStream data=new ByteArrayOutputStream(SIZE);
+  int next=0,dup=0;ack(out);
+  while(next<30){
+   byte[] h=read(in,6);int num=(h[4]&255)|((h[5]&255)<<8);
+   if(num>next||num>=30)throw new IOException("Порядок блоков: "+num+" вместо "+next);
+   int n=Math.min(BLOCK,SIZE-num*BLOCK);
+   byte[] payload=read(in,n);byte[] packet=Arrays.copyOf(h,n+6);System.arraycopy(payload,0,packet,6,n);
+   if(le(packet,0)!=crc(packet,4))throw new IOException("CRC блока "+num);
+   if(num==next){accepted[num]=payload;data.write(payload);next++;log(l,"Блок "+num+" / 29: CRC OK");}
+   else {if(!Arrays.equals(accepted[num],payload)||++dup>64)throw new IOException("Неверный повтор "+num);log(l,"Дубликат "+num+" пропущен");}
+   ack(out);
+  }
+  byte[] result=data.toByteArray();if(result.length!=SIZE)throw new IOException("Неполный дамп");return result;
+ }
+ // Match the phone experiment: identify on one socket, read on a fresh socket.
+ public static byte[] download(Connect connect,Log l)throws IOException{
+  IOException last=null;
+  for(int attempt=1;attempt<=3;attempt++){
+   log(l,"Попытка "+attempt+" / 3");
+   try{
+    byte[] model;
+    try(Socket s=connect.open()){s.setSoTimeout(10000);model=identify(new DataInputStream(s.getInputStream()),s.getOutputStream());log(l,"KonturAudio A8 подтверждён");}
+    try(Socket s=connect.open()){s.setSoTimeout(10000);byte[] result=settings(new DataInputStream(s.getInputStream()),s.getOutputStream(),model,l);log(l,"Получено "+result.length+" байт; SHA-256 "+hash(result));return result;}
+   }catch(IOException e){last=e;log(l,"Ошибка: "+e);if(attempt<3)try{Thread.sleep(1200);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw new IOException("Прервано",interrupted);}}
+  }
+  throw last;
+ }
+ public static String hash(byte[] data)throws IOException{try{return hex(MessageDigest.getInstance("SHA-256").digest(data));}catch(java.security.NoSuchAlgorithmException e){throw new IOException(e);}}
+ // Compatibility with original desktop replay fixture, including its status poll.
+ public static String inspect(Socket s,File folder)throws IOException{
+  s.setSoTimeout(10000);DataInputStream in=new DataInputStream(s.getInputStream());OutputStream out=s.getOutputStream();
+  byte[] info=identify(in,out);byte[] result=settings(in,out,info,null);
+  send(out,frame(0x24,new byte[]{0,0x43,3}));check(read(in,108));
+  try(FileOutputStream f=new FileOutputStream(new File(folder,"settings.bin"))){f.write(result);}
+  return "KonturAudio A8 / "+result.length+" bytes / CRC OK";
+ }
 }

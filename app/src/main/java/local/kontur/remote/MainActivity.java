@@ -1,5 +1,51 @@
 package local.kontur.remote;
-import android.app.Activity;import android.os.Bundle;import android.content.Context;import android.net.*;import android.widget.*;import java.net.*;
+import android.app.Activity;
+import android.os.Bundle;
+import android.content.*;
+import android.net.*;
+import android.widget.*;
+import java.net.*;
+import java.io.*;
+
 public class MainActivity extends Activity {
- public void onCreate(Bundle b){super.onCreate(b);LinearLayout l=new LinearLayout(this);l.setOrientation(1);l.setPadding(32,48,32,32);TextView title=new TextView(this);title.setText("KONTUR A8 — диагностика");title.setTextSize(24);l.addView(title);EditText ip=new EditText(this);ip.setText("192.168.1.10");l.addView(ip);Button btn=new Button(this);btn.setText("Проверить подключение");l.addView(btn);TextView log=new TextView(this);log.setText("Подключитесь к Wi-Fi процессора. Настройки не изменяются.");l.addView(log);setContentView(l);btn.setOnClickListener(v->{String host=ip.getText().toString().trim();btn.setEnabled(false);log.setText("Подключение…");new Thread(()->{String result;try{if(!host.matches("192\\.168\\.1\\.[0-9]{1,3}"))throw new Exception("Укажите локальный IP 192.168.1.x");ConnectivityManager cm=(ConnectivityManager)getSystemService(Context.CONNECTIVITY_SERVICE);Network wifi=null;for(Network n:cm.getAllNetworks()){NetworkCapabilities c=cm.getNetworkCapabilities(n);if(c!=null&&c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)){wifi=n;break;}}if(wifi==null)throw new Exception("Wi-Fi не подключён");try(Socket s=wifi.getSocketFactory().createSocket()){s.connect(new InetSocketAddress(host,7001),5000);result=Protocol.inspect(s,getFilesDir());}}catch(Exception e){result="Ошибка: "+e;}String message=result;runOnUiThread(()->{log.setText(message);btn.setEnabled(true);});}).start();});}
+ private static final int SAVE=41;
+ private EditText ip;
+ private TextView status,log;
+ private Button read,save;
+ private byte[] settings;
+ private volatile boolean closing;
+ public void onCreate(Bundle state){
+  super.onCreate(state);
+  LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(24,48,24,24);
+  TextView title=new TextView(this);title.setText("KONTUR A8 · Remote 0.2");title.setTextSize(24);root.addView(title);
+  ip=new EditText(this);ip.setSingleLine(true);ip.setText("192.168.1.10");root.addView(ip);
+  read=new Button(this);read.setText("Подключиться и считать настройки");root.addView(read);
+  save=new Button(this);save.setText("Экспорт считанного BIN");save.setEnabled(false);root.addView(save);
+  Button copy=new Button(this);copy.setText("Скопировать журнал");root.addView(copy);
+  status=new TextView(this);status.setText("Только чтение. Подключись к Wi-Fi процессора.");root.addView(status);
+  ScrollView scroll=new ScrollView(this);log=new TextView(this);log.setTextIsSelectable(true);scroll.addView(log);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);
+  read.setOnClickListener(v->start());save.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("application/octet-stream");i.putExtra(Intent.EXTRA_TITLE,"KonturA8_settings.bin");startActivityForResult(i,SAVE);});
+  copy.setOnClickListener(v->{ClipboardManager cm=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);cm.setPrimaryClip(ClipData.newPlainText("Kontur log",log.getText()));Toast.makeText(this,"Скопировано",Toast.LENGTH_SHORT).show();});
+ }
+ private void line(String s){runOnUiThread(()->{if(!closing)log.append(s+"\n");});}
+ private void start(){
+  String host=ip.getText().toString().trim();
+  if(!host.matches("192\\.168\\.1\\.[0-9]{1,3}")||Integer.parseInt(host.substring(host.lastIndexOf('.')+1))>254||host.endsWith(".0")){status.setText("Укажи IP 192.168.1.x");return;}
+  read.setEnabled(false);save.setEnabled(false);settings=null;log.setText("");status.setText("Подключение…");
+  new Thread(()->{
+   try{
+    ConnectivityManager cm=(ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
+    Network wifi=null;for(Network n:cm.getAllNetworks()){NetworkCapabilities c=cm.getNetworkCapabilities(n);if(c!=null&&c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)){wifi=n;break;}}
+    if(wifi==null)throw new IOException("Wi-Fi не подключён");
+    final Network network=wifi;
+    byte[] result=Protocol.download(()->{if(closing)throw new IOException("Закрыто");Socket s=network.getSocketFactory().createSocket();try{s.connect(new InetSocketAddress(host,7001),5000);return s;}catch(IOException e){s.close();throw e;}},this::line);
+    runOnUiThread(()->{if(closing)return;settings=result;status.setText("KonturAudio A8 · "+result.length+" байт · CRC OK");save.setEnabled(true);read.setEnabled(true);});
+   }catch(Exception e){line(e.toString());runOnUiThread(()->{if(!closing){status.setText("Ошибка чтения. Скопируй журнал.");read.setEnabled(true);}});}
+  }).start();
+ }
+ @Override protected void onActivityResult(int request,int result,Intent data){
+  super.onActivityResult(request,result,data);
+  if(request==SAVE&&result==RESULT_OK&&data!=null&&settings!=null){try(OutputStream out=getContentResolver().openOutputStream(data.getData())){if(out==null)throw new IOException("Нет файла");out.write(settings);Toast.makeText(this,"BIN сохранён",Toast.LENGTH_SHORT).show();}catch(Exception e){line(e.toString());}}
+ }
+ @Override protected void onDestroy(){closing=true;super.onDestroy();}
 }
