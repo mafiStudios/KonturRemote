@@ -58,6 +58,9 @@ public class SnapshotTest{
   if(!diff.contains("0x008F–0x008F (1 байт)"))throw new AssertionError("Raw byte offset missing: "+diff);
   if(!diff.contains("[Входы / "))throw new AssertionError("Raw diff channel label missing: "+diff);
   if(!Snapshot.rawDiff(original,original).contains("отличий нет"))throw new AssertionError("Identical raw diff should be empty");
+  String raw=Snapshot.rawDiff(original,changed);
+  if(!raw.contains("0x008F–0x008F (1 байт)"))throw new AssertionError("Raw diff offset missing: "+raw);
+  if(raw.contains("\\n"))throw new AssertionError("Raw diff contains literal newline escape: "+raw);
   byte[] eqChanged=original.clone();putDoubleBE(eqChanged,9726+50,141.0);
   String eqDiff=Snapshot.compare(original,eqChanged);
   if(!eqDiff.contains("PEQ B1: 140.000 → 141.000 Hz"))throw new AssertionError("PEQ change not reported: "+eqDiff);
