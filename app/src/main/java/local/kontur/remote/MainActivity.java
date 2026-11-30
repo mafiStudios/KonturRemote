@@ -6,6 +6,9 @@ import android.net.*;
 import android.widget.*;
 import java.net.*;
 import java.io.*;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 
 public class MainActivity extends Activity {
  private static final int SAVE=41, ORIGINAL=42;
@@ -17,7 +20,7 @@ public class MainActivity extends Activity {
  public void onCreate(Bundle state){
   super.onCreate(state);
   LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(24,48,24,24);
-  TextView title=new TextView(this);title.setText("KONTUR A8 · Remote 0.7");title.setTextSize(24);root.addView(title);
+  TextView title=new TextView(this);title.setText("KONTUR A8 · Remote 0.8");title.setTextSize(24);root.addView(title);
   ip=new EditText(this);ip.setSingleLine(true);ip.setText("192.168.1.10");root.addView(ip);
   read=new Button(this);read.setText("Подключиться и считать настройки");root.addView(read);
   save=new Button(this);save.setText("Экспорт считанного BIN");save.setEnabled(false);root.addView(save);
@@ -39,36 +42,77 @@ public class MainActivity extends Activity {
   new android.app.AlertDialog.Builder(this).setTitle("Только расчёт — не отправляется").setView(form).setNegativeButton("Отмена",null).setPositiveButton("Рассчитать",(d,w)->{
    try{WritePreview.Parameter[] p={WritePreview.Parameter.IN1_GAIN,WritePreview.Parameter.OUT1_GAIN,WritePreview.Parameter.OUT2_GAIN};
     byte[] packet=WritePreview.gain(p[ch.getSelectedItemPosition()],10,Double.parseDouble(gain.getText().toString().replace(',','.')));
-    log.append("\nОФЛАЙН (не отправлено): "+Protocol.hex(packet)+"\n");
-   }catch(Exception e){log.append("\nОшибка расчёта: "+e.getMessage()+"\n");}
+    line("ОФЛАЙН (не отправлено): "+Protocol.hex(packet));
+   }catch(Exception e){line("Ошибка расчёта: "+e.getMessage());}
   }).show();
  }
- private void line(String s){runOnUiThread(()->{if(!closing)log.append(s+"\n");});}
+ private void line(String s){
+  String stamp=new SimpleDateFormat("HH:mm:ss.SSS",Locale.getDefault()).format(new Date());
+  String message=stamp+"  "+s;
+  runOnUiThread(()->{if(!closing)log.append(message+"\n");});
+ }
  private void start(){
   String host=ip.getText().toString().trim();
   if(!host.matches("192\\.168\\.1\\.[0-9]{1,3}")||Integer.parseInt(host.substring(host.lastIndexOf('.')+1))>254||host.endsWith(".0")){status.setText("Укажи IP 192.168.1.x");return;}
   read.setEnabled(false);save.setEnabled(false);settings=null;log.setText("");status.setText("Подключение…");
   new Thread(()->{
+   boolean presetsAvailable=false;
    try{
+    line("========== НОВОЕ ЧТЕНИЕ KONTUR A8 ==========");
+    line("Цель: "+host+":7001; тайм-аут TCP "+Protocol.TCP_CONNECT_TIMEOUT_MS+" мс");
     ConnectivityManager cm=(ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
-    Network wifi=null;for(Network n:cm.getAllNetworks()){NetworkCapabilities c=cm.getNetworkCapabilities(n);if(c!=null&&c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)){wifi=n;break;}}
-    if(wifi==null)throw new IOException("Wi-Fi не подключён");
+    Network wifi=null;
+    for(Network n:cm.getAllNetworks()){
+     NetworkCapabilities c=cm.getNetworkCapabilities(n);
+     if(c!=null&&c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)){
+      line("Обнаружена Wi-Fi сеть Android: "+n+"; интернет подтверждён="+c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED));
+      if(wifi==null)wifi=n;
+     }
+    }
+    if(wifi==null)throw new IOException("Wi-Fi_NEDOSTUPEN: Android не видит подключённую Wi-Fi сеть процессора");
     final Network network=wifi;
-    Protocol.Connect connect=()->{if(closing)throw new IOException("Закрыто");Socket s=network.getSocketFactory().createSocket();try{s.connect(new InetSocketAddress(host,7001),5000);return s;}catch(IOException e){s.close();throw e;}};
+    line("Для соединений с DSP выбрана сеть "+network);
+    Protocol.Connect connect=()->{
+     line("TCP: подключение к "+host+":7001 (тайм-аут "+Protocol.TCP_CONNECT_TIMEOUT_MS+" мс)");
+     Socket s=network.getSocketFactory().createSocket();
+     try{s.connect(new InetSocketAddress(host,7001),Protocol.TCP_CONNECT_TIMEOUT_MS);line("TCP: соединение с "+host+":7001 установлено");return s;}
+     catch(IOException e){line("TCP: соединение не установлено: "+e.getClass().getSimpleName()+": "+e.getMessage());try{s.close();}catch(IOException ignored){}throw e;}
+    };
+    status.setText("Считывание настроек…");
     byte[] result=Protocol.download(connect,this::line);
+    line("Основные настройки считаны: "+result.length+" байт");
     File folder=getFilesDir();
     if(!new File(folder,"original.bin").exists()&&!new File(folder,"original.sha256").exists()){
-     line("Повторное чтение для исходной копии");byte[] second=Protocol.download(connect,this::line);Backup.preserve(folder,result,second);
+     line("Создание исходного снимка: выполняется контрольное второе чтение");
+     try{byte[] second=Protocol.download(connect,this::line);Backup.preserve(folder,result,second);line("Исходный снимок сохранён и проверен");}
+     catch(IOException backupError){line("ПРЕДУПРЕЖДЕНИЕ: исходный снимок пока не создан: "+backupError.getClass().getSimpleName()+": "+backupError.getMessage());}
     }
-    byte[] initial=Backup.load(folder);line("Исходный снимок SHA-256: "+Protocol.hash(initial));
-    int differences=0;for(int i=0;i<result.length;i++)if(result[i]!=initial[i])differences++;
-    line("Отличий от исходного снимка: "+differences+" байт");
-    line("Чтение списка пресетов: подключение к "+host+":7001");
-    try{String[] names=Protocol.presets(connect,this::line);line("Список пресетов (только чтение):");for(int i=0;i<names.length;i++)line((i+1)+": "+names[i]);}
-    catch(IOException e){line("Список пресетов недоступен: "+e.getClass().getSimpleName()+": "+e.getMessage());}
-    try{line(Snapshot.describe(result));line(Snapshot.compare(initial,result));}catch(IOException unknown){line("Расшифровка недоступна: "+unknown.getMessage());}
-    runOnUiThread(()->{if(closing)return;settings=result;status.setText("KonturAudio A8 · "+result.length+" байт · CRC OK");save.setEnabled(true);original.setEnabled(true);read.setEnabled(true);});
-   }catch(Exception e){line(e.toString());runOnUiThread(()->{if(!closing){status.setText("Ошибка чтения. Скопируй журнал.");read.setEnabled(true);}});}
+    byte[] initial=null;
+    try{initial=Backup.load(folder);line("Исходный снимок доступен; SHA-256 "+Protocol.hash(initial));}
+    catch(IOException backupError){line("Исходный снимок недоступен для сравнения: "+backupError.getMessage());}
+    if(initial!=null){
+     int differences=0;for(int i=0;i<result.length;i++)if(result[i]!=initial[i])differences++;
+     line("Сравнение с исходным снимком: отличий "+differences+" байт");
+    }else line("Сравнение с исходным снимком пропущено");
+    line("========== ЧТЕНИЕ СПИСКА ПРЕСЕТОВ ==========");
+    try{
+     String[] names=Protocol.presets(connect,this::line);presetsAvailable=true;
+     line("СПИСОК ПРЕСЕТОВ ДОСТУПЕН: получено "+names.length+" названий");
+     for(int i=0;i<names.length;i++)line("Слот "+(i+1)+": "+names[i]);
+    }catch(IOException e){
+     line("ИТОГ: ОСНОВНЫЕ НАСТРОЙКИ ДОСТУПНЫ, НО СПИСОК ПРЕСЕТОВ НЕДОСТУПЕН: "+e.getClass().getSimpleName()+": "+e.getMessage());
+    }
+    try{line(Snapshot.describe(result));if(initial!=null)line(Snapshot.compare(initial,result));}
+    catch(IOException unknown){line("Декодирование части настроек недоступно: "+unknown.getMessage());}
+    final boolean presetResult=presetsAvailable;
+    runOnUiThread(()->{if(closing)return;settings=result;status.setText(presetResult?"Настройки считаны · список пресетов доступен":"Настройки считаны · список пресетов недоступен");save.setEnabled(true);original.setEnabled(true);read.setEnabled(true);});
+    line("========== ИТОГ: ЧТЕНИЕ НАСТРОЕК УСПЕШНО ==========");
+   }catch(Exception e){
+    String message=e.getClass().getSimpleName()+": "+(e.getMessage()==null?"без дополнительной информации":e.getMessage());
+    line("========== ИТОГ: НАСТРОЙКИ НЕДОСТУПНЫ ==========");
+    line(message);
+    runOnUiThread(()->{if(!closing){status.setText("Настройки недоступны: "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()));read.setEnabled(true);}});
+   }
   }).start();
  }
  @Override protected void onActivityResult(int request,int result,Intent data){

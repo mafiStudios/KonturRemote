@@ -10,6 +10,15 @@ public final class Protocol {
  public interface Log { void add(String text); }
  public interface Connect { Socket open() throws IOException; }
  public static final int SIZE=15005, BLOCK=506;
+ public static final int TCP_CONNECT_TIMEOUT_MS=5000;
+ public static final int IDENTIFY_TIMEOUT_MS=8000;
+ public static final int SETTINGS_HEADER_TIMEOUT_MS=8000;
+ public static final int SETTINGS_BLOCK_TIMEOUT_MS=10000;
+ public static final int SETTINGS_TOTAL_TIMEOUT_MS=60000;
+ public static final int DOWNLOAD_TOTAL_TIMEOUT_MS=90000;
+ public static final int PRESET_READY_TIMEOUT_MS=5000;
+ public static final int PRESET_DATA_TIMEOUT_MS=10000;
+
  public static byte[] frame(int cmd,byte[] payload){
   if(cmd!=0x30&&cmd!=0x41&&cmd!=0x24&&cmd!=0x43)throw new IllegalArgumentException("Read only");
   if(payload.length>26)throw new IllegalArgumentException();
@@ -18,84 +27,138 @@ public final class Protocol {
  }
  static long crc(byte[] b,int start){CRC32 c=new CRC32();c.update(b,start,b.length-start);return c.getValue();}
  static long le(byte[] b,int off){long n=0;for(int i=0;i<4;i++)n|=(long)(b[off+i]&255)<<(8*i);return n;}
- static void check(byte[] b)throws IOException{if(le(b,0)!=crc(b,4))throw new IOException("CRC mismatch");}
+ static void check(byte[] b)throws IOException{long actual=crc(b,4),expected=le(b,0);if(expected!=actual)throw new IOException("CRC mismatch: expected "+Long.toHexString(expected)+", calculated "+Long.toHexString(actual));}
  static byte[] read(DataInputStream in,int n)throws IOException{byte[] b=new byte[n];in.readFully(b);return b;}
  static void send(OutputStream out,byte[] data)throws IOException{out.write(data);out.flush();}
  static void ack(OutputStream out)throws IOException{send(out,new byte[]{1});}
  static void log(Log l,String s){if(l!=null)l.add(s);}
  static String hex(byte[] b){StringBuilder s=new StringBuilder();for(byte v:b)s.append(String.format(Locale.ROOT,"%02x",v&255));return s.toString();}
- static byte[] identify(DataInputStream in,OutputStream out)throws IOException{
-  send(out,frame(0x30,new byte[0]));byte[] info=read(in,128);
-  if(!new String(info,StandardCharsets.US_ASCII).contains("KonturAudio A8"))throw new IOException("Неизвестная модель: "+hex(info));
-  return info;
- }
- static byte[] settings(DataInputStream in,OutputStream out,byte[] model,Log l)throws IOException{
-  send(out,frame(0x41,new byte[0]));byte[] header=read(in,4);
-  for(int i=0;model!=null&&Arrays.equals(header,Arrays.copyOf(model,4));i++){
-   if(i>=3)throw new IOException("Повторы модели");
-   byte[] repeated=read(in,124);
-   if(!Arrays.equals(repeated,Arrays.copyOfRange(model,4,128)))throw new IOException("Неизвестный повтор модели");
-   header=read(in,4);log(l,"Повтор модели пропущен");
-  }
-  if(le(header,0)!=SIZE)throw new IOException("Размер настроек: "+le(header,0));
-  byte[][] accepted=new byte[30][];ByteArrayOutputStream data=new ByteArrayOutputStream(SIZE);
-  int next=0,dup=0;ack(out);
-  while(next<30){
-   byte[] h=read(in,6);int num=(h[4]&255)|((h[5]&255)<<8);
-   if(num>next||num>=30)throw new IOException("Порядок блоков: "+num+" вместо "+next);
-   int n=Math.min(BLOCK,SIZE-num*BLOCK);
-   byte[] payload=read(in,n);byte[] packet=Arrays.copyOf(h,n+6);System.arraycopy(payload,0,packet,6,n);
-   if(le(packet,0)!=crc(packet,4))throw new IOException("CRC блока "+num);
-   if(num==next){accepted[num]=payload;data.write(payload);next++;log(l,"Блок "+num+" / 29: CRC OK");}
-   else {if(!Arrays.equals(accepted[num],payload)||++dup>64)throw new IOException("Неверный повтор "+num);log(l,"Дубликат "+num+" пропущен");}
-   ack(out);
-  }
-  byte[] result=data.toByteArray();if(result.length!=SIZE)throw new IOException("Неполный дамп");return result;
- }
- // Match the phone experiment: identify on one socket, read on a fresh socket.
- public static byte[] download(Connect connect,Log l)throws IOException{
-  IOException last=null;
-  for(int attempt=1;attempt<=3;attempt++){
-   log(l,"Попытка "+attempt+" / 3");
-   try{
-    byte[] model;
-    try(Socket s=connect.open()){s.setSoTimeout(10000);model=identify(new DataInputStream(s.getInputStream()),s.getOutputStream());log(l,"KonturAudio A8 подтверждён");}
-    try(Socket s=connect.open()){s.setSoTimeout(10000);byte[] result=settings(new DataInputStream(s.getInputStream()),s.getOutputStream(),model,l);log(l,"Получено "+result.length+" байт; SHA-256 "+hash(result));return result;}
-   }catch(IOException e){last=e;log(l,"Ошибка: "+e);if(attempt<3)try{Thread.sleep(1200);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw new IOException("Прервано",interrupted);}}
-  }
-  throw last;
- }
- private static byte[] readBeforeDeadline(DataInputStream in,Socket socket,int count,int timeoutMs,String stage)throws IOException{
-  if(timeoutMs<1)throw new IllegalArgumentException("timeoutMs");
-  long deadline=System.nanoTime()+timeoutMs*1000000L;
+ private static long deadlineAfter(int ms){return System.nanoTime()+ms*1000000L;}
+ private static long earlier(long a,long b){return Math.min(a,b);}
+ private static byte[] readBeforeDeadline(DataInputStream in,Socket socket,int count,long deadline,String stage)throws IOException{
   byte[] data=new byte[count];int offset=0;
   while(offset<count){
    long remaining=deadline-System.nanoTime();
-   if(remaining<=0)throw new SocketTimeoutException("Тайм-аут "+stage+": получено "+offset+" из "+count+" байт");
+   if(remaining<=0)throw new SocketTimeoutException("Тайм-аут этапа «"+stage+"»: получено "+offset+" из "+count+" байт");
    long millis=(remaining+999999L)/1000000L;
    socket.setSoTimeout((int)Math.max(1L,Math.min(2147483647L,millis)));
    int n=in.read(data,offset,count-offset);
-   if(n<0)throw new EOFException("Соединение закрыто на этапе "+stage+": получено "+offset+" из "+count+" байт");
+   if(n<0)throw new EOFException("Соединение закрыто на этапе «"+stage+"»: получено "+offset+" из "+count+" байт");
    if(n==0)continue;
    offset+=n;
   }
   return data;
  }
+ private static byte[] readFor(DataInputStream in,Socket socket,int count,int timeoutMs,long operationDeadline,String stage)throws IOException{
+  return readBeforeDeadline(in,socket,count,earlier(deadlineAfter(timeoutMs),operationDeadline),stage);
+ }
+ private static byte[] identify(Socket socket,Log l,long operationDeadline,int timeoutMs)throws IOException{
+  DataInputStream in=new DataInputStream(socket.getInputStream());OutputStream out=socket.getOutputStream();
+  log(l,"Идентификация: отправка команды 0x30");
+  send(out,frame(0x30,new byte[0]));
+  log(l,"Идентификация: команда 0x30 отправлена; ожидание 128 байт");
+  byte[] info=readFor(in,socket,128,timeoutMs,operationDeadline,"ответ идентификации 0x30 (128 байт)");
+  log(l,"Идентификация: получено 128 байт");
+  if(!new String(info,StandardCharsets.US_ASCII).contains("KonturAudio A8"))
+   throw new IOException("Устройство ответило, но модель KonturAudio A8 не подтверждена: "+hex(info));
+  log(l,"Идентификация: модель KonturAudio A8 подтверждена");
+  return info;
+ }
+ private static byte[] settings(Socket socket,byte[] model,Log l,long operationDeadline,int headerTimeoutMs,int blockTimeoutMs,int settingsTotalTimeoutMs)throws IOException{
+  DataInputStream in=new DataInputStream(socket.getInputStream());OutputStream out=socket.getOutputStream();
+  long transferDeadline=earlier(deadlineAfter(settingsTotalTimeoutMs),operationDeadline);
+  log(l,"Настройки: отправка команды 0x41");
+  send(out,frame(0x41,new byte[0]));
+  log(l,"Настройки: команда 0x41 отправлена; ожидание заголовка размера (4 байта)");
+  byte[] header=readFor(in,socket,4,headerTimeoutMs,transferDeadline,"заголовок ответа 0x41");
+  for(int i=0;model!=null&&Arrays.equals(header,Arrays.copyOf(model,4));i++){
+   if(i>=3)throw new IOException("Настройки: получено слишком много повторов заголовка модели");
+   log(l,"Настройки: обнаружен повтор заголовка модели; чтение оставшихся 124 байт");
+   byte[] repeated=readFor(in,socket,124,headerTimeoutMs,transferDeadline,"повтор данных модели");
+   if(!Arrays.equals(repeated,Arrays.copyOfRange(model,4,128)))throw new IOException("Настройки: содержимое повтора модели не совпадает");
+   header=readFor(in,socket,4,headerTimeoutMs,transferDeadline,"следующий заголовок размера");
+   log(l,"Настройки: повтор модели пропущен");
+  }
+  long announced=le(header,0);
+  if(announced!=SIZE)throw new IOException("Настройки недоступны: устройство объявило размер "+announced+" байт вместо "+SIZE);
+  log(l,"Настройки: размер подтверждён — "+SIZE+" байт, ожидается 30 блоков");
+  byte[][] accepted=new byte[30][];ByteArrayOutputStream data=new ByteArrayOutputStream(SIZE);
+  int next=0,dup=0;
+  ack(out);log(l,"Настройки: стартовый ACK отправлен; ожидание блоков");
+  while(next<30){
+   long blockDeadline=earlier(deadlineAfter(blockTimeoutMs),transferDeadline);
+   String blockLabel="блок "+next+" / 29";
+   byte[] h=readBeforeDeadline(in,socket,6,blockDeadline,blockLabel+" — заголовок (6 байт)");
+   int num=(h[4]&255)|((h[5]&255)<<8);
+   if(num>next||num>=30)throw new IOException("Неверный порядок блоков: получен "+num+", ожидался "+next);
+   int n=Math.min(BLOCK,SIZE-num*BLOCK);
+   byte[] payload=readBeforeDeadline(in,socket,n,blockDeadline,blockLabel+" — данные ("+n+" байт)");
+   byte[] packet=Arrays.copyOf(h,n+6);System.arraycopy(payload,0,packet,6,n);
+   long expected=le(packet,0),actual=crc(packet,4);
+   if(expected!=actual)throw new IOException("CRC блока "+num+" не совпала: ожидалась "+Long.toHexString(expected)+", вычислена "+Long.toHexString(actual));
+   if(num==next){accepted[num]=payload;data.write(payload);next++;}
+   else {if(!Arrays.equals(accepted[num],payload)||++dup>64)throw new IOException("Некорректный повтор блока "+num); }
+   ack(out);
+   if(num==next-1)log(l,"Блок "+num+" / 29: CRC OK; ACK отправлен; прогресс "+data.size()+" / "+SIZE+" байт");
+   else log(l,"Дубликат блока "+num+" пропущен; ACK повторён");
+  }
+  byte[] result=data.toByteArray();
+  if(result.length!=SIZE)throw new IOException("Неполный дамп: "+result.length+" из "+SIZE+" байт");
+  log(l,"Настройки: все 30 блоков получены, CRC OK");
+  return result;
+ }
+ // Match the phone experiment: identify on one socket, read on a fresh socket.
+ public static byte[] download(Connect connect,Log l)throws IOException{
+  return download(connect,l,IDENTIFY_TIMEOUT_MS,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS,DOWNLOAD_TOTAL_TIMEOUT_MS,3);
+ }
+ static byte[] download(Connect connect,Log l,int identifyTimeoutMs,int headerTimeoutMs,int blockTimeoutMs,int settingsTotalTimeoutMs,int totalTimeoutMs,int attempts)throws IOException{
+  if(attempts<1)throw new IllegalArgumentException("attempts");
+  long operationDeadline=deadlineAfter(totalTimeoutMs);IOException last=null;
+  for(int attempt=1;attempt<=attempts;attempt++){
+   if(System.nanoTime()>=operationDeadline){last=new SocketTimeoutException("Общий тайм-аут операции чтения настроек");break;}
+   log(l,"========== ЧТЕНИЕ НАСТРОЕК: попытка "+attempt+" / "+attempts+" ==========");
+   try{
+    byte[] model;
+    log(l,"Этап 1/2: подключение для идентификации");
+    try(Socket s=connect.open()){
+     log(l,"TCP: соединение для идентификации установлено");
+     model=identify(s,l,operationDeadline,identifyTimeoutMs);
+    }
+    log(l,"Этап 2/2: подключение для чтения настроек");
+    byte[] result;
+    try(Socket s=connect.open()){
+     log(l,"TCP: соединение для чтения настроек установлено");
+     result=settings(s,model,l,operationDeadline,headerTimeoutMs,blockTimeoutMs,settingsTotalTimeoutMs);
+    }
+    log(l,"ЧТЕНИЕ НАСТРОЕК УСПЕШНО: "+result.length+" байт; SHA-256 "+hash(result));
+    return result;
+   }catch(IOException e){
+    last=e;log(l,"ПОПЫТКА "+attempt+" ЗАВЕРШИЛАСЬ ОШИБКОЙ: "+e.getClass().getSimpleName()+": "+e.getMessage());
+    if(attempt<attempts&&System.nanoTime()<operationDeadline){
+     log(l,"Повторное подключение через 1 секунду");
+     try{Thread.sleep(1000);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw new IOException("Операция прервана пользователем",interrupted);}
+    }
+   }
+  }
+  if(last==null)last=new SocketTimeoutException("Общий тайм-аут операции чтения настроек");
+  log(l,"ИТОГ: НАСТРОЙКИ НЕДОСТУПНЫ — "+last.getClass().getSimpleName()+": "+last.getMessage());
+  throw last;
+ }
  public static String[] presets(Connect connect)throws IOException{return presets(connect,null);}
- public static String[] presets(Connect connect,Log logger)throws IOException{return presets(connect,logger,10000,10000);}
+ public static String[] presets(Connect connect,Log logger)throws IOException{return presets(connect,logger,PRESET_READY_TIMEOUT_MS,PRESET_DATA_TIMEOUT_MS);}
  static String[] presets(Connect connect,Log logger,int readyTimeoutMs,int responseTimeoutMs)throws IOException{
-  String stage="подключение";
+  String stage="TCP-подключение";
   try(Socket s=connect.open()){
    log(logger,"Пресеты: TCP-соединение установлено");
    DataInputStream in=new DataInputStream(s.getInputStream());OutputStream out=s.getOutputStream();
    stage="отправка команды 0x43";send(out,frame(0x43,new byte[0]));
-   log(logger,"Пресеты: команда 0x43 отправлена; ожидание READY (1 байт)");
-   stage="ожидание READY";byte[] ready=readBeforeDeadline(in,s,1,readyTimeoutMs,stage);
+   log(logger,"Пресеты: команда 0x43 отправлена; ожидание READY (1 байт), тайм-аут "+readyTimeoutMs+" мс");
+   stage="ожидание READY";byte[] ready=readFor(in,s,1,readyTimeoutMs,Long.MAX_VALUE,stage);
    if((ready[0]&255)!=1)throw new IOException("READY списка пресетов: ожидался 0x01, получено 0x"+hex(ready));
    log(logger,"Пресеты: READY 0x01 получен");
    stage="отправка ACK READY";ack(out);
-   log(logger,"Пресеты: ACK отправлен; ожидание ответа 326 байт");
-   stage="чтение ответа 326 байт";byte[] reply=readBeforeDeadline(in,s,326,responseTimeoutMs,stage);
+   log(logger,"Пресеты: ACK отправлен; ожидание ответа 326 байт, тайм-аут "+responseTimeoutMs+" мс");
+   stage="чтение ответа 326 байт";byte[] reply=readFor(in,s,326,responseTimeoutMs,Long.MAX_VALUE,stage);
    log(logger,"Пресеты: получено 326 байт; проверка CRC");
    check(reply);
    String[] names=new String[10];
@@ -103,13 +166,15 @@ public final class Protocol {
    stage="отправка финального ACK";ack(out);
    log(logger,"Пресеты: CRC OK, 10 названий разобраны, финальный ACK отправлен");
    return names;
-  }catch(IOException e){log(logger,"Пресеты: ошибка на этапе "+stage+": "+e.getClass().getSimpleName()+": "+e.getMessage());throw e;}
+  }catch(IOException e){log(logger,"ПРЕСЕТЫ НЕДОСТУПНЫ. Этап: "+stage+". "+e.getClass().getSimpleName()+": "+e.getMessage());throw e;}
  }
  public static String hash(byte[] data)throws IOException{try{return hex(MessageDigest.getInstance("SHA-256").digest(data));}catch(java.security.NoSuchAlgorithmException e){throw new IOException(e);}}
  // Compatibility with original desktop replay fixture, including its status poll.
  public static String inspect(Socket s,File folder)throws IOException{
-  s.setSoTimeout(10000);DataInputStream in=new DataInputStream(s.getInputStream());OutputStream out=s.getOutputStream();
-  byte[] info=identify(in,out);byte[] result=settings(in,out,info,null);
+  long deadline=deadlineAfter(DOWNLOAD_TOTAL_TIMEOUT_MS);
+  byte[] info=identify(s,null,deadline,IDENTIFY_TIMEOUT_MS);
+  byte[] result=settings(s,info,null,deadline,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS);
+  DataInputStream in=new DataInputStream(s.getInputStream());OutputStream out=s.getOutputStream();
   send(out,frame(0x24,new byte[]{0,0x43,3}));check(read(in,108));
   try(FileOutputStream f=new FileOutputStream(new File(folder,"settings.bin"))){f.write(result);}
   return "KonturAudio A8 / "+result.length+" bytes / CRC OK";

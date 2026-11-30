@@ -1,8 +1,8 @@
-# Kontur Remote 0.7
+# Kontur Remote 0.8
 
 Диагностическая версия: Wi-Fi без интернета, TCP 7001, отдельные соединения для определения модели и чтения настроек (как в успешных тестах Termux). Проверяется CRC каждого блока, идентичные повторы пропускаются с ACK, при CRC/сетевой ошибке вся операция повторяется до трёх раз. Экспорт полного BIN через Android, копирование журнала. BIN — снимок, а не проверенный формат восстановления. Никаких команд изменения звука.
 
-GitHub Actions: Build Android APK, artifact KonturRemote-0.7-APK. Перед тестом остановить музыку и закрыть оригинальное ПО. Сравнить SHA-256 двух чтений. Реальное устройство для этой версии ещё не проверено.
+GitHub Actions: Build Android APK, artifact KonturRemote-0.8-APK. Перед тестом остановить музыку и закрыть оригинальное ПО. Сравнить SHA-256 двух чтений. Реальное устройство для этой версии ещё не проверено.
 
 Команды: 0x30 — модель, 0x41 — чтение 15005 байт (30 блоков), 0x24 — опрос (только старый replay). 0x29 и 0x45 пока не разрешены. Проверка работы команд записи требует отдельного теста на A8.
 
@@ -23,3 +23,6 @@ Offline-only parameter frame generator for 8 captured parameter tuples. Regressi
 
 ## 0.7
 Preset-list read now emits phase-by-phase diagnostics. READY and 326-byte response each have an absolute deadline (10 seconds by default), so a peer sending occasional partial bytes cannot extend the wait indefinitely. Preset-list failure is logged but does not discard the successfully read settings BIN. Added tests for success, missing READY and stalled partial response. Still unverified on physical A8; no write commands are sent.
+
+## 0.8
+Added timestamped phase-by-phase logs for Wi-Fi selection, TCP connect, model identification, settings header, each block/CRC/ACK, preset READY and 326-byte response. Connect timeout 5s; identify/header timeout 8s; per-block timeout 10s; settings transfer deadline 60s; overall read deadline 90s; preset READY timeout 5s and response deadline 10s. Errors distinguish settings unavailable from preset-list unavailable. Added simulated timeout tests for identify, settings header and block reads. No DSP write commands.
