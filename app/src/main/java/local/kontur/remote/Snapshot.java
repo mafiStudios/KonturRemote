@@ -154,8 +154,8 @@ public final class Snapshot {
     int active=0;for(EqBand band:c.eqBands)if(!band.matchesNeutralPattern())active++;
     s.append("  PEQ-кандидат: ").append(c.eqBands.length).append(" слотов; не нейтральных по шаблону: ").append(active).append("\n");
     for(EqBand band:c.eqBands)if(!band.matchesNeutralPattern())
-     s.append(String.format(Locale.ROOT,"    B%d: %.3f Hz · Q=%.3f · gain=%+.2f дБ\\n",band.number,band.frequencyHz,band.q,band.gainDb));
-    s.append("  Примечание: frequency/Q/gain — предварительная расшифровка; требуется сверка с изменением одного поля в KADSP.\\n");
+     s.append(String.format(Locale.ROOT,"    B%d: %.3f Hz · Q=%.3f · gain=%+.2f дБ\n",band.number,band.frequencyHz,band.q,band.gainDb));
+    s.append("  Примечание: frequency/Q/gain — предварительная расшифровка; требуется сверка с изменением одного поля в KADSP.\n");
    }
   }
   return s.toString();
