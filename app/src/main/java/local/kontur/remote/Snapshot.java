@@ -52,8 +52,8 @@ public final class Snapshot {
    throw new IOException("BIN должен содержать ровно "+Protocol.SIZE+" байт");
   int changed=0,ranges=0,shown=0;StringBuilder s=new StringBuilder("Побайтовое сравнение: ");
   for(int i=0;i<original.length;i++)if(original[i]!=now[i])changed++;
-  if(changed==0)return s.append("отличий нет (0 байт).\\n").toString();
-  s.append(changed).append(" изменённых байт.\\n");
+  if(changed==0)return s.append("отличий нет (0 байт).\n").toString();
+  s.append(changed).append(" изменённых байт.\n");
   int i=0;
   while(i<original.length){
    if(original[i]==now[i]){i++;continue;}
@@ -67,11 +67,11 @@ public final class Snapshot {
     s.append(" NEW ");
     for(int j=0;j<display;j++)s.append(String.format(Locale.ROOT,"%02X ",now[start+j]&255));
     if(length>display)s.append("…");
-    s.append("\\n");shown++;
+    s.append("\n");shown++;
    }
   }
-  if(ranges>shown)s.append("Ещё диапазонов не показано: ").append(ranges-shown).append(".\\n");
-  s.append("Всего диапазонов: ").append(ranges).append(".\\n");
+  if(ranges>shown)s.append("Ещё диапазонов не показано: ").append(ranges-shown).append(".\n");
+  s.append("Всего диапазонов: ").append(ranges).append(".\n");
   return s.toString();
  }
  public static String compare(byte[] original,byte[] now)throws IOException{
