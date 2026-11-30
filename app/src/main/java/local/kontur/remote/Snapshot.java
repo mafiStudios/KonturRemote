@@ -71,8 +71,9 @@ public final class Snapshot {
    boolean hasFilterCandidates=i>=8&&i<16;double filterA=0,filterB=0;
    if(hasFilterCandidates){
     filterA=doubleBE(b,p+832);filterB=doubleBE(b,p+925);
-    if(!Double.isFinite(filterA)||filterA<0||filterA>96000||!Double.isFinite(filterB)||filterB<0||filterB>96000)
-     throw new IOException("Unknown filter-frequency candidate fields for output channel "+(i-7));
+    if(!Double.isFinite(filterA)||filterA<0||filterA>96000||!Double.isFinite(filterB)||filterB<0||filterB>96000){
+     hasFilterCandidates=false;filterA=0;filterB=0;
+    }
    }
    String group=i<8?"Входы":i<16?"Выходы":"TOSLINK";
    result[i]=new Channel(group,name(b,p-43,32),value(b,p+4),u(b,p-5),hasDelay,delay,delayAddress,eq,eqLayoutRecognized,hasFilterCandidates,filterA,filterB);
@@ -162,7 +163,7 @@ public final class Snapshot {
    if(c.hasDelay)s.append(" · Delay raw=").append(c.delayRaw).append(" (единица не подтверждена)");
    else if(i<16)s.append(" · Delay record не распознан");
    s.append("\n");
-   if(i<16&&!c.eqLayoutRecognized)s.append("  PEQ-поля не распознаны; исходные байты сохранены.\\n");
+   if(i<16&&!c.eqLayoutRecognized)s.append("  PEQ-поля не распознаны; исходные байты сохранены.\n");
    if(c.hasFilterFrequencyCandidates)
     s.append(String.format(Locale.ROOT,"  Частоты фильтров-кандидаты A/B: %.3f / %.3f Hz (назначение HPF/LPF не установлено)\n",c.filterFrequencyAHz,c.filterFrequencyBHz));
    if(c.eqBands.length>0){

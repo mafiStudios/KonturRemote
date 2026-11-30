@@ -84,6 +84,8 @@ public class SnapshotTest{
   byte[] unknownFilter=original.clone();putDoubleBE(unknownFilter,4610+832,Double.NaN);
   if(Snapshot.channels(unknownFilter)[8].hasFilterFrequencyCandidates)
    throw new AssertionError("Unknown filter candidate should be skipped");
+  if(!Snapshot.describe(unknownFilter).contains("PEQ-кандидат"))
+   throw new AssertionError("Unknown filter candidate should not block PEQ decoding");
   System.out.println("PASS: captured 15005-byte replay, 18 channels, 16 delay raw records, 10/15 EQ-like slots, filter-frequency candidates, EQ/delay/filter diff and unknown-layout rejection");
  }
 }
