@@ -12,6 +12,14 @@ public final class Snapshot {
  static String name(byte[] b,int i,int n){int end=i;while(end<i+n&&b[end]!=0)end++;return new String(b,i,end-i,Charset.forName("windows-1251")).trim();}
  public static double db(long v){return v==0?Double.NEGATIVE_INFINITY:20*Math.log10(v/16777216.0);}
  public static long encode(double db){if(!Double.isFinite(db)||db< -100||db>18)throw new IllegalArgumentException("Gain outside offline calculation range");return Math.round(16777216.0*Math.pow(10,db/20));}
+ public static String compare(byte[] original,byte[] now)throws IOException{
+  describe(original);describe(now);StringBuilder s=new StringBuilder("Изменённые параметры каналов:\n");int changes=0;
+  if(original[0]!=now[0]||original[1]!=now[1])s.append("Номер пресета отличается\n");
+  for(int i=0;i<OFF.length;i++){int p=OFF[i];long a=value(original,p+4),b=value(now,p+4);int m=u(original,p-5),k=u(now,p-5);
+   if(a!=b||m!=k){changes++;s.append(String.format(Locale.ROOT,"%s: gain %.2f → %.2f дБ; Mute raw %d → %d\n",name(now,p-43,32),db(a),db(b),m,k));}
+  }
+  if(changes==0)s.append("Усиление и Mute совпадают. Другие параметры проверяются только побайтно.\n");return s.toString();
+ }
  public static String describe(byte[] b)throws IOException{
   if(b.length!=Protocol.SIZE)throw new IOException("Unknown snapshot size");
   StringBuilder s=new StringBuilder("Пресет (заголовок): "+id(new byte[]{b[1],b[0]},0)+" · "+name(b,2,32)+"\n");

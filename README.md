@@ -1,8 +1,8 @@
-# Kontur Remote 0.5
+# Kontur Remote 0.6
 
 Диагностическая версия: Wi-Fi без интернета, TCP 7001, отдельные соединения для определения модели и чтения настроек (как в успешных тестах Termux). Проверяется CRC каждого блока, идентичные повторы пропускаются с ACK, при CRC/сетевой ошибке вся операция повторяется до трёх раз. Экспорт полного BIN через Android, копирование журнала. BIN — снимок, а не проверенный формат восстановления. Никаких команд изменения звука.
 
-GitHub Actions: Build Android APK, artifact KonturRemote-0.5-APK. Перед тестом остановить музыку и закрыть оригинальное ПО. Сравнить SHA-256 двух чтений. Реальное устройство для этой версии ещё не проверено.
+GitHub Actions: Build Android APK, artifact KonturRemote-0.6-APK. Перед тестом остановить музыку и закрыть оригинальное ПО. Сравнить SHA-256 двух чтений. Реальное устройство для этой версии ещё не проверено.
 
 Команды: 0x30 — модель, 0x41 — чтение 15005 байт (30 блоков), 0x24 — опрос (только старый replay). 0x29 и 0x45 пока не разрешены. Проверка работы команд записи требует отдельного теста на A8.
 
@@ -17,3 +17,6 @@ Known 15005-byte layout: 18 gain records, names CP1251, gain uint32 big endian /
 
 ## 0.5
 Read-only preset list (0x43): ready 01, host ACK 01, 326-byte CRC-protected response, final ACK 01. Ten CP1251 names. Separate socket, not yet tested on hardware. Bytewise comparison against immutable original. No preset switching or restore commands.
+
+## 0.6
+Offline-only parameter frame generator for 8 captured parameter tuples. Regression test against 23 exact captured frames, plus range/ACK checks. No write transport exposed; Protocol.frame still rejects 0x29. UI previews gain for the three captured channels, compares decoded gain/Mute against the original. Mute semantics and delay units still require verification. No restore operation is known. Do not interpret a snapshot as a restorable preset.
