@@ -20,7 +20,7 @@ public class MainActivity extends Activity {
  public void onCreate(Bundle state){
   super.onCreate(state);
   LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(24,48,24,24);
-  TextView title=new TextView(this);title.setText("KONTUR A8 · Remote 0.8");title.setTextSize(24);root.addView(title);
+  TextView title=new TextView(this);title.setText("KONTUR A8 · Remote 0.8.1");title.setTextSize(24);root.addView(title);
   ip=new EditText(this);ip.setSingleLine(true);ip.setText("192.168.1.10");root.addView(ip);
   read=new Button(this);read.setText("Подключиться и считать настройки");root.addView(read);
   save=new Button(this);save.setText("Экспорт считанного BIN");save.setEnabled(false);root.addView(save);

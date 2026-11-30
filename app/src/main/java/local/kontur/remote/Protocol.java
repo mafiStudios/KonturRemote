@@ -42,7 +42,9 @@ public final class Protocol {
    if(remaining<=0)throw new SocketTimeoutException("Тайм-аут этапа «"+stage+"»: получено "+offset+" из "+count+" байт");
    long millis=(remaining+999999L)/1000000L;
    socket.setSoTimeout((int)Math.max(1L,Math.min(2147483647L,millis)));
-   int n=in.read(data,offset,count-offset);
+   int n;
+   try{n=in.read(data,offset,count-offset);}
+   catch(SocketTimeoutException timeout){throw new SocketTimeoutException("Тайм-аут этапа «"+stage+"»: получено "+offset+" из "+count+" байт");}
    if(n<0)throw new EOFException("Соединение закрыто на этапе «"+stage+"»: получено "+offset+" из "+count+" байт");
    if(n==0)continue;
    offset+=n;

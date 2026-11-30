@@ -1,8 +1,8 @@
-# Kontur Remote 0.8
+# Kontur Remote 0.8.1
 
 Диагностическая версия: Wi-Fi без интернета, TCP 7001, отдельные соединения для определения модели и чтения настроек (как в успешных тестах Termux). Проверяется CRC каждого блока, идентичные повторы пропускаются с ACK, при CRC/сетевой ошибке вся операция повторяется до трёх раз. Экспорт полного BIN через Android, копирование журнала. BIN — снимок, а не проверенный формат восстановления. Никаких команд изменения звука.
 
-GitHub Actions: Build Android APK, artifact KonturRemote-0.8-APK. Перед тестом остановить музыку и закрыть оригинальное ПО. Сравнить SHA-256 двух чтений. Реальное устройство для этой версии ещё не проверено.
+GitHub Actions: Build Android APK, artifact KonturRemote-0.8.1-APK. Перед тестом остановить музыку и закрыть оригинальное ПО. Сравнить SHA-256 двух чтений. Реальное устройство для этой версии ещё не проверено.
 
 Команды: 0x30 — модель, 0x41 — чтение 15005 байт (30 блоков), 0x24 — опрос (только старый replay). 0x29 и 0x45 пока не разрешены. Проверка работы команд записи требует отдельного теста на A8.
 
@@ -26,3 +26,5 @@ Preset-list read now emits phase-by-phase diagnostics. READY and 326-byte respon
 
 ## 0.8
 Added timestamped phase-by-phase logs for Wi-Fi selection, TCP connect, model identification, settings header, each block/CRC/ACK, preset READY and 326-byte response. Connect timeout 5s; identify/header timeout 8s; per-block timeout 10s; settings transfer deadline 60s; overall read deadline 90s; preset READY timeout 5s and response deadline 10s. Errors distinguish settings unavailable from preset-list unavailable. Added simulated timeout tests for identify, settings header and block reads. No DSP write commands.
+
+0.8.1 hotfix: socket read timeouts are rethrown with the exact protocol stage and partial byte count, so diagnostics retain the failed stage.
