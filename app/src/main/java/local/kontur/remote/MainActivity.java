@@ -78,7 +78,7 @@ public class MainActivity extends Activity {
      try{s.connect(new InetSocketAddress(host,7001),Protocol.TCP_CONNECT_TIMEOUT_MS);line("TCP: соединение с "+host+":7001 установлено");return s;}
      catch(IOException e){line("TCP: соединение не установлено: "+e.getClass().getSimpleName()+": "+e.getMessage());try{s.close();}catch(IOException ignored){}throw e;}
     };
-    status.setText("Считывание настроек…");
+    runOnUiThread(()->status.setText("Считывание настроек…"));
     byte[] result=Protocol.download(connect,this::line);
     line("Основные настройки считаны: "+result.length+" байт");
     File folder=getFilesDir();

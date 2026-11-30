@@ -96,10 +96,11 @@ public final class Protocol {
    byte[] packet=Arrays.copyOf(h,n+6);System.arraycopy(payload,0,packet,6,n);
    long expected=le(packet,0),actual=crc(packet,4);
    if(expected!=actual)throw new IOException("CRC блока "+num+" не совпала: ожидалась "+Long.toHexString(expected)+", вычислена "+Long.toHexString(actual));
-   if(num==next){accepted[num]=payload;data.write(payload);next++;}
+   boolean newBlock=(num==next);
+   if(newBlock){accepted[num]=payload;data.write(payload);next++;}
    else {if(!Arrays.equals(accepted[num],payload)||++dup>64)throw new IOException("Некорректный повтор блока "+num); }
    ack(out);
-   if(num==next-1)log(l,"Блок "+num+" / 29: CRC OK; ACK отправлен; прогресс "+data.size()+" / "+SIZE+" байт");
+   if(newBlock)log(l,"Блок "+num+" / 29: CRC OK; ACK отправлен; прогресс "+data.size()+" / "+SIZE+" байт");
    else log(l,"Дубликат блока "+num+" пропущен; ACK повторён");
   }
   byte[] result=data.toByteArray();
@@ -171,6 +172,7 @@ public final class Protocol {
  public static String hash(byte[] data)throws IOException{try{return hex(MessageDigest.getInstance("SHA-256").digest(data));}catch(java.security.NoSuchAlgorithmException e){throw new IOException(e);}}
  // Compatibility with original desktop replay fixture, including its status poll.
  public static String inspect(Socket s,File folder)throws IOException{
+  s.setSoTimeout(10000);
   long deadline=deadlineAfter(DOWNLOAD_TOTAL_TIMEOUT_MS);
   byte[] info=identify(s,null,deadline,IDENTIFY_TIMEOUT_MS);
   byte[] result=settings(s,info,null,deadline,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS);
