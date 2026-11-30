@@ -1,4 +1,4 @@
-# Kontur Remote 1.1
+# Kontur Remote 1.1.1
 
 Диагностическая версия: Wi-Fi без интернета, TCP 7001, отдельные соединения для определения модели и чтения настроек (как в успешных тестах Termux). Проверяется CRC каждого блока, идентичные повторы пропускаются с ACK, при CRC/сетевой ошибке вся операция повторяется до трёх раз. Экспорт полного BIN через Android, копирование журнала. BIN — снимок, а не проверенный формат восстановления. Никаких команд изменения звука.
 
@@ -39,3 +39,5 @@ Added import-and-compare for any 15005-byte BIN against the current live read. C
 
 ## 1.1
 Offline parser now exposes candidate PEQ triples from repeated IEEE-754 big-endian fields in the captured snapshot: 10 slots on each of 8 input channels and 15 slots on each of 8 analog output channels. The candidate tuple is frequency (Hz), Q and gain (dB), based on plausible values in the supplied capture and the documented A8 output PEQ feature. These fields are explicitly marked provisional until validated by changing one parameter in KADSP and comparing before/after BINs. TOSLINK records are not assigned PEQ fields. Snapshot comparison reports candidate PEQ changes. Tests assert observed tuples from the replay fixture. No DSP write transport was added.
+
+1.1.1: app title and Android version metadata now match the candidate PEQ decoder release.
