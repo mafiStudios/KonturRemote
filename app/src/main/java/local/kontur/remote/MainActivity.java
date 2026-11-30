@@ -14,15 +14,18 @@ public class MainActivity extends Activity {
  private static final int SAVE=41, ORIGINAL=42, COMPARE=43;
  private EditText ip;
  private TextView status,log;
- private Button read,save,original,compareFile;
+ private Button read,save,original,compareFile,showSettings,showPresets;
  private byte[] settings;
+ private String[] presetNames;
  private volatile boolean closing;
  public void onCreate(Bundle state){
   super.onCreate(state);
   LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(24,48,24,24);
-  TextView title=new TextView(this);title.setText("KONTUR A8 · Remote 1.1.1");title.setTextSize(24);root.addView(title);
+  TextView title=new TextView(this);title.setText("KONTUR A8 · Remote 1.2");title.setTextSize(24);root.addView(title);
   ip=new EditText(this);ip.setSingleLine(true);ip.setText("192.168.1.10");root.addView(ip);
   read=new Button(this);read.setText("Подключиться и считать настройки");root.addView(read);
+  showSettings=new Button(this);showSettings.setText("Показать считанные каналы");showSettings.setEnabled(false);root.addView(showSettings);
+  showPresets=new Button(this);showPresets.setText("Показать список пресетов");showPresets.setEnabled(false);root.addView(showPresets);
   save=new Button(this);save.setText("Экспорт считанного BIN");save.setEnabled(false);root.addView(save);
   original=new Button(this);original.setText("Экспорт исходного снимка ZIP");original.setEnabled(false);root.addView(original);
   compareFile=new Button(this);compareFile.setText("Сравнить BIN-файл с текущим чтением");compareFile.setEnabled(false);root.addView(compareFile);
@@ -34,6 +37,8 @@ public class MainActivity extends Activity {
   read.setOnClickListener(v->start());save.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("application/octet-stream");i.putExtra(Intent.EXTRA_TITLE,"KonturA8_settings.bin");startActivityForResult(i,SAVE);});
   original.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("application/zip");i.putExtra(Intent.EXTRA_TITLE,"KonturA8_ORIGINAL.zip");startActivityForResult(i,ORIGINAL);});
   compareFile.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("*/*");i.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"application/octet-stream","application/x-binary","application/macbinary"});startActivityForResult(i,COMPARE);});
+  showSettings.setOnClickListener(v->showSettings());
+  showPresets.setOnClickListener(v->showPresets());
   try{Backup.load(getFilesDir());original.setEnabled(true);status.setText("Исходный снимок сохранён. Восстановление пока не проверено.");}catch(IOException ignored){}
   copy.setOnClickListener(v->{ClipboardManager cm=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);cm.setPrimaryClip(ClipData.newPlainText("Kontur log",log.getText()));Toast.makeText(this,"Скопировано",Toast.LENGTH_SHORT).show();});
  }
@@ -53,31 +58,66 @@ public class MainActivity extends Activity {
   String message=stamp+"  "+s;
   runOnUiThread(()->{if(!closing)log.append(message+"\n");});
  }
+ private void showSettings(){
+  if(settings==null)return;
+  try{
+   String details=Snapshot.describe(settings)
+    +"\\nПримечание: Mute показан как raw-значение; его семантика пока не подтверждена."
+    +"\\nDelay показан в raw-значениях; единица измерения пока не подтверждена."
+    +"\\nПоля PEQ пока являются кандидатной расшифровкой и требуют сверки с KADSP."
+    +"\\nЭто экран чтения — изменения в DSP не отправляются.";
+   TextView content=new TextView(this);content.setText(details);content.setTextIsSelectable(true);content.setTextSize(15);content.setPadding(28,20,28,20);
+   ScrollView scroll=new ScrollView(this);scroll.addView(content);
+   new android.app.AlertDialog.Builder(this).setTitle("Считанные каналы · только чтение").setView(scroll).setPositiveButton("Закрыть",null).show();
+  }catch(IOException e){Toast.makeText(this,"Не удалось разобрать снимок: "+e.getMessage(),Toast.LENGTH_LONG).show();}
+ }
+ private void showPresets(){
+  if(presetNames==null)return;
+  StringBuilder text=new StringBuilder();
+  for(int i=0;i<presetNames.length;i++)text.append("Слот ").append(i+1).append(": ").append(presetNames[i]==null||presetNames[i].isEmpty()?"(пустое имя)":presetNames[i]).append('\\n');
+  text.append("\\nЭто только список. Переключение пресетов пока не включено.");
+  new android.app.AlertDialog.Builder(this).setTitle("Пресеты процессора").setMessage(text.toString()).setPositiveButton("Закрыть",null).show();
+ }
+ private Network selectWifiNetwork(ConnectivityManager cm,InetAddress target)throws IOException{
+  Network best=null,onlyWifi=null;int wifiCount=0,bestPrefix=-1;boolean ambiguous=false;
+  for(Network n:cm.getAllNetworks()){
+   NetworkCapabilities caps=cm.getNetworkCapabilities(n);
+   if(caps==null||!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))continue;
+   wifiCount++;onlyWifi=n;
+   LinkProperties lp=cm.getLinkProperties(n);
+   if(lp==null){line("Wi-Fi "+n+": параметры маршрутизации недоступны");continue;}
+   line("Wi-Fi "+n+" · интерфейс "+lp.getInterfaceName()+" · адреса "+lp.getLinkAddresses()+" · маршруты "+lp.getRoutes());
+   for(RouteInfo route:lp.getRoutes()){
+    int prefix=route.getDestination().getPrefixLength();
+    if(prefix<=0||!route.matches(target))continue;
+    if(prefix>bestPrefix){best=n;bestPrefix=prefix;ambiguous=false;}
+    else if(prefix==bestPrefix&&best!=n)ambiguous=true;
+   }
+  }
+  if(best!=null&&!ambiguous){line("Выбрана Wi-Fi сеть с наиболее точным маршрутом к DSP: "+best+" (/ "+bestPrefix+")");return best;}
+  if(ambiguous)throw new IOException("Несколько Wi-Fi сетей имеют одинаковый маршрут к "+target.getHostAddress()+". Отключи лишнюю Wi-Fi сеть.");
+  if(wifiCount==1){line("Предупреждение: точный маршрут не найден; используется единственная Wi-Fi сеть.");return onlyWifi;}
+  if(wifiCount==0)throw new IOException("Wi-Fi не подключён. Подключись к точке доступа Kontur A8.");
+  throw new IOException("Не удалось выбрать Wi-Fi сеть для "+target.getHostAddress()+". Подключись к Kontur A8 и отключи другие Wi-Fi сети.");
+ }
  private void start(){
   String host=ip.getText().toString().trim();
-  if(!host.matches("192\\.168\\.1\\.[0-9]{1,3}")||Integer.parseInt(host.substring(host.lastIndexOf('.')+1))>254||host.endsWith(".0")){status.setText("Укажи IP 192.168.1.x");return;}
-  read.setEnabled(false);save.setEnabled(false);compareFile.setEnabled(false);settings=null;log.setText("");status.setText("Подключение…");
+  final InetAddress target;
+  try{target=Ipv4Address.parse(host);}catch(IOException invalid){status.setText(invalid.getMessage());return;}
+  read.setEnabled(false);save.setEnabled(false);compareFile.setEnabled(false);showSettings.setEnabled(false);showPresets.setEnabled(false);settings=null;presetNames=null;log.setText("");status.setText("Подключение…");
   new Thread(()->{
    boolean presetsAvailable=false;
+   String[] names=null;
    try{
     line("========== НОВОЕ ЧТЕНИЕ KONTUR A8 ==========");
     line("Цель: "+host+":7001; тайм-аут TCP "+Protocol.TCP_CONNECT_TIMEOUT_MS+" мс");
     ConnectivityManager cm=(ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
-    Network wifi=null;
-    for(Network n:cm.getAllNetworks()){
-     NetworkCapabilities c=cm.getNetworkCapabilities(n);
-     if(c!=null&&c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)){
-      line("Обнаружена Wi-Fi сеть Android: "+n+"; интернет подтверждён="+c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED));
-      if(wifi==null)wifi=n;
-     }
-    }
-    if(wifi==null)throw new IOException("Wi-Fi_NEDOSTUPEN: Android не видит подключённую Wi-Fi сеть процессора");
-    final Network network=wifi;
+    final Network network=selectWifiNetwork(cm,target);
     line("Для соединений с DSP выбрана сеть "+network);
     Protocol.Connect connect=()->{
-     line("TCP: подключение к "+host+":7001 (тайм-аут "+Protocol.TCP_CONNECT_TIMEOUT_MS+" мс)");
+     line("TCP: подключение к "+target.getHostAddress()+":7001 (тайм-аут "+Protocol.TCP_CONNECT_TIMEOUT_MS+" мс)");
      Socket s=network.getSocketFactory().createSocket();
-     try{s.connect(new InetSocketAddress(host,7001),Protocol.TCP_CONNECT_TIMEOUT_MS);line("TCP: соединение с "+host+":7001 установлено");return s;}
+     try{s.connect(new InetSocketAddress(target,7001),Protocol.TCP_CONNECT_TIMEOUT_MS);line("TCP: соединение с "+target.getHostAddress()+":7001 установлено");return s;}
      catch(IOException e){line("TCP: соединение не установлено: "+e.getClass().getSimpleName()+": "+e.getMessage());try{s.close();}catch(IOException ignored){}throw e;}
     };
     runOnUiThread(()->status.setText("Считывание настроек…"));
@@ -98,7 +138,7 @@ public class MainActivity extends Activity {
     }else line("Сравнение с исходным снимком пропущено");
     line("========== ЧТЕНИЕ СПИСКА ПРЕСЕТОВ ==========");
     try{
-     String[] names=Protocol.presets(connect,this::line);presetsAvailable=true;
+     names=Protocol.presets(connect,this::line);presetsAvailable=true;
      line("СПИСОК ПРЕСЕТОВ ДОСТУПЕН: получено "+names.length+" названий");
      for(int i=0;i<names.length;i++)line("Слот "+(i+1)+": "+names[i]);
     }catch(IOException e){
@@ -107,7 +147,8 @@ public class MainActivity extends Activity {
     try{line(Snapshot.describe(result));if(initial!=null)line(Snapshot.compare(initial,result));}
     catch(IOException unknown){line("Декодирование части настроек недоступно: "+unknown.getMessage());}
     final boolean presetResult=presetsAvailable;
-    runOnUiThread(()->{if(closing)return;settings=result;status.setText(presetResult?"Настройки считаны · список пресетов доступен":"Настройки считаны · список пресетов недоступен");save.setEnabled(true);original.setEnabled(true);compareFile.setEnabled(true);read.setEnabled(true);});
+    final String[] presetResultNames=names;
+    runOnUiThread(()->{if(closing)return;settings=result;presetNames=presetResultNames;status.setText(presetResult?"Настройки считаны · список пресетов доступен":"Настройки считаны · список пресетов недоступен");save.setEnabled(true);original.setEnabled(true);compareFile.setEnabled(true);showSettings.setEnabled(true);showPresets.setEnabled(presetResult);read.setEnabled(true);});
     line("========== ИТОГ: ЧТЕНИЕ НАСТРОЕК УСПЕШНО ==========");
    }catch(Exception e){
     String message=e.getClass().getSimpleName()+": "+(e.getMessage()==null?"без дополнительной информации":e.getMessage());
