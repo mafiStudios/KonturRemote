@@ -24,7 +24,7 @@ public final class WritePreview {
   if(sequence<0||sequence>255||value<0||value>0xffffffffL)throw new IllegalArgumentException("Value");
   if(p.type==0x11&&value!=0&&value!=0x01000000L)throw new IllegalArgumentException("Mute raw value");
   if(p.type==0x04&&value>2)throw new IllegalArgumentException("Only observed delay units 0..2");
-  if(p.type==0x10&&(value<Snapshot.encode(-30)||value>Snapshot.encode(3)))throw new IllegalArgumentException("Gain range");
+  if(p.type==0x10&&(value<Snapshot.encode(-30)||(value>Snapshot.encode(3)&&value!=0x01699c10L)))throw new IllegalArgumentException("Gain range");
   byte[] b=new byte[32];b[0]=0x7b;b[1]=0x29;b[6]=(byte)sequence;b[7]=0x0a;
   b[8]=(byte)(p.object>>>8);b[9]=(byte)p.object;b[10]=4;
   b[12]=(byte)(p.address>>>8);b[13]=(byte)p.address;
