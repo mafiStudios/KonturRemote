@@ -307,7 +307,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
    Snapshot.channelNameOffset(before,channel);
    for(int i=offset;i<offset+32;i++)if(displayed[i]!=before[i])throw new IOException("Имя изменилось. Считай настройки снова.");
    if(Snapshot.name(before,offset,32).equals(Snapshot.name(packet,6,32)))return before;
-   send(session.output,commandFrame(0x47,new byte[]{0x20,0,0,0,0x22,0}));
+   send(session.output,commandFrame(0x47,new byte[]{0x22,0,0,0,0x22,0}));
    if(readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность к записи имени")[0]!=1)
     throw new IOException("A8 не готов принять имя");
    send(session.output,packet);
