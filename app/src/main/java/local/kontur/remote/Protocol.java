@@ -146,6 +146,29 @@ public final class Protocol {
   log(l,"Настройки: все 30 блоков получены, CRC OK");
   return result;
  }
+ static final class WriteSession implements AutoCloseable {
+  final Socket socket; final byte[] snapshot; final DataInputStream input; final OutputStream output;
+  WriteSession(Socket socket,byte[] snapshot)throws IOException{this.socket=socket;this.snapshot=snapshot;input=new DataInputStream(socket.getInputStream());output=socket.getOutputStream();}
+  @Override public void close()throws IOException{socket.close();}
+ }
+ /** Mirrors the captured KADSP session before any mutating command is allowed. */
+ static WriteSession openWriteSession(Connect connect,Log logger)throws IOException{
+  Socket socket=connect.open();
+  try{
+   long deadline=deadlineAfter(DOWNLOAD_TOTAL_TIMEOUT_MS);
+   log(logger,"Подготовка сеанса записи: идентификация 0x30");
+   byte[] model=identify(socket,logger,deadline,IDENTIFY_TIMEOUT_MS);
+   log(logger,"Подготовка сеанса записи: чтение актуального снимка 0x41");
+   byte[] before=settings(socket,model,logger,deadline,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS);
+   DataInputStream in=new DataInputStream(socket.getInputStream());OutputStream out=socket.getOutputStream();
+   log(logger,"Подготовка сеанса записи: контрольный опрос 0x24");
+   send(out,frame(0x24,new byte[]{0,0x43,3}));
+   byte[] status=readFor(in,socket,108,5000,deadline,"контрольный статус 0x24 перед записью");check(status);
+   log(logger,"Подготовка сеанса записи: статус 108 байт, CRC OK; можно отправлять команду");
+   return new WriteSession(socket,before);
+  }catch(IOException|RuntimeException error){try{socket.close();}catch(IOException ignored){}throw error;}
+ }
+
  // Match the phone experiment: identify on one socket, read on a fresh socket.
  static final long IN1_GAIN_275=0x015f599aL, IN1_GAIN_300=0x01699c0fL;
 
@@ -156,132 +179,91 @@ public final class Protocol {
   return String.format(Locale.ROOT,"%.2f дБ (0x%08x)",20*Math.log10(raw/16777216.0),raw);
  }
  /** Writes only the two IN1 values verified on an A8, with independent readback. */
- public static byte[] setVerifiedIn1Gain(Connect connect, long target, Log logger)throws IOException{
+ public static byte[] setVerifiedIn1Gain(Connect connect,long target,Log logger)throws IOException{
   if(target!=IN1_GAIN_275&&target!=IN1_GAIN_300)throw new IllegalArgumentException("Unverified IN1 gain");
-  byte[] before=download(connect,logger);
-  long previous=Snapshot.channels(before)[0].gainRaw;
-  log(logger,"Gain IN1 до: "+gainLabel(previous)+"; цель: "+gainLabel(target));
-  if(matchesIn1Gain(previous,target)){
-   log(logger,"ИТОГ: уже установлено, запись не требовалась");
-   return before;
-  }
-  if(previous!=IN1_GAIN_275&&!matchesIn1Gain(previous,IN1_GAIN_300))
-   throw new IOException("Текущий Gain IN1 вне проверенной пары +2,75 / +3,00 дБ. Запись не выполнялась.");
-  int sequence=target==IN1_GAIN_275?0x10:0x13;
-  byte[] packet=WritePreview.raw(WritePreview.Parameter.IN1_GAIN,sequence,target);
-  try(Socket socket=connect.open()){
-   send(socket.getOutputStream(),packet);
-   byte[] reply=readBeforeDeadline(new DataInputStream(socket.getInputStream()),socket,2,
-     deadlineAfter(5000),"ответ на запись Gain IN1");
-   log(logger,"Ответ на команду: "+hex(reply)+(WritePreview.ackMatches(reply,sequence)?" (ACK)":" (неожиданный ответ)"));
-  }catch(IOException error){
-   log(logger,"Ответ на запись Gain IN1 недоступен: "+error.getMessage());
+  byte[] before;
+  try(WriteSession session=openWriteSession(connect,logger)){
+   before=session.snapshot;long previous=Snapshot.channels(before)[0].gainRaw;
+   log(logger,"Gain IN1 до: "+gainLabel(previous)+"; цель: "+gainLabel(target));
+   if(matchesIn1Gain(previous,target)){log(logger,"ИТОГ: уже установлено, запись не требовалась");return before;}
+   if(previous!=IN1_GAIN_275&&!matchesIn1Gain(previous,IN1_GAIN_300))throw new IOException("Текущий Gain IN1 вне проверенной пары +2,75 / +3,00 дБ. Запись не выполнялась.");
+   int sequence=target==IN1_GAIN_275?0x10:0x13;byte[] packet=WritePreview.raw(WritePreview.Parameter.IN1_GAIN,sequence,target);send(session.output,packet);
+   try{byte[] reply=readFor(session.input,session.socket,2,5000,Long.MAX_VALUE,"ответ на запись Gain IN1");log(logger,"Ответ на команду: "+hex(reply)+(WritePreview.ackMatches(reply,sequence)?" (ACK)":" (неожиданный ответ)"));}
+   catch(IOException error){log(logger,"Ответ на запись Gain IN1 недоступен: "+error.getMessage());}
   }
   byte[] after;
   try{
-   after=download(connect,logger);
-   long observed=Snapshot.channels(after)[0].gainRaw;
-   log(logger,"Gain IN1 после: "+gainLabel(observed));
+   after=download(connect,logger);long observed=Snapshot.channels(after)[0].gainRaw;log(logger,"Gain IN1 после: "+gainLabel(observed));
    if(before[0]!=after[0]||before[1]!=after[1])throw new IOException("Активный пресет изменился");
-   if(!matchesIn1Gain(observed,target))
-    throw new IOException(observed==previous?"Значение не изменилось":"Получено другое значение Gain IN1");
-   int other=0;
-   for(int i=0;i<before.length;i++)if((i<130||i>=134)&&before[i]!=after[i])other++;
+   if(!matchesIn1Gain(observed,target))throw new IOException(observed==Snapshot.channels(before)[0].gainRaw?"Значение не изменилось":"Получено другое значение Gain IN1");
+   int other=0;for(int i=0;i<before.length;i++)if((i<130||i>=134)&&before[i]!=after[i])other++;
    log(logger,"ИТОГ: изменение Gain IN1 подтверждено повторным чтением; отличий вне поля Gain: "+other);
-  }catch(IOException error){
-   throw new IOException("Запись Gain IN1 не подтверждена. Считай настройки повторно. "+error.getMessage(),error);
-  }
+  }catch(IOException error){throw new IOException("Запись Gain IN1 не подтверждена. Считай настройки повторно. "+error.getMessage(),error);}
   return after;
  }
- static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int number,double hz,double q,double db,Log logger)throws IOException{
+static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int number,double hz,double q,double db,Log logger)throws IOException{
   if(!OutputControl.supported(channel)||number<1||number>15)throw new IllegalArgumentException("Для этой полосы запись недоступна");
-  byte[] request=PeqPreview.payload(channel-7,number,hz,q,db,0,0);
-  byte[] before=download(connect,logger);
-  if(before[0]!=displayed[0]||before[1]!=displayed[1]||!Snapshot.samePeqBand(before,displayed,channel,number))
-   throw new IOException("Слот или полоса изменились. Считай настройки снова.");
-  Snapshot.EqBand[] bands=Snapshot.channels(before)[channel].eqBands;
-  if(number>bands.length||!Snapshot.supportsLivePeq(channel,bands[number-1]))
-   throw new IOException("Режим полосы пока не поддерживается");
-  byte[] expected=Snapshot.editPeqPreview(before,channel,number,hz,q,db);
-  log(logger,String.format(Locale.ROOT,"PEQ OUT%d · полоса %d · %.2f Гц, Q %.3f, %+.2f дБ",channel-7,number,hz,q,db));
-  if(Snapshot.samePeqBand(before,expected,channel,number)){
-   log(logger,"PEQ: параметры уже установлены");
-   return before;
-  }
-  try(Socket socket=connect.open()){
-   DataInputStream in=new DataInputStream(socket.getInputStream());
-   OutputStream out=socket.getOutputStream();
-   send(out,PeqPreview.header());
-   byte[] ready=readFor(in,socket,1,5000,Long.MAX_VALUE,"готовность к записи PEQ");
-   if(ready[0]!=1)throw new IOException("A8 не готов к записи PEQ: "+hex(ready));
-   send(out,request);
-   try{
-    byte[] ack=readFor(in,socket,1,5000,Long.MAX_VALUE,"ответ на запись PEQ");
-    log(logger,"PEQ: ответ "+hex(ack));
-   }catch(IOException error){
-    log(logger,"PEQ: ответ недоступен, проверяем чтением");
-   }
+  byte[] request=PeqPreview.payload(channel-7,number,hz,q,db,0,0),before,expected;
+  try(WriteSession session=openWriteSession(connect,logger)){
+   before=session.snapshot;
+   if(before[0]!=displayed[0]||before[1]!=displayed[1]||!Snapshot.samePeqBand(before,displayed,channel,number))throw new IOException("Слот или полоса изменились. Считай настройки снова.");
+   Snapshot.EqBand[] bands=Snapshot.channels(before)[channel].eqBands;
+   if(number>bands.length||!Snapshot.supportsLivePeq(channel,bands[number-1]))throw new IOException("Режим полосы пока не поддерживается");
+   expected=Snapshot.editPeqPreview(before,channel,number,hz,q,db);
+   log(logger,String.format(Locale.ROOT,"PEQ OUT%d · полоса %d · %.2f Гц, Q %.3f, %+.2f дБ",channel-7,number,hz,q,db));
+   if(Snapshot.samePeqBand(before,expected,channel,number)){log(logger,"PEQ: параметры уже установлены");return before;}
+   send(session.output,PeqPreview.header());byte[] ready=readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность к записи PEQ");
+   if(ready[0]!=1)throw new IOException("A8 не готов к записи PEQ: "+hex(ready));send(session.output,request);
+   try{byte[] ack=readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"ответ на запись PEQ");log(logger,"PEQ: ответ "+hex(ack));}
+   catch(IOException error){log(logger,"PEQ: ответ недоступен, проверяем чтением");}
   }
   byte[] after=download(connect,logger);
-  if(before[0]!=after[0]||before[1]!=after[1]||!Snapshot.samePeqBand(expected,after,channel,number))
-   throw new IOException("Повторное чтение не подтвердило запись PEQ");
-  log(logger,"PEQ: изменение подтверждено повторным чтением");
-  return after;
+  if(before[0]!=after[0]||before[1]!=after[1]||!Snapshot.samePeqBand(expected,after,channel,number))throw new IOException("Повторное чтение не подтвердило запись PEQ");
+  requireOnlyRange(before,after,4610+1279*(channel-8)+26+48*(number-1),48,"PEQ");log(logger,"PEQ: изменение подтверждено повторным чтением");return after;
  }
 
- static byte[] setVerifiedMute(Connect connect,byte[] displayed,int channel,int value,Log logger)throws IOException{
-  byte[] request=OutputControl.mute(channel,value);
-  byte[] before=download(connect,logger);
-  requireSameSlot(displayed,before);
-  int current=Snapshot.channels(before)[channel].muteRaw;
-  if(current!=Snapshot.channels(displayed)[channel].muteRaw)throw new IOException("Mute изменился. Считай настройки снова.");
-  if(current==value)return before;
-  try(Socket socket=connect.open()){
-   send(socket.getOutputStream(),request);
-   try{
-    byte[] reply=readFor(new DataInputStream(socket.getInputStream()),socket,2,5000,Long.MAX_VALUE,"ответ на запись Mute");
-    log(logger,"Mute: ответ "+hex(reply));
-   }catch(IOException error){
-    log(logger,"Mute: ответ недоступен, проверяем чтением");
-   }
+static byte[] setVerifiedMute(Connect connect,byte[] displayed,int channel,int value,Log logger)throws IOException{
+  byte[] request=OutputControl.mute(channel,value),before;
+  try(WriteSession session=openWriteSession(connect,logger)){
+   before=session.snapshot;requireSameSlot(displayed,before);int current=Snapshot.channels(before)[channel].muteRaw;
+   if(current!=Snapshot.channels(displayed)[channel].muteRaw)throw new IOException("Mute изменился. Считай настройки снова.");
+   if(current==value)return before;send(session.output,request);
+   try{byte[] reply=readFor(session.input,session.socket,2,5000,Long.MAX_VALUE,"ответ на запись Mute");log(logger,"Mute: ответ "+hex(reply));}
+   catch(IOException error){log(logger,"Mute: ответ недоступен, проверяем чтением");}
   }
-  byte[] after=download(connect,logger);
-  requireSameSlot(before,after);
+  byte[] after=download(connect,logger);requireSameSlot(before,after);
   if(Snapshot.channels(after)[channel].muteRaw!=value)throw new IOException("Повторное чтение не подтвердило Mute");
-  log(logger,"Mute: изменение подтверждено повторным чтением");
-  return after;
+  requireOnlyRange(before,after,4610+1279*(channel-8)-5,1,"Mute");log(logger,"Mute: изменение подтверждено повторным чтением");return after;
  }
 
- static byte[] setVerifiedFilter(Connect connect,byte[] displayed,int channel,boolean highPass,boolean enabled,double hz,Log logger)throws IOException{
+static byte[] setVerifiedFilter(Connect connect,byte[] displayed,int channel,boolean highPass,boolean enabled,double hz,Log logger)throws IOException{
   return setVerifiedFilter(connect,displayed,channel,highPass,enabled,hz,4,logger);
  }
 
  static byte[] setVerifiedFilter(Connect connect,byte[] displayed,int channel,boolean highPass,boolean enabled,double hz,int order,Log logger)throws IOException{
   if(!OutputControl.filterSupported(displayed,channel,highPass))throw new IOException("Этот тип среза пока недоступен для записи");
   byte[] request=OutputControl.filter(channel,highPass,enabled,hz,order);
-  byte[] before=download(connect,logger);
-  requireSameSlot(displayed,before);
-  if(!OutputControl.sameFilter(displayed,before,channel,highPass))throw new IOException("Срез изменился. Считай настройки снова.");
-  if(OutputControl.matchesFilter(before,request,channel,highPass))return before;
-  try(Socket socket=connect.open()){
-   DataInputStream in=new DataInputStream(socket.getInputStream());
-   OutputStream out=socket.getOutputStream();
-   send(out,OutputControl.filterHeader());
-   byte[] ready=readFor(in,socket,1,5000,Long.MAX_VALUE,"готовность к записи среза");
-   if(ready[0]!=1)throw new IOException("A8 не готов к записи среза: "+hex(ready));
-   send(out,request);
-   try{
-    byte[] ack=readFor(in,socket,1,5000,Long.MAX_VALUE,"ответ на запись среза");
-    log(logger,"Срез: ответ "+hex(ack));
-   }catch(IOException error){
-    log(logger,"Срез: ответ недоступен, проверяем чтением");
-   }
+  log(logger,String.format(Locale.ROOT,"Срез OUT%d %s: %.6f Гц, порядок %d, включён=%s",channel-7,highPass?"HPF":"LPF",hz,order,enabled));log(logger,"Срез: пакет "+hex(request));
+  byte[] before;
+  try(WriteSession session=openWriteSession(connect,logger)){
+   before=session.snapshot;requireSameSlot(displayed,before);
+   if(!OutputControl.sameFilter(displayed,before,channel,highPass))throw new IOException("Срез изменился. Считай настройки снова.");
+   if(OutputControl.matchesFilter(before,request,channel,highPass)){log(logger,"Срез: уже установлено, запись не требовалась");return before;}
+   send(session.output,OutputControl.filterHeader());byte[] ready=readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность к записи среза");
+   log(logger,"Срез: READY "+hex(ready));if(ready[0]!=1)throw new IOException("A8 не готов к записи среза: "+hex(ready));
+   send(session.output,request);
+   try{byte[] ack=readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"ответ на запись среза");log(logger,"Срез: ответ "+hex(ack));}
+   catch(IOException error){log(logger,"Срез: ответ недоступен, проверяем чтением");}
   }
-  byte[] after=download(connect,logger);
-  requireSameSlot(before,after);
-  if(!OutputControl.matchesFilter(after,request,channel,highPass))throw new IOException("Повторное чтение не подтвердило срез");
-  log(logger,"Срез: изменение подтверждено повторным чтением");
-  return after;
+  byte[] after=download(connect,logger);requireSameSlot(before,after);log(logger,"Срез: "+OutputControl.filterDifference(after,request,channel,highPass));
+  if(!OutputControl.matchesFilter(after,request,channel,highPass))throw new IOException("Повторное чтение не подтвердило срез: "+OutputControl.filterDifference(after,request,channel,highPass));
+  requireOnlyRange(before,after,OutputControl.offset(channel,highPass),93,"Срез");log(logger,"Срез: изменение подтверждено повторным чтением");return after;
+ }
+
+private static void requireOnlyRange(byte[] before,byte[] after,int offset,int size,String label)throws IOException{
+  int count=0,first=-1;
+  for(int i=0;i<before.length;i++)if((i<offset||i>=offset+size)&&before[i]!=after[i]){if(first<0)first=i;count++;}
+  if(count>0)throw new IOException(label+": изменились посторонние байты: "+count+", первое смещение "+first+". Проверь настройки перед дальнейшей записью.");
  }
 
  private static void requireSameSlot(byte[] before,byte[] after)throws IOException{

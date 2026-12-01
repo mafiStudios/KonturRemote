@@ -267,7 +267,7 @@ final class ChannelPanel extends LinearLayout {
    slope=new Spinner(getContext());
    slope.setContentDescription(hp?"Крутизна ФВЧ":"Крутизна ФНЧ");
    ArrayAdapter<String> slopes=new ArrayAdapter<>(getContext(),android.R.layout.simple_spinner_item,
-    new String[]{"Butterworth · 12 дБ/окт","Butterworth · 18 дБ/окт","Butterworth · 24 дБ/окт","Другой тип"});
+    new String[]{"Butterworth · 12 дБ/окт","Butterworth · 18 дБ/окт","Butterworth · 24 дБ/окт"});
    slopes.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
    slope.setAdapter(slopes);
    card.addView(slope,new LayoutParams(LayoutParams.MATCH_PARENT,dp(42)));
@@ -282,7 +282,7 @@ final class ChannelPanel extends LinearLayout {
    enabled.setChecked(OutputControl.filterSupported(snapshot,channelIndex,hp)
     ?OutputControl.filterEnabled(snapshot,channelIndex,hp)
     :hp?Snapshot.hasHighPass(data):Snapshot.hasLowPass(data));
-   slope.setSelection(order>=2&&order<=4?order-2:3);
+   slope.setSelection(order>=2&&order<=4?order-2:0);
    boolean editable=apply!=null&&!busy&&OutputControl.filterSupported(snapshot,channelIndex,hp);
    double hz=hp?data.filterFrequencyAHz:data.filterFrequencyBHz;
    cutoff.bind(data.hasFilterFrequencyCandidates?hz:Double.NaN,editable);
@@ -300,6 +300,7 @@ final class ChannelPanel extends LinearLayout {
     double hz=cutoff.value();
     boolean on=enabled.isChecked();
     int order=slope.getSelectedItemPosition()+2;
+    if(order>4){Toast.makeText(getContext(),"Этот тип фильтра пока не поддерживается. Выберите Butterworth 12, 18 или 24 дБ/окт.",Toast.LENGTH_LONG).show();return;}
     OutputControl.filter(index,hp,on,hz,order);
     byte[] displayed=snapshot;
     write((connect,logger)->Protocol.setVerifiedFilter(connect,displayed,index,hp,on,hz,order,logger));
