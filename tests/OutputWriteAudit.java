@@ -28,7 +28,9 @@ public class OutputWriteAudit{
   byte[] p=OutputControl.filter(8,true,true,300,4),after=applyFilter(orig,p,8,true);exchange(orig,orig,OutputControl.filterHeader(),p,new byte[]{1,1},false,cn->Protocol.setVerifiedFilter(cn,orig,8,true,true,300,4,null));
   byte[] extra=after.clone();extra[100]^=1;exchange(orig,extra,OutputControl.filterHeader(),p,new byte[]{1,1},false,cn->Protocol.setVerifiedFilter(cn,orig,8,true,true,300,4,null));
   byte[] peq=PeqPreview.payload(2,1,1000,4.362,1,0,0),peqAfter=Snapshot.editPeqPreview(orig,9,1,1000,4.362,1);exchange(orig,peqAfter,PeqPreview.header(),peq,new byte[]{1,1},true,cn->Protocol.setVerifiedPeq(cn,orig,9,1,1000,4.362,1,null));
-  byte[] mute=orig.clone();mute[4605]=1;require(orig[4605]==0,"mute fixture");exchange(orig,mute,new byte[0],OutputControl.mute(8,1),new byte[]{1,16},true,cn->Protocol.setVerifiedMute(cn,orig,8,1,null));
+  byte[] mute=orig.clone();mute[4605]=1;
+  require(Snapshot.channels(orig)[8].isMuted(),"OUT1 raw 0 must be shown as muted");
+  require(!Snapshot.channels(mute)[8].isMuted(),"OUT1 raw 1 must be shown as playing");exchange(orig,mute,new byte[0],OutputControl.mute(8,1),new byte[]{1,16},true,cn->Protocol.setVerifiedMute(cn,orig,8,1,null));
   byte[] gainBefore=orig.clone();
   byte[] gainAfter=gainBefore.clone();
   System.arraycopy(H.parseHex("0139241a"),0,gainBefore,4614,4);

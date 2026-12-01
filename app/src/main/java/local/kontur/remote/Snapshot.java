@@ -44,6 +44,7 @@ public final class Snapshot {
   public final long gainRaw;
   public final double gainDb;
   public final int muteRaw;
+  public boolean isMuted(){return muteRaw==0;}
   public final boolean hasDelay;
   public final long delayRaw;
   public final int delayAddress;

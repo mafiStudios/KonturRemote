@@ -147,7 +147,7 @@ final class ChannelPanel extends LinearLayout {
   int slot=Snapshot.u(snapshot,0)|(Snapshot.u(snapshot,1)<<8);
   StringBuilder description=new StringBuilder(String.format(Locale.ROOT,
     "%s · Gain %+.2f дБ",slot==0?"Пресет из файла":"Пресет "+slot,selected.gainDb));
-  description.append(" · Mute A8: ").append(selected.muteRaw);
+  description.append(selected.isMuted()?" · Звук отключён":" · Звук включён");
   summary.setText(description.toString());
   mute.setEnabled(apply!=null&&!busy&&(channelIndex==0||OutputControl.supported(channelIndex)));
   outputGain.setVisibility(channelIndex==8||channelIndex==9?VISIBLE:GONE);
@@ -240,7 +240,7 @@ final class ChannelPanel extends LinearLayout {
  private void toggleMute(){
   int index=channelIndex;
   byte[] displayed=snapshot;
-  int value=1-channels[index].muteRaw;
+  int value=channels[index].isMuted()?1:0;
   write((connect,logger)->Protocol.setVerifiedMute(connect,displayed,index,value,logger));
  }
 
