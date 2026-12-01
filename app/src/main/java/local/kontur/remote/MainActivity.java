@@ -11,13 +11,13 @@ import java.util.Date;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
- private static final int SAVE=41, ORIGINAL=42, COMPARE=43, OPEN_BIN=46, SAVE_LOG=47, SAVE_KAPA=48, OPEN_PRESET=49, SAVE_PRESET_BACKUP=50;
+ private static final int SAVE=41, ORIGINAL=42, COMPARE=43, OPEN_BIN=46, SAVE_LOG=47, SAVE_KAPA=48, OPEN_PRESET=49, SAVE_PRESET_BACKUP=50, OPEN_KAPA_BATCH=51;
  private EditText ip;
  private Button gainProbe;
  private InetAddress settingsTarget;
  private String logToSave;
  private byte[] kapaToSave;
- private int restoreSlot;
+ private int restoreSlot=-1;
  private String backupToSave;
  private TextView status,log;
  private Button read,save,original,compareFile,showSettings,showPresets;
@@ -26,7 +26,7 @@ public class MainActivity extends Activity {
  private volatile boolean closing;
  public void onCreate(Bundle state){
   super.onCreate(state);
-  if(state!=null){logToSave=state.getString("logToSave");kapaToSave=state.getByteArray("kapaToSave");restoreSlot=state.getInt("restoreSlot");backupToSave=state.getString("backupToSave");}
+  if(state!=null){logToSave=state.getString("logToSave");kapaToSave=state.getByteArray("kapaToSave");restoreSlot=state.getInt("restoreSlot",-1);backupToSave=state.getString("backupToSave");}
   LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(dp(20),dp(26),dp(20),dp(24));root.setBackgroundColor(0xff101823);
   TextView title=new TextView(this);title.setText("Kontur A8");title.setTextSize(34);title.setTextColor(0xffedf5ff);root.addView(title);
   LinearLayout connection=homeSection(root,"Подключение");
@@ -198,12 +198,86 @@ public class MainActivity extends Activity {
      labels.add("Активировать");actions.add(()->confirmActivation(slot));
      if(slot>=2){labels.add("Записать из файла");actions.add(()->pickPresetFile(slot));}
     }
+    if(slot==active){labels.add("Загрузить в активные настройки");actions.add(()->pickPresetFile(0));}
     labels.add("Переименовать");actions.add(()->showPresetRename(slot));
     new android.app.AlertDialog.Builder(this).setTitle(slots[index])
      .setItems(labels.toArray(new String[0]),(action,which)->actions.get(which).run())
      .setNegativeButton("Отмена",null).show();
-   }).setNeutralButton("Экспорт всех в KAPA",(dialog,which)->exportPresets())
+   }).setNeutralButton("Экспорт KAPA",(dialog,which)->exportPresets())
+   .setPositiveButton("Импорт KAPA",(dialog,which)->pickArchive())
    .setNegativeButton("Закрыть",null).show();
+ }
+
+ private void pickArchive(){
+  startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+   .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),OPEN_KAPA_BATCH);
+ }
+
+ private void confirmArchiveRestore(android.net.Uri uri){
+  if(settings==null||settingsTarget==null||presetNames==null){
+   Toast.makeText(this,"Считай настройки A8 повторно перед записью",Toast.LENGTH_LONG).show();
+   return;
+  }
+  try(InputStream input=getContentResolver().openInputStream(uri)){
+   if(input==null)throw new IOException("Не удалось открыть файл");
+   byte[][] slots=PresetArchive.read(input);
+   if(slots.length!=PresetArchive.SLOT_COUNT)throw new IOException("Выбери KAPA с десятью пресетами");
+   for(byte[] slot:slots)Snapshot.channels(slot);
+   int active=Protocol.activeSlot(settings);
+   StringBuilder names=new StringBuilder("Будут заменены:\n");
+   for(int slot=2;slot<=slots.length;slot++){
+    if(slot==active)continue;
+    names.append(slot).append(" · ").append(presetNames[slot-1]).append(" → ")
+     .append(Snapshot.name(slots[slot-1],2,32)).append('\n');
+   }
+   names.append("\nСлот 1 и активный слот пропускаются. Перед каждой перезаписью сохраняется копия ASW.");
+   new android.app.AlertDialog.Builder(this).setTitle("Восстановить слоты из KAPA?")
+    .setMessage(names.toString()).setNegativeButton("Отмена",null)
+    .setPositiveButton("Восстановить",(dialog,which)->restoreArchive(slots)).show();
+  }catch(IOException error){
+   Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();
+  }
+ }
+
+ private void restoreArchive(byte[][] slots){
+  byte[] displayed=settings;
+  InetAddress target=settingsTarget;
+  String[] names=presetNames;
+  if(displayed==null||target==null||names==null)return;
+  setPresetControls(false);
+  status.setText("Восстановление пресетов…");
+  new Thread(()->{
+   java.util.List<Integer> confirmed=new java.util.ArrayList<>();
+   int current=0;
+   try{
+    Protocol.Connect connect=connection(target);
+    int active=Protocol.activeSlot(displayed);
+    for(int slot=2;slot<=slots.length;slot++){
+     if(slot==active)continue;
+     final int progress=slot;
+     current=slot;
+     runOnUiThread(()->{if(!closing)status.setText("Проверка и запись слота "+progress+"…");});
+     Protocol.restorePreset(connect,displayed,slot,names[slot-1],slots[slot-1],getFilesDir(),this::line);
+     confirmed.add(slot);
+    }
+    String[] updated=Protocol.presets(connect,this::line);
+    runOnUiThread(()->{
+     if(closing)return;
+     presetNames=updated;
+     setPresetControls(true);
+     status.setText("Проверены слоты "+confirmed);
+    });
+   }catch(IOException|IllegalArgumentException error){
+    int failed=current;
+    line("Импорт KAPA: "+error.getMessage());
+    runOnUiThread(()->{
+     if(closing)return;
+     settings=null;presetNames=null;
+     setPresetControls(false);read.setEnabled(true);
+     status.setText("Импорт прерван при проверке слота "+failed+". Подтверждены: "+(confirmed.isEmpty()?"нет":confirmed));
+    });
+   }
+  }).start();
  }
 
  private void confirmActivation(int slot){
@@ -236,8 +310,10 @@ public class MainActivity extends Activity {
  }
 
  private void confirmRestore(int slot,byte[] preset){
-  new android.app.AlertDialog.Builder(this).setTitle("Перезаписать слот "+slot+"?")
-   .setMessage(Snapshot.name(preset,2,32)+"\nТекущее содержимое слота будет сохранено в резервную копию ASW.")
+  boolean active=slot==0;
+  new android.app.AlertDialog.Builder(this).setTitle(active?"Применить файл к активным настройкам?":"Перезаписать слот "+slot+"?")
+   .setMessage(Snapshot.name(preset,2,32)+(active?"\nНастройки звука изменятся сразу. Прежние настройки будут сохранены в ASW."
+    :"\nТекущее содержимое слота будет сохранено в резервную копию ASW."))
    .setNegativeButton("Отмена",null).setPositiveButton("Перезаписать",(dialog,which)->restorePreset(slot,preset)).show();
  }
 
@@ -245,19 +321,21 @@ public class MainActivity extends Activity {
   byte[] displayed=settings;
   InetAddress target=settingsTarget;
   if(displayed==null||target==null||presetNames==null)return;
-  String previousName=presetNames[slot-1];
+  String previousName=slot==0?null:presetNames[slot-1];
   setPresetControls(false);
-  status.setText("Запись пресета "+slot+"…");
+  status.setText(slot==0?"Применение активных настроек…":"Запись пресета "+slot+"…");
   new Thread(()->{
    try{
     Protocol.Connect connect=connection(target);
-    Protocol.restorePreset(connect,displayed,slot,previousName,preset,getFilesDir(),this::line);
+    byte[] active=slot==0?Protocol.restoreActivePreset(connect,displayed,preset,getFilesDir(),this::line):displayed;
+    if(slot!=0)Protocol.restorePreset(connect,displayed,slot,previousName,preset,getFilesDir(),this::line);
     String[] updated=Protocol.presets(connect,this::line);
     runOnUiThread(()->{
      if(closing)return;
      presetNames=updated;
      setPresetControls(true);
-     status.setText("Слот "+slot+" записан и проверен чтением");
+     settings=active;
+     status.setText(slot==0?"Активные настройки проверены чтением":"Слот "+slot+" записан и проверен чтением");
     });
    }catch(IOException|IllegalArgumentException error){
     line("Запись пресета: "+error.getMessage());
@@ -272,7 +350,7 @@ public class MainActivity extends Activity {
  }
 
  private void showPresetBackups(){
-  File[] files=getFilesDir().listFiles((dir,name)->name.startsWith("KonturA8-slot-")&&name.endsWith(".asw"));
+  File[] files=getFilesDir().listFiles((dir,name)->(name.startsWith("KonturA8-slot-")||name.startsWith("KonturA8-active-"))&&name.endsWith(".asw"));
   if(files==null||files.length==0){
    Toast.makeText(this,"Резервные копии пока отсутствуют",Toast.LENGTH_SHORT).show();
    return;
@@ -515,10 +593,14 @@ public class MainActivity extends Activity {
  }
  @Override protected void onActivityResult(int request,int result,Intent data){
   super.onActivityResult(request,result,data);
+  if(request==OPEN_KAPA_BATCH){
+   if(result==RESULT_OK&&data!=null&&data.getData()!=null)confirmArchiveRestore(data.getData());
+   return;
+  }
   if(request==OPEN_PRESET){
    int slot=restoreSlot;
-   restoreSlot=0;
-   if(result==RESULT_OK&&data!=null&&data.getData()!=null&&slot>=2)
+   restoreSlot=-1;
+   if(result==RESULT_OK&&data!=null&&data.getData()!=null&&slot>=0)
     choosePresetFromFile(slot,data.getData());
    return;
   }

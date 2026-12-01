@@ -101,6 +101,54 @@ public class OutputWriteAudit{
    Files.delete(folder);
   }
  }
+ static void testActiveRestore(byte[] active)throws Exception{
+  exact("7b488fa7c58e9f3a000000000000000000000000000000000000000000000000",Protocol.activePresetHeader());
+  byte[] replacement=active.clone();
+  Arrays.fill(replacement,2,34,(byte)0);
+  replacement[2]='Y';
+  byte[] acks=new byte[31];
+  Arrays.fill(acks,(byte)1);
+  Session write=writeSession(active,acks);
+  Queue<Session> sessions=new ArrayDeque<>();
+  sessions.add(write);readQueue(sessions,replacement);
+  Path folder=Files.createTempDirectory("kontur-active");
+  try{
+   byte[] result=Protocol.restoreActivePreset(sessions::remove,active,replacement,folder.toFile(),null);
+   require(Arrays.equals(result,replacement)&&sessions.isEmpty(),"active preset readback");
+   byte[] sent=write.output.toByteArray();
+   exact("7b488fa7c58e9f3a000000000000000000000000000000000000000000000000",Arrays.copyOfRange(sent,127,159));
+   ByteArrayOutputStream body=new ByteArrayOutputStream();
+   int offset=159;
+   for(int block=0;block<30;block++){
+    int size=block==29?339:512;
+    byte[] packet=Arrays.copyOfRange(sent,offset,offset+size);
+    Protocol.check(packet);
+    require(packet[4]==block&&packet[5]==0,"active restore block number");
+    body.write(packet,6,packet.length-6);
+    offset+=size;
+   }
+   byte[] payload=body.toByteArray();
+   require(offset==sent.length&&Protocol.le(payload,0)==15007,"active restore length");
+   require(Arrays.equals(Arrays.copyOfRange(payload,4,payload.length),Arrays.copyOfRange(replacement,2,replacement.length)),"active restore payload");
+   try(java.util.stream.Stream<Path> files=Files.list(folder)){
+    Path backup=files.findFirst().orElseThrow();
+    require(backup.getFileName().toString().startsWith("KonturA8-active-"),"active backup name");
+    require(Arrays.equals(Files.readAllBytes(backup),Arrays.copyOfRange(active,2,active.length)),"active backup content");
+   }
+   Session stale=writeSession(replacement,new byte[0]);
+   try{
+    Protocol.restoreActivePreset(()->stale,active,replacement,folder.toFile(),null);
+    throw new AssertionError("stale active snapshot accepted");
+   }catch(IOException expected){
+    assertSessionPrefix(stale,new byte[0]);
+   }
+  }finally{
+   try(java.util.stream.Stream<Path> files=Files.list(folder)){
+    for(Path file:files.toList())Files.delete(file);
+   }
+   Files.delete(folder);
+  }
+ }
  public static void main(String[] args)throws Exception{
   byte[] orig=snapshot(args[0]);exact("7b289c72de0f8700000087000000000000000000000000000000000000000000",OutputControl.filterHeader());exact("7b281b835c313c0000003c000000000000000000000000000000000000000000",PeqPreview.header());exact("7b24b03a32790043030000000000000000000000000000000000000000000000",Protocol.frame(0x24,new byte[]{0,0x43,3}));
   exact("d880abeced140405600000ff3b27fe0189b300ff3b27ff01891b01fe75b60000600700000005600000000000000000000100000000000000000000000000600c000000056000000000000000000001000000000000000000000000006011000000056000000000000000000001000000000000000000000000006016000000050001024050400000000000",OutputControl.filter(8,true,true,65,2));
@@ -161,6 +209,7 @@ public class OutputWriteAudit{
   exchange(orig,renamed,nameHeader,name,new byte[]{1,1},true,cn->Protocol.renameChannel(cn,orig,0,"Передний левый 1",null));
   testPresetManagement(displayed);
   testPresetRestore(displayed);
+  testActiveRestore(displayed);
   System.out.println("PASS: KADSP session init (0x30/0x41/0x24), output crossover/PEQ/Mute bytes, readback and side-effect guards");
  }
 }
