@@ -33,7 +33,19 @@ public class SnapshotTest{
   for(int i=0;i<d.length;i++){if(Snapshot.encode(d[i])!=v[i]||Math.abs(Snapshot.db(v[i])-d[i])>0.00001)throw new AssertionError("Gain "+d[i]);}
   try{Snapshot.describe(new byte[Protocol.SIZE]);throw new AssertionError("Invalid layout accepted");}catch(IOException expected){}
   if(args.length==0)throw new AssertionError("Supply tests/replay.txt");
-  byte[] original=capturedSnapshot(Paths.get(args[0]));
+  Path replayPath=Paths.get(args[0]);
+  byte[] original=capturedSnapshot(replayPath);
+  int checkedOffsets=0;
+  for(String row:Files.readAllLines(replayPath.resolveSibling("write-acks.txt"),StandardCharsets.UTF_8)){
+   if(row.isBlank()||row.startsWith("#"))continue;
+   String[] fields=row.trim().split("\\s+");
+   byte[] request=HexFormat.of().parseHex(fields[2]);
+   int offset=(request[8]&255)|((request[9]&255)<<8);
+   if(offset+1>=original.length||original[offset]!=request[12]||original[offset+1]!=request[13])
+    throw new AssertionError("Snapshot identifier mismatch for capture frame "+fields[0]);
+   checkedOffsets++;
+  }
+  if(checkedOffsets!=31)throw new AssertionError("Expected 31 captured request offsets");
   String report=Snapshot.describe(original);
   Snapshot.Channel[] channels=Snapshot.channels(original);
   // Match snapshot record IDs to captured write tuples. This is a layout check, not readback.
