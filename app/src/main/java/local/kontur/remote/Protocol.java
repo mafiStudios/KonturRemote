@@ -147,6 +147,52 @@ public final class Protocol {
   return result;
  }
  // Match the phone experiment: identify on one socket, read on a fresh socket.
+ static final long IN1_GAIN_275=0x015f599aL, IN1_GAIN_300=0x01699c0fL;
+
+ static boolean matchesIn1Gain(long value,long target){
+  return value==target||(target==IN1_GAIN_300&&value==0x01699c10L);
+ }
+ static String gainLabel(long raw){
+  return String.format(Locale.ROOT,"%.2f дБ (0x%08x)",20*Math.log10(raw/16777216.0),raw);
+ }
+ /** Writes only the two IN1 values verified on an A8, with independent readback. */
+ public static byte[] setVerifiedIn1Gain(Connect connect, long target, Log logger)throws IOException{
+  if(target!=IN1_GAIN_275&&target!=IN1_GAIN_300)throw new IllegalArgumentException("Unverified IN1 gain");
+  byte[] before=download(connect,logger);
+  long previous=Snapshot.channels(before)[0].gainRaw;
+  log(logger,"Gain IN1 до: "+gainLabel(previous)+"; цель: "+gainLabel(target));
+  if(matchesIn1Gain(previous,target)){
+   log(logger,"ИТОГ: уже установлено, запись не требовалась");
+   return before;
+  }
+  if(previous!=IN1_GAIN_275&&!matchesIn1Gain(previous,IN1_GAIN_300))
+   throw new IOException("Текущий Gain IN1 вне проверенной пары +2,75 / +3,00 дБ. Запись не выполнялась.");
+  int sequence=target==IN1_GAIN_275?0x10:0x13;
+  byte[] packet=WritePreview.raw(WritePreview.Parameter.IN1_GAIN,sequence,target);
+  try(Socket socket=connect.open()){
+   send(socket.getOutputStream(),packet);
+   byte[] reply=readBeforeDeadline(new DataInputStream(socket.getInputStream()),socket,2,
+     deadlineAfter(5000),"ответ на запись Gain IN1");
+   log(logger,"Ответ на команду: "+hex(reply)+(WritePreview.ackMatches(reply,sequence)?" (ACK)":" (неожиданный ответ)"));
+  }catch(IOException error){
+   log(logger,"Ответ на запись Gain IN1 недоступен: "+error.getMessage());
+  }
+  byte[] after;
+  try{
+   after=download(connect,logger);
+   long observed=Snapshot.channels(after)[0].gainRaw;
+   log(logger,"Gain IN1 после: "+gainLabel(observed));
+   if(before[0]!=after[0]||before[1]!=after[1])throw new IOException("Активный пресет изменился");
+   if(!matchesIn1Gain(observed,target))
+    throw new IOException(observed==previous?"Значение не изменилось":"Получено другое значение Gain IN1");
+   int other=0;
+   for(int i=0;i<before.length;i++)if((i<130||i>=134)&&before[i]!=after[i])other++;
+   log(logger,"ИТОГ: изменение Gain IN1 подтверждено повторным чтением; отличий вне поля Gain: "+other);
+  }catch(IOException error){
+   throw new IOException("Запись Gain IN1 не подтверждена. Считай настройки повторно. "+error.getMessage(),error);
+  }
+  return after;
+ }
  public static byte[] download(Connect connect,Log l)throws IOException{
   return download(connect,l,IDENTIFY_TIMEOUT_MS,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS,DOWNLOAD_TOTAL_TIMEOUT_MS,3);
  }
@@ -193,6 +239,11 @@ public final class Protocol {
    stage="отправка команды 0x43";send(out,frame(0x43,new byte[0]));
    log(logger,"Пресеты: команда 0x43 отправлена; ожидание READY (1 байт), тайм-аут "+readyTimeoutMs+" мс");
    stage="ожидание READY";byte[] ready=readFor(in,s,1,readyTimeoutMs,Long.MAX_VALUE,stage);
+   if((ready[0]&255)==2){
+    log(logger,"Пресеты: получен 0x02, повторяем запрос один раз");
+    stage="повтор команды 0x43";send(out,frame(0x43,new byte[0]));
+    stage="ожидание READY после повтора";ready=readFor(in,s,1,readyTimeoutMs,Long.MAX_VALUE,stage);
+   }
    if((ready[0]&255)!=1)throw new IOException("READY списка пресетов: ожидался 0x01, получено 0x"+hex(ready));
    log(logger,"Пресеты: READY 0x01 получен");
    stage="отправка ACK READY";ack(out);

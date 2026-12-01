@@ -1,12 +1,16 @@
 package local.kontur.remote;
 import java.io.*;import java.net.*;import java.util.*;import java.util.concurrent.atomic.AtomicReference;
 public class PresetTest {
- static void success()throws Exception{
+ static void success(boolean retry)throws Exception{
   try(ServerSocket server=new ServerSocket(0)){
    AtomicReference<Throwable> failure=new AtomicReference<>();
    Thread t=new Thread(()->{try(Socket s=server.accept()){
     s.setSoTimeout(5000);DataInputStream in=new DataInputStream(s.getInputStream());OutputStream out=s.getOutputStream();
     if(!Arrays.equals(Protocol.read(in,32),Protocol.frame(0x43,new byte[0])))throw new AssertionError();
+    if(retry){
+     out.write(2);out.flush();
+     if(!Arrays.equals(Protocol.read(in,32),Protocol.frame(0x43,new byte[0])))throw new AssertionError("Expected bounded retry");
+    }
     out.write(1);out.flush();if(in.read()!=1)throw new AssertionError();
     byte[] b=new byte[326];byte[] label="Default preset".getBytes("US-ASCII");
     for(int i=0;i<10;i++)System.arraycopy(label,0,b,6+32*i,label.length);
@@ -39,7 +43,7 @@ public class PresetTest {
   }
  }
  public static void main(String[] args)throws Exception{
-  success();timeout(false);timeout(true);
+  success(false);success(true);timeout(false);timeout(true);
   System.out.println("PASS: preset frame, ready timeout and total response deadline");
  }
 }

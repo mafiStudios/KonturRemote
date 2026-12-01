@@ -1,0 +1,92 @@
+package local.kontur.remote;
+
+import java.io.*;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+
+public class In1GainTest {
+ private static final long LOWER=Protocol.IN1_GAIN_275, UPPER=Protocol.IN1_GAIN_300;
+ private static final HexFormat HEX=HexFormat.of();
+
+ private static class Session extends Socket {
+  final ByteArrayOutputStream request=new ByteArrayOutputStream();
+  final ByteArrayInputStream response;
+  Session(byte[] response){this.response=new ByteArrayInputStream(response);}
+  @Override public InputStream getInputStream(){return response;}
+  @Override public OutputStream getOutputStream(){return request;}
+  @Override public void setSoTimeout(int ms){}
+ }
+
+ private static void require(boolean condition,String message){
+  if(!condition)throw new AssertionError(message);
+ }
+
+ private static byte[] snapshot(long gain)throws Exception{
+  byte[] data=SnapshotTest.capturedSnapshot(java.nio.file.Path.of("tests/replay.txt"));
+  for(int i=0;i<4;i++)data[130+i]=(byte)(gain>>>(24-i*8));
+  return data;
+ }
+
+ private static void queueRead(Queue<Session> sessions,byte[] data)throws IOException{
+  byte[] model=Arrays.copyOf("KonturAudio A8".getBytes(StandardCharsets.US_ASCII),128);
+  sessions.add(new Session(model));
+  ByteArrayOutputStream reply=new ByteArrayOutputStream();
+  reply.write(new byte[]{(byte)0x9d,0x3a,0,0});
+  for(int offset=0,index=0;offset<data.length;index++){
+   int count=Math.min(506,data.length-offset);
+   byte[] block=new byte[count+6];
+   block[4]=(byte)index;
+   System.arraycopy(data,offset,block,6,count);
+   long crc=Protocol.crc(block,4);
+   for(int i=0;i<4;i++)block[i]=(byte)(crc>>>(8*i));
+   reply.write(block);
+   offset+=count;
+  }
+  sessions.add(new Session(reply.toByteArray()));
+ }
+
+ private static void transition(long before,long target,long after,byte[] ack,String expected,boolean success)throws Exception{
+  Queue<Session> sessions=new ArrayDeque<>();
+  queueRead(sessions,snapshot(before));
+  Session write=new Session(ack);
+  sessions.add(write);
+  queueRead(sessions,snapshot(after));
+  try{
+   byte[] result=Protocol.setVerifiedIn1Gain(sessions::remove,target,null);
+   require(success&&Arrays.equals(result,snapshot(after)),"Unexpected successful readback");
+  }catch(IOException error){
+   require(!success&&error.getMessage().contains("не подтверждена"),"Unexpected failure: "+error);
+  }
+  require(Arrays.equals(write.request.toByteArray(),HEX.parseHex(expected)),"Write frame differed from capture");
+  require(sessions.isEmpty(),"Unexpected readback or repeat write");
+ }
+
+ public static void main(String[] args)throws Exception{
+  String lower="7b29d0183672100a8000040044f5015f599a1000000000000000000000000000";
+  String upper="7b29c0fe1f2f130a8000040044f501699c0f1000000000000000000000000000";
+  transition(UPPER,LOWER,LOWER,new byte[]{1,0x10},lower,true);
+  transition(0x01699c10L,LOWER,LOWER,new byte[]{1,0x10},lower,true);
+  transition(LOWER,UPPER,0x01699c10L,new byte[]{1,0x13},upper,true);
+  transition(LOWER,UPPER,UPPER,new byte[]{1,0x13},upper,true);
+  transition(UPPER,LOWER,LOWER,new byte[0],lower,true);
+  transition(UPPER,LOWER,UPPER,new byte[]{1,0x10},lower,false);
+  Queue<Session> sessions=new ArrayDeque<>();
+  queueRead(sessions,snapshot(UPPER));
+  require(Arrays.equals(Protocol.setVerifiedIn1Gain(sessions::remove,UPPER,null),snapshot(UPPER)),"No-op snapshot");
+  require(sessions.isEmpty(),"No-op opened extra connection");
+  queueRead(sessions,snapshot(0x01000000L));
+  try{
+   Protocol.setVerifiedIn1Gain(sessions::remove,UPPER,null);
+   throw new AssertionError("Unexpected baseline accepted");
+  }catch(IOException expected){
+   require(expected.getMessage().contains("вне проверенной пары"),"Incorrect baseline failure");
+  }
+  require(sessions.isEmpty(),"Unsupported baseline opened extra connection");
+  try{
+   Protocol.setVerifiedIn1Gain(sessions::remove,0x01000000L,null);
+   throw new AssertionError("Unexpected target accepted");
+  }catch(IllegalArgumentException expected){}
+  System.out.println("PASS: verified IN1 write, restore, missing ACK, wrong readback, no-op and bounds");
+ }
+}

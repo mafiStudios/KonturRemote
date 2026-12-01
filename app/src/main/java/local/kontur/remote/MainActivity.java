@@ -11,8 +11,10 @@ import java.util.Date;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
- private static final int SAVE=41, ORIGINAL=42, COMPARE=43, OPEN_DRAFT=44, SAVE_DRAFT=45;
+ private static final int SAVE=41, ORIGINAL=42, COMPARE=43, OPEN_DRAFT=44, SAVE_DRAFT=45, OPEN_BIN=46, SAVE_LOG=47;
  private EditText ip;
+ private Button gainProbe;
+ private String logToSave;
  private TextView status,log;
  private Button read,save,original,compareFile,showSettings,showPresets;
  private byte[] settings;
@@ -21,16 +23,21 @@ public class MainActivity extends Activity {
  private volatile boolean closing;
  public void onCreate(Bundle state){
   super.onCreate(state);
-  if(state!=null)draftToSave=state.getByteArray("draftToSave");
+  if(state!=null){draftToSave=state.getByteArray("draftToSave");logToSave=state.getString("logToSave");}
   LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(24,48,24,24);
-  TextView title=new TextView(this);title.setText("KONTUR A8 · Remote 0.13 (эксп.)");title.setTextSize(24);root.addView(title);
+  TextView title=new TextView(this);title.setText("KONTUR A8 · Remote 0.131 (эксп.)");title.setTextSize(24);root.addView(title);
   ip=new EditText(this);ip.setSingleLine(true);ip.setText("192.168.1.10");root.addView(ip);
   read=new Button(this);read.setText("Подключиться и считать настройки");root.addView(read);
+  gainProbe=new Button(this);gainProbe.setText("Проба Gain · вход 1");gainProbe.setEnabled(false);root.addView(gainProbe);
+  gainProbe.setOnClickListener(v->chooseGainProbe());
   showSettings=new Button(this);showSettings.setText("Показать считанные каналы");showSettings.setEnabled(false);root.addView(showSettings);
   showPresets=new Button(this);showPresets.setText("Показать список пресетов");showPresets.setEnabled(false);root.addView(showPresets);
   save=new Button(this);save.setText("Экспорт считанного BIN");save.setEnabled(false);root.addView(save);
   original=new Button(this);original.setText("Экспорт исходного снимка ZIP");original.setEnabled(false);root.addView(original);
   compareFile=new Button(this);compareFile.setText("Сравнить BIN-файл с текущим чтением");compareFile.setEnabled(false);root.addView(compareFile);
+  Button open=new Button(this);open.setText("Открыть BIN с телефона");root.addView(open);
+  open.setOnClickListener(v->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+   .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),OPEN_BIN));
   Button edit=new Button(this);edit.setText("Редактировать копию BIN офлайн");root.addView(edit);
   edit.setOnClickListener(v->{
    Intent picker=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
@@ -39,8 +46,14 @@ public class MainActivity extends Activity {
   Button preview=new Button(this);preview.setText("Проверить регулировку (офлайн)");root.addView(preview);
   preview.setOnClickListener(v->previewGain());
   Button copy=new Button(this);copy.setText("Скопировать журнал");root.addView(copy);
-  status=new TextView(this);status.setText("Только чтение. Подключись к Wi-Fi процессора.");root.addView(status);
-  ScrollView scroll=new ScrollView(this);log=new TextView(this);log.setTextIsSelectable(true);scroll.addView(log);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);
+  Button saveLog=new Button(this);saveLog.setText("Сохранить журнал TXT");root.addView(saveLog);
+  saveLog.setOnClickListener(v->{
+   logToSave=log.getText().toString();
+   startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+    .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"KonturRemote-0.131-log.txt"),SAVE_LOG);
+  });
+  status=new TextView(this);status.setText("Подключись к Wi-Fi процессора или открой BIN с телефона.");root.addView(status);
+  log=new TextView(this);log.setTextIsSelectable(true);root.addView(log);ScrollView scroll=new ScrollView(this);scroll.addView(root);setContentView(scroll);
   read.setOnClickListener(v->start());save.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("application/octet-stream");i.putExtra(Intent.EXTRA_TITLE,"KonturA8_settings.bin");startActivityForResult(i,SAVE);});
   original.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("application/zip");i.putExtra(Intent.EXTRA_TITLE,"KonturA8_ORIGINAL.zip");startActivityForResult(i,ORIGINAL);});
   compareFile.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("*/*");i.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"application/octet-stream","application/x-binary","application/macbinary"});startActivityForResult(i,COMPARE);});
@@ -134,6 +147,7 @@ public class MainActivity extends Activity {
  @Override protected void onSaveInstanceState(Bundle state){
   super.onSaveInstanceState(state);
   state.putByteArray("draftToSave",draftToSave);
+  state.putString("logToSave",logToSave);
  }
  private void previewGain(){
   LinearLayout form=new LinearLayout(this);form.setOrientation(1);form.setPadding(24,16,24,16);
@@ -152,16 +166,18 @@ public class MainActivity extends Activity {
   runOnUiThread(()->{if(!closing)log.append(message+"\n");});
  }
  private void showSettings(){
-  if(settings==null)return;
+  if(settings!=null)showSnapshot(settings,"Считанные каналы");
+ }
+ private void showSnapshot(byte[] snapshot,String title){
   try{
-   String details=Snapshot.describe(settings)
+   String details=Snapshot.describe(snapshot)
     +"\nПримечание: Mute показан как raw-значение; его семантика пока не подтверждена."
     +"\nDelay показан в raw-значениях; единица измерения пока не подтверждена."
     +"\nПоля PEQ и фильтров пока являются кандидатной расшифровкой и требуют сверки с KADSP."
     +"\nЭто экран чтения — изменения в DSP не отправляются.";
    TextView content=new TextView(this);content.setText(details);content.setTextIsSelectable(true);content.setTextSize(15);content.setPadding(28,20,28,20);
    ScrollView scroll=new ScrollView(this);scroll.addView(content);
-   new android.app.AlertDialog.Builder(this).setTitle("Считанные каналы · только чтение").setView(scroll).setPositiveButton("Закрыть",null).show();
+   new android.app.AlertDialog.Builder(this).setTitle(title).setView(scroll).setPositiveButton("Закрыть",null).show();
   }catch(IOException e){Toast.makeText(this,"Не удалось разобрать снимок: "+e.getMessage(),Toast.LENGTH_LONG).show();}
  }
  private void showPresets(){
@@ -193,26 +209,64 @@ public class MainActivity extends Activity {
   if(wifiCount==0)throw new IOException("Wi-Fi не подключён. Подключись к точке доступа Kontur A8.");
   throw new IOException("Не удалось выбрать Wi-Fi сеть для "+target.getHostAddress()+". Подключись к Kontur A8 и отключи другие Wi-Fi сети.");
  }
+ private Protocol.Connect connection(InetAddress target)throws IOException{
+    ConnectivityManager cm=(ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
+    final Network network=selectWifiNetwork(cm,target);
+    line("Для соединений с DSP выбрана сеть "+network);
+    return ()->{
+     line("TCP: подключение к "+target.getHostAddress()+":7001 (тайм-аут "+Protocol.TCP_CONNECT_TIMEOUT_MS+" мс)");
+     Socket s=network.getSocketFactory().createSocket();
+     try{s.connect(new InetSocketAddress(target,7001),Protocol.TCP_CONNECT_TIMEOUT_MS);line("TCP: соединение с "+target.getHostAddress()+":7001 установлено");return s;}
+     catch(IOException e){line("TCP: соединение не установлено: "+e.getClass().getSimpleName()+": "+e.getMessage());try{s.close();}catch(IOException ignored){}throw e;}
+    };
+ }
+ private void chooseGainProbe(){
+  if(settings==null||!gainProbe.isEnabled())return;
+  new android.app.AlertDialog.Builder(this).setTitle("Проба Gain · вход 1")
+   .setMessage("Приложение считает исходное значение, запишет выбранный Gain и прочитает его снова. Выбранное значение останется до следующей пробы.")
+   .setNegativeButton("Отмена",null)
+   .setNeutralButton("+2,75 дБ",(d,w)->runGainProbe(Protocol.IN1_GAIN_275))
+   .setPositiveButton("+3,00 дБ",(d,w)->runGainProbe(Protocol.IN1_GAIN_300)).show();
+ }
+ private void runGainProbe(long gain){
+  final InetAddress target;
+  try{target=Ipv4Address.parse(ip.getText().toString().trim());}
+  catch(IOException error){status.setText(error.getMessage());return;}
+  read.setEnabled(false);gainProbe.setEnabled(false);save.setEnabled(false);
+  compareFile.setEnabled(false);showSettings.setEnabled(false);
+  settings=null;status.setText("Проверка Gain IN1…");
+  new Thread(()->{
+   line("========== ПРОБА GAIN IN1 · "+Protocol.gainLabel(gain)+" ==========");
+   try{
+    byte[] result=Protocol.setVerifiedIn1Gain(connection(target),gain,this::line);
+    runOnUiThread(()->{
+     if(closing)return;
+     settings=result;status.setText("Gain проверен чтением · "+Protocol.gainLabel(gain));
+     read.setEnabled(true);gainProbe.setEnabled(true);save.setEnabled(true);
+     compareFile.setEnabled(true);showSettings.setEnabled(true);
+    });
+   }catch(IOException error){
+    line("ИТОГ ПРОБЫ: "+error.getMessage());
+    runOnUiThread(()->{
+     if(closing)return;
+     status.setText("Проба не подтверждена · снова считай настройки");
+     read.setEnabled(true);
+    });
+   }
+  }).start();
+ }
  private void start(){
   String host=ip.getText().toString().trim();
   final InetAddress target;
   try{target=Ipv4Address.parse(host);}catch(IOException invalid){status.setText(invalid.getMessage());return;}
-  read.setEnabled(false);save.setEnabled(false);compareFile.setEnabled(false);showSettings.setEnabled(false);showPresets.setEnabled(false);settings=null;presetNames=null;log.setText("");status.setText("Подключение…");
+  read.setEnabled(false);gainProbe.setEnabled(false);save.setEnabled(false);compareFile.setEnabled(false);showSettings.setEnabled(false);showPresets.setEnabled(false);settings=null;presetNames=null;log.setText("");status.setText("Подключение…");
   new Thread(()->{
    boolean presetsAvailable=false;
    String[] names=null;
    try{
     line("========== НОВОЕ ЧТЕНИЕ KONTUR A8 ==========");
     line("Цель: "+host+":7001; тайм-аут TCP "+Protocol.TCP_CONNECT_TIMEOUT_MS+" мс");
-    ConnectivityManager cm=(ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
-    final Network network=selectWifiNetwork(cm,target);
-    line("Для соединений с DSP выбрана сеть "+network);
-    Protocol.Connect connect=()->{
-     line("TCP: подключение к "+target.getHostAddress()+":7001 (тайм-аут "+Protocol.TCP_CONNECT_TIMEOUT_MS+" мс)");
-     Socket s=network.getSocketFactory().createSocket();
-     try{s.connect(new InetSocketAddress(target,7001),Protocol.TCP_CONNECT_TIMEOUT_MS);line("TCP: соединение с "+target.getHostAddress()+":7001 установлено");return s;}
-     catch(IOException e){line("TCP: соединение не установлено: "+e.getClass().getSimpleName()+": "+e.getMessage());try{s.close();}catch(IOException ignored){}throw e;}
-    };
+    Protocol.Connect connect=connection(target);
     runOnUiThread(()->status.setText("Считывание настроек…"));
     byte[] result=Protocol.download(connect,this::line);
     line("Основные настройки считаны: "+result.length+" байт");
@@ -241,7 +295,7 @@ public class MainActivity extends Activity {
     catch(IOException unknown){line("Декодирование части настроек недоступно: "+unknown.getMessage());}
     final boolean presetResult=presetsAvailable;
     final String[] presetResultNames=names;
-    runOnUiThread(()->{if(closing)return;settings=result;presetNames=presetResultNames;status.setText(presetResult?"Настройки считаны · список пресетов доступен":"Настройки считаны · список пресетов недоступен");save.setEnabled(true);original.setEnabled(true);compareFile.setEnabled(true);showSettings.setEnabled(true);showPresets.setEnabled(presetResult);read.setEnabled(true);});
+    runOnUiThread(()->{if(closing)return;settings=result;presetNames=presetResultNames;status.setText(presetResult?"Настройки считаны · список пресетов доступен":"Настройки считаны · список пресетов недоступен");save.setEnabled(true);original.setEnabled(true);compareFile.setEnabled(true);showSettings.setEnabled(true);showPresets.setEnabled(presetResult);read.setEnabled(true);gainProbe.setEnabled(true);});
     line("========== ИТОГ: ЧТЕНИЕ НАСТРОЕК УСПЕШНО ==========");
    }catch(Exception e){
     String message=e.getClass().getSimpleName()+": "+(e.getMessage()==null?"без дополнительной информации":e.getMessage());
@@ -253,6 +307,20 @@ public class MainActivity extends Activity {
  }
  @Override protected void onActivityResult(int request,int result,Intent data){
   super.onActivityResult(request,result,data);
+  if(request==OPEN_BIN&&result==RESULT_OK&&data!=null&&data.getData()!=null){
+   try{showSnapshot(readSnapshot(data.getData()),"Настройки из BIN");}
+   catch(IOException error){Toast.makeText(this,"Не удалось открыть BIN: "+error.getMessage(),Toast.LENGTH_LONG).show();}
+  }
+  if(request==SAVE_LOG){
+   String journal=logToSave;logToSave=null;
+   if(result==RESULT_OK&&data!=null&&data.getData()!=null&&journal!=null){
+    try(OutputStream out=getContentResolver().openOutputStream(data.getData())){
+     if(out==null)throw new IOException("Не удалось открыть файл");
+     out.write(journal.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+     Toast.makeText(this,"Журнал сохранён",Toast.LENGTH_SHORT).show();
+    }catch(IOException error){line("Ошибка экспорта журнала: "+error.getMessage());}
+   }
+  }
   if(request==OPEN_DRAFT&&result==RESULT_OK&&data!=null&&data.getData()!=null){
    try{byte[] source=readSnapshot(data.getData());editDraft(source,source);}
    catch(IOException e){Toast.makeText(this,"Не удалось открыть снимок: "+e.getMessage(),Toast.LENGTH_LONG).show();}

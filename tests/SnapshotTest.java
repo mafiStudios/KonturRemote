@@ -5,7 +5,7 @@ import java.nio.file.*;
 import java.util.*;
 
 public class SnapshotTest{
- private static byte[] capturedSnapshot(Path path)throws Exception{
+ static byte[] capturedSnapshot(Path path)throws Exception{
   List<String> lines=Files.readAllLines(path,StandardCharsets.US_ASCII);
   byte[] data=new byte[Protocol.SIZE];int offset=0,expectedBlock=0;
   for(int i=2;i<lines.size()&&expectedBlock<30;i++){
