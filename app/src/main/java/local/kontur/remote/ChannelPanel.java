@@ -146,7 +146,7 @@ final class ChannelPanel extends LinearLayout {
    String number=i<8?"Вход "+(i+1):"Выход "+(i-7);
    labels[i]=channels[i].name.isEmpty()?number:number+" · "+channels[i].name;
   }
-  ArrayAdapter<String> adapter=new ArrayAdapter<>(context,android.R.layout.simple_spinner_item,labels);
+  ArrayAdapter<String> adapter=new ArrayAdapter<>(getContext(),android.R.layout.simple_spinner_item,labels);
   adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
   picker.setAdapter(adapter);
   picker.setSelection(channelIndex);
