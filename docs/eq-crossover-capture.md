@@ -53,3 +53,16 @@ Reassembled `подключение.pcapng` and `повторный вход.pca
 - Gain and frequency remain unchanged in these snapshots.
 
 No device connection or real write was made during this analysis. This note deliberately does not enable the EQ/crossover transport.
+
+## Reconstructed PEQ coefficient calculation
+
+At payload offsets 10,14,18,22,26: signed big-endian integers scaled by 2^24 (Q24).
+The sample rate inferred from the captured nonzero-gain coefficients is 96000 Hz.
+Let w=2*pi*f/96000, t=sin(w)/(2Q), A=10^(gain_dB/20).
+For positive gain, n=t*A and d=t; for negative gain, n=t and d=t/A.
+The observed order is [b2,b1,b0,-a2,-a1]:
+[(1-n), -2cos(w), (1+n), -(1-d), 2cos(w)] / (1+d).
+Round each coefficient times 2^24 to the nearest integer.
+At exactly 0 dB KADSP instead sends the neutral [0,0,1,0,0] profile.
+Matches all five signed coefficients for captured +1 dB and five OUT5 bands in a8_settings_v2.bin: (140,5,-9), (1100,5,-9), (380,4,+5), (730,7,-5), (850,2,-3). Snapshot coefficient values begin 22 bytes before each frequency double in the observed layout. OUT6 duplicates the same five records. OUT8 at 49 Hz/-7 dB has neutral coefficients, with a nonzero flag; flag semantics remain unverified.
+PeqPreview is intentionally offline-only, and limits packet construction to the first five bands of OUT1/OUT2. Flags are preserved as raw values, not interpreted. Bounds are conservative offline research constraints, not device specifications. No arbitrary PEQ hardware write is enabled by this commit.
