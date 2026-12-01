@@ -300,7 +300,6 @@ final class ChannelPanel extends LinearLayout {
     double hz=cutoff.value();
     boolean on=enabled.isChecked();
     int order=slope.getSelectedItemPosition()+2;
-    if(order>4){Toast.makeText(getContext(),"Этот тип фильтра пока не поддерживается. Выберите Butterworth 12, 18 или 24 дБ/окт.",Toast.LENGTH_LONG).show();return;}
     OutputControl.filter(index,hp,on,hz,order);
     byte[] displayed=snapshot;
     write((connect,logger)->Protocol.setVerifiedFilter(connect,displayed,index,hp,on,hz,order,logger));

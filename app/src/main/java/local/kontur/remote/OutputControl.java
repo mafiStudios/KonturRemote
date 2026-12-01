@@ -99,7 +99,7 @@ final class OutputControl {
  }
 
  private static int q24(double value){return (int)Math.round(value*UNITY);}
- static int offset(int channel,boolean highPass){
+ private static int offset(int channel,boolean highPass){
   return 4610+1279*(channel-8)+(highPass?747:840);
  }
 
@@ -107,14 +107,6 @@ final class OutputControl {
   int offset=offset(channel,hp);
   for(int i=offset;i<offset+93;i++)if(a[i]!=b[i])return false;
   return true;
- }
-
- static String filterDifference(byte[] snapshot,byte[] packet,int channel,boolean hp){
-  int o=offset(channel,hp),dif=0;
-  for(int stage=0;stage<4;stage++)for(int term=0;term<20;term++)if(snapshot[o+2+20*stage+term]!=packet[10+30*stage+term])dif++;
-  return "фактически "+Snapshot.doubleBE(snapshot,o+85)+" Гц, флаги "+Protocol.hex(java.util.Arrays.copyOfRange(snapshot,o+82,o+85))+
-   "; ожидалось "+Snapshot.doubleBE(packet,131)+" Гц, флаги "+Protocol.hex(java.util.Arrays.copyOfRange(packet,128,131))+
-   "; несовпадающих байтов коэффициентов: "+dif;
  }
 
  static boolean matchesFilter(byte[] snapshot,byte[] packet,int channel,boolean hp)throws IOException{
