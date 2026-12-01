@@ -4,7 +4,7 @@ public class OutputWriteAudit{
  static final HexFormat H=HexFormat.of();
  static void require(boolean ok,String msg){if(!ok)throw new AssertionError(msg);}
  static void exact(String hex,byte[] actual){require(Arrays.equals(H.parseHex(hex),actual),"packet mismatch: "+Protocol.hex(actual));}
- static final class Session extends Socket{final ByteArrayInputStream input;final ByteArrayOutputStream output=new ByteArrayOutputStream();Session(byte[] b){input=new ByteArrayInputStream(b);}@Override public InputStream getInputStream(){return input;}@Override public OutputStream getOutputStream(){return output;}@Override public void setSoTimeout(int timeout){}}
+ static final class Session extends Socket{final ByteArrayInputStream input;final ByteArrayOutputStream output=new ByteArrayOutputStream();int lastTimeout;Session(byte[] b){input=new ByteArrayInputStream(b);}@Override public InputStream getInputStream(){return input;}@Override public OutputStream getOutputStream(){return output;}@Override public void setSoTimeout(int timeout){lastTimeout=timeout;}}
  static byte[] model(){return Arrays.copyOf("KonturAudio A8".getBytes(StandardCharsets.US_ASCII),128);}
  static byte[] status()throws IOException{byte[] b=new byte[108];long c=Protocol.crc(b,4);for(int i=0;i<4;i++)b[i]=(byte)(c>>>(8*i));return b;}
  static byte[] settingsResponse(byte[] snapshot)throws IOException{ByteArrayOutputStream bytes=new ByteArrayOutputStream();bytes.write(new byte[]{(byte)0x9d,0x3a,0,0});for(int i=0;i<30;i++){int n=Math.min(506,snapshot.length-i*506);byte[] b=new byte[n+6];b[4]=(byte)i;System.arraycopy(snapshot,i*506,b,6,n);long crc=Protocol.crc(b,4);for(int j=0;j<4;j++)b[j]=(byte)(crc>>>(8*j));bytes.write(b);}return bytes.toByteArray();}
@@ -218,6 +218,48 @@ public class OutputWriteAudit{
   require(peqCases==200,"unexpected number of PEQ cases");
   System.out.println("PASS: 200 PEQ positions, 36 Mute cases and compressor readback on all eight outputs");
  }
+ static void checkMetersAndOptionalAck(byte[] original)throws Exception{
+  String statusCommand="7b24b03a32790043030000000000000000000000000000000000000000000000";
+  byte[] captured=H.parseHex("3d76dc120000c0f00000d0b10000188b000000000000000000000001000000010000000100000000000000000000023d000001d90000963800009e0f000000000000351f00000000000000000100000001000000010000000100000001000000010000000100000001000000");
+  Protocol.MeterReading actual=Protocol.MeterReading.decode(captured);
+  require(actual.levels.length==18&&actual.compression.length==8,"meter channel counts");
+  require(Math.abs(actual.levels[0]-(-26.511))<0.03,"captured IN1 RMS");
+  require(Math.abs(actual.levels[10]-(-65.221))<0.1,"captured OUT3 RMS");
+  require(actual.levels[17]==Double.NEGATIVE_INFINITY&&actual.compression[0]==0,"silence and no compression");
+
+  byte[] next=status();
+  java.nio.ByteBuffer words=java.nio.ByteBuffer.wrap(next);
+  words.putInt(4+7*4,1677722);words.putInt(4+17*4,167772);
+  words.putInt(76,8388608);
+  long checksum=Protocol.crc(next,4);
+  for(int i=0;i<4;i++)next[i]=(byte)(checksum>>>(i*8));
+  ByteArrayOutputStream responses=new ByteArrayOutputStream();
+  responses.write(model());responses.write(captured);responses.write(next);
+  Session socket=new Session(responses.toByteArray());
+  try(Protocol.MeterSession meter=new Protocol.MeterSession(()->socket)){
+   require(meter.poll().levels[0]==actual.levels[0],"first poll");
+   Protocol.MeterReading second=meter.poll();
+   require(Math.abs(second.levels[7]-4.11)<0.001,"IN8 mapping");
+   require(Math.abs(second.levels[17]-(-15.89))<0.001,"OUT10 mapping");
+   require(Math.abs(second.compression[0]-6.0206)<0.001,"gain reduction");
+  }
+  exact("7b3032beecaf0000000000000000000000000000000000000000000000000000"+statusCommand+statusCommand,socket.output.toByteArray());
+  next[20]^=1;
+  try{
+   Protocol.MeterReading.decode(next);
+   throw new AssertionError("corrupt meter response accepted");
+  }catch(IOException expected){require(expected.getMessage().contains("CRC"),"unexpected meter error");}
+
+  byte[] before=original.clone();before[4605]=0;before[4609]=0;
+  byte[] after=before.clone();after[4605]=1;
+  Session noAck=writeSession(before,new byte[0]);
+  Queue<Session> sessions=new ArrayDeque<>();sessions.add(noAck);readQueue(sessions,after);
+  byte[] verified=Protocol.setVerifiedMute(sessions::remove,before,8,1,null);
+  require(Arrays.equals(verified,after)&&sessions.isEmpty(),"missing optional ACK must use independent readback");
+  require(noAck.lastTimeout>0&&noAck.lastTimeout<=400,"optional ACK timeout exceeds 400 ms");
+  assertSessionPrefix(noAck,OutputControl.mute(8,1));
+  System.out.println("PASS: captured RMS telemetry, polling, CRC, and bounded optional ACK with independent readback");
+ }
  public static void main(String[] args)throws Exception{
   byte[] orig=snapshot(args[0]);exact("7b289c72de0f8700000087000000000000000000000000000000000000000000",OutputControl.filterHeader());exact("7b281b835c313c0000003c000000000000000000000000000000000000000000",PeqPreview.header());exact("7b24b03a32790043030000000000000000000000000000000000000000000000",Protocol.frame(0x24,new byte[]{0,0x43,3}));
   exact("d880abeced140405600000ff3b27fe0189b300ff3b27ff01891b01fe75b60000600700000005600000000000000000000100000000000000000000000000600c000000056000000000000000000001000000000000000000000000006011000000056000000000000000000001000000000000000000000000006016000000050001024050400000000000",OutputControl.filter(8,true,true,65,2));
@@ -340,6 +382,7 @@ public class OutputWriteAudit{
   exchange(orig,inputAfter,PeqPreview.header(),inputPeq,new byte[]{1,1},true,
    cn->Protocol.setVerifiedPeq(cn,orig,0,1,1000,inputQ,1,null));
   checkChannelWrites(orig);
+  checkMetersAndOptionalAck(orig);
   testPresetManagement(displayed);
   testPresetRestore(displayed);
   testActiveRestore(displayed);

@@ -18,6 +18,9 @@ public final class Protocol {
  public static final int DOWNLOAD_TOTAL_TIMEOUT_MS=90000;
  public static final int PRESET_READY_TIMEOUT_MS=5000;
  public static final int PRESET_DATA_TIMEOUT_MS=10000;
+ private static final int OPTIONAL_WRITE_REPLY_TIMEOUT_MS=400;
+ private static final int METER_REPLY_TIMEOUT_MS=550;
+ private static final byte[] METER_REQUEST={0,0x43,3};
 
  public static byte[] frame(int cmd,byte[] payload){
   if(cmd!=0x30&&cmd!=0x41&&cmd!=0x24&&cmd!=0x43)throw new IllegalArgumentException("Read only");
@@ -153,6 +156,51 @@ public final class Protocol {
   log(l,"Настройки: все 30 блоков получены, CRC OK");
   return result;
  }
+ static final class MeterReading {
+  final double[] levels=new double[18];
+  final double[] compression=new double[8];
+
+  static MeterReading decode(byte[] reply)throws IOException{
+   if(reply.length!=108)throw new IOException("Некорректный размер пакета индикаторов");
+   check(reply);
+   MeterReading result=new MeterReading();
+   for(int i=0;i<result.levels.length;i++){
+    long raw=Snapshot.value(reply,4+4*i);
+    result.levels[i]=raw==0?Double.NEGATIVE_INFINITY:20*Math.log10(raw/16777216.0)+24.11;
+   }
+   for(int i=0;i<result.compression.length;i++){
+    long raw=Snapshot.value(reply,76+4*i);
+    result.compression[i]=raw==0?Double.POSITIVE_INFINITY:Math.max(0,-20*Math.log10(raw/16777216.0));
+   }
+   return result;
+  }
+ }
+
+ static final class MeterSession implements AutoCloseable {
+  private final Socket socket;
+  private final DataInputStream input;
+  private final OutputStream output;
+
+  MeterSession(Connect connect)throws IOException{
+   socket=connect.open();
+   try{
+    identify(socket,null,Long.MAX_VALUE,1000);
+    input=new DataInputStream(socket.getInputStream());
+    output=socket.getOutputStream();
+   }catch(IOException|RuntimeException error){
+    try{socket.close();}catch(IOException ignored){}
+    throw error;
+   }
+  }
+
+  MeterReading poll()throws IOException{
+   send(output,frame(0x24,METER_REQUEST));
+   return MeterReading.decode(readFor(input,socket,108,METER_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"индикаторы уровня"));
+  }
+
+  @Override public void close()throws IOException{socket.close();}
+ }
+
  static final class WriteSession implements AutoCloseable {
   final Socket socket; final byte[] snapshot; final DataInputStream input; final OutputStream output;
   WriteSession(Socket socket,byte[] snapshot)throws IOException{this.socket=socket;this.snapshot=snapshot;input=new DataInputStream(socket.getInputStream());output=socket.getOutputStream();}
@@ -169,7 +217,7 @@ public final class Protocol {
    byte[] before=settings(socket,model,logger,deadline,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS);
    DataInputStream in=new DataInputStream(socket.getInputStream());OutputStream out=socket.getOutputStream();
    log(logger,"Подготовка сеанса записи: контрольный опрос 0x24");
-   send(out,frame(0x24,new byte[]{0,0x43,3}));
+   send(out,frame(0x24,METER_REQUEST));
    byte[] status=readFor(in,socket,108,5000,deadline,"контрольный статус 0x24 перед записью");check(status);
    log(logger,"Подготовка сеанса записи: статус 108 байт, CRC OK; можно отправлять команду");
    return new WriteSession(socket,before);
@@ -187,15 +235,23 @@ public final class Protocol {
  }
  /** Writes only the two IN1 values verified on an A8, with independent readback. */
  public static byte[] setVerifiedIn1Gain(Connect connect,long target,Log logger)throws IOException{
+  return setVerifiedIn1Gain(connect,null,target,logger);
+ }
+
+ static byte[] setVerifiedIn1Gain(Connect connect,byte[] displayed,long target,Log logger)throws IOException{
   if(target!=IN1_GAIN_275&&target!=IN1_GAIN_300)throw new IllegalArgumentException("Unverified IN1 gain");
   byte[] before;
   try(WriteSession session=openWriteSession(connect,logger)){
    before=session.snapshot;long previous=Snapshot.channels(before)[0].gainRaw;
+   if(displayed!=null){
+    requireSameSlot(displayed,before);
+    if(previous!=Snapshot.channels(displayed)[0].gainRaw)throw new IOException("Усиление входа 1 изменилось. Считай настройки снова.");
+   }
    log(logger,"Gain IN1 до: "+gainLabel(previous)+"; цель: "+gainLabel(target));
    if(matchesIn1Gain(previous,target)){log(logger,"ИТОГ: уже установлено, запись не требовалась");return before;}
    if(previous!=IN1_GAIN_275&&!matchesIn1Gain(previous,IN1_GAIN_300))throw new IOException("Текущий Gain IN1 вне проверенной пары +2,75 / +3,00 дБ. Запись не выполнялась.");
    int sequence=0x0a;byte[] packet=WritePreview.raw(WritePreview.Parameter.IN1_GAIN,sequence,target);send(session.output,packet);
-   try{byte[] reply=readFor(session.input,session.socket,2,5000,Long.MAX_VALUE,"ответ на запись Gain IN1");log(logger,"Ответ на команду: "+hex(reply)+(WritePreview.ackMatches(reply,sequence)?" (ACK)":" (неожиданный ответ)"));}
+   try{byte[] reply=readFor(session.input,session.socket,2,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ на запись Gain IN1");log(logger,"Ответ на команду: "+hex(reply)+(WritePreview.ackMatches(reply,sequence)?" (ACK)":" (неожиданный ответ)"));}
    catch(IOException error){log(logger,"Ответ на запись Gain IN1 недоступен: "+error.getMessage());}
   }
   byte[] after;
@@ -223,7 +279,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
    if(Snapshot.samePeqBand(before,expected,channel,number)){log(logger,"PEQ: параметры уже установлены");return before;}
    send(session.output,PeqPreview.header());byte[] ready=readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность к записи PEQ");
    if(ready[0]!=1)throw new IOException("A8 не готов к записи PEQ: "+hex(ready));send(session.output,request);
-   try{byte[] ack=readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"ответ на запись PEQ");log(logger,"PEQ: ответ "+hex(ack));}
+   try{byte[] ack=readFor(session.input,session.socket,1,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ на запись PEQ");log(logger,"PEQ: ответ "+hex(ack));}
    catch(IOException error){log(logger,"PEQ: ответ недоступен, проверяем чтением");}
   }
   byte[] after=download(connect,logger);
@@ -386,7 +442,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
    if(readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность к записи имени пресета")[0]!=1)
     throw new IOException("A8 не готов принять имя пресета");
    send(session.output,packet);
-   try{log(logger,"Имя пресета: ответ "+hex(readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"ответ на запись имени пресета")));}
+   try{log(logger,"Имя пресета: ответ "+hex(readFor(session.input,session.socket,1,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ на запись имени пресета")));}
    catch(IOException error){log(logger,"Имя пресета: проверим результат повторным чтением");}
   }
   String[] after=presets(connect,logger);
@@ -421,7 +477,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
    if(digitalInput(before)!=previous)throw new IOException("Источник IN5/6 изменился. Считай настройки снова.");
    if(previous==target)return before;
    send(session.output,digitalInputPacket(coaxial));
-   try{log(logger,"Источник IN5/6: ответ "+hex(readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"ответ на выбор источника")));}
+   try{log(logger,"Источник IN5/6: ответ "+hex(readFor(session.input,session.socket,1,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ на выбор источника")));}
    catch(IOException error){log(logger,"Источник IN5/6: проверим результат повторным чтением");}
   }
   byte[] after=download(connect,logger);
@@ -452,7 +508,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
    if(levels.length!=8||levels[input]!=previous)throw new IOException("Маршрут изменился. Считай настройки снова.");
    if(enabled==(previous!=0))return before;
    send(session.output,request);
-   try{log(logger,"Микшер: ответ "+hex(readFor(session.input,session.socket,2,5000,Long.MAX_VALUE,"ответ микшера")));}
+   try{log(logger,"Микшер: ответ "+hex(readFor(session.input,session.socket,2,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ микшера")));}
    catch(IOException error){log(logger,"Микшер: проверим результат повторным чтением");}
   }
   byte[] after=download(connect,logger);
@@ -505,7 +561,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
    if(readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность к записи имени")[0]!=1)
     throw new IOException("A8 не готов принять имя");
    send(session.output,packet);
-   try{log(logger,"Имя канала: ответ "+hex(readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"ответ на запись имени")));}
+   try{log(logger,"Имя канала: ответ "+hex(readFor(session.input,session.socket,1,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ на запись имени")));}
    catch(IOException error){log(logger,"Имя канала: проверим результат повторным чтением");}
   }
   byte[] after=download(connect,logger);
@@ -558,7 +614,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
     throw new IOException("Формат значения Mute и полярности не распознан");
    if(Snapshot.u(before,offset)==raw&&Snapshot.u(before,offset+4)==(inverted?1:0))return before;
    send(session.output,packet);
-   try{log(logger,label+": ответ "+hex(readFor(session.input,session.socket,2,5000,Long.MAX_VALUE,"ответ на запись "+label)));}
+   try{log(logger,label+": ответ "+hex(readFor(session.input,session.socket,2,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ на запись "+label)));}
    catch(IOException error){log(logger,label+": проверим результат повторным чтением");}
   }
   byte[] after=download(connect,logger);
@@ -662,7 +718,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
    if(readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность компрессора")[0]!=1)
     throw new IOException("A8 не готов принять параметры компрессора");
    send(session.output,packet);
-   try{log(logger,"Компрессор: ответ "+hex(readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"ответ компрессора")));}
+   try{log(logger,"Компрессор: ответ "+hex(readFor(session.input,session.socket,1,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ компрессора")));}
    catch(IOException error){log(logger,"Компрессор: проверим результат повторным чтением");}
   }
   byte[] after=download(connect,logger);
@@ -704,7 +760,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
    if(current==value)return before;
    send(session.output,request);
    try{
-    byte[] reply=readFor(session.input,session.socket,2,5000,Long.MAX_VALUE,"ответ на запись "+label);
+    byte[] reply=readFor(session.input,session.socket,2,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ на запись "+label);
     log(logger,label+": ответ "+hex(reply));
    }catch(IOException error){
     log(logger,label+": ответ недоступен, проверяем чтением");
@@ -735,7 +791,7 @@ static byte[] setVerifiedFilter(Connect connect,byte[] displayed,int channel,boo
    send(session.output,OutputControl.filterHeader());byte[] ready=readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность к записи среза");
    log(logger,"Срез: READY "+hex(ready));if(ready[0]!=1)throw new IOException("A8 не готов к записи среза: "+hex(ready));
    send(session.output,request);
-   try{byte[] ack=readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"ответ на запись среза");log(logger,"Срез: ответ "+hex(ack));}
+   try{byte[] ack=readFor(session.input,session.socket,1,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ на запись среза");log(logger,"Срез: ответ "+hex(ack));}
    catch(IOException error){log(logger,"Срез: ответ недоступен, проверяем чтением");}
   }
   byte[] after=download(connect,logger);requireSameSlot(before,after);log(logger,"Срез: "+OutputControl.filterDifference(after,request,channel,highPass));
@@ -826,7 +882,7 @@ private static void requireOnlyRange(byte[] before,byte[] after,int offset,int s
   byte[] info=identify(s,null,deadline,IDENTIFY_TIMEOUT_MS);
   byte[] result=settings(s,info,null,deadline,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS);
   DataInputStream in=new DataInputStream(s.getInputStream());OutputStream out=s.getOutputStream();
-  send(out,frame(0x24,new byte[]{0,0x43,3}));check(read(in,108));
+  send(out,frame(0x24,METER_REQUEST));check(read(in,108));
   try(FileOutputStream f=new FileOutputStream(new File(folder,"settings.bin"))){f.write(result);}
   return "KonturAudio A8 / "+result.length+" bytes / CRC OK";
  }

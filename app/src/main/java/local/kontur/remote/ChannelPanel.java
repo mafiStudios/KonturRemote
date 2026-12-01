@@ -31,14 +31,21 @@ final class ChannelPanel extends LinearLayout {
  interface Operation {byte[] write(Protocol.Connect connect,Protocol.Log log)throws IOException;}
  interface Apply {void write(ChannelPanel panel,Operation operation);}
 
- private static final int BACKGROUND=Color.rgb(17,24,35);
- private static final int CARD=Color.rgb(27,39,55);
+ private static final int BACKGROUND=0xff0c1520;
+ private static final int CARD=0xff152434;
  private static final int TEXT=Color.rgb(232,239,247);
  private static final int SECONDARY=Color.rgb(171,188,207);
- private static final int ACCENT=Color.rgb(93,220,211);
+ private static final int ACCENT=0xff72e2cb;
 
  private final Apply apply;
  private final Spinner picker;
+ private final SignalMeter channelMeter;
+ private Protocol.MeterReading meterReading;
+ private final LinearLayout[] pages=new LinearLayout[4];
+ private final Button[] tabs=new Button[4];
+ private final ScrollView scroll;
+ private int section,pendingMuteChannel=-1;
+ private boolean pendingMuteState,stale;
  private final LinearLayout routing;
  private final Button rename,polarity,compressor,digitalSource;
  private final TextView feedback,summary,bandStatus;
@@ -69,25 +76,53 @@ final class ChannelPanel extends LinearLayout {
   picker=new Spinner(context);
   picker.setContentDescription("Выбрать канал");
   bindPicker();
-  header.addView(picker,new LayoutParams(0,dp(48),1));
-  mute=button("Переключить Mute");
-  mute.setOnClickListener(v->toggleMute());
-  if(apply!=null)header.addView(mute);
+  header.addView(picker,new LayoutParams(0,dp(52),1));
   addView(header);
 
+  LinearLayout channelCard=card(this,"");
+  LinearLayout stateRow=new LinearLayout(context);
+  stateRow.setGravity(Gravity.CENTER_VERTICAL);
+  summary=label("",14,SECONDARY);
+  summary.setPadding(0,0,dp(8),0);
+  stateRow.addView(summary,new LayoutParams(0,-2,1));
+  mute=button("Mute");
+  mute.setMinHeight(dp(48));
+  mute.setOnClickListener(v->toggleMute());
+  stateRow.addView(mute);
+  channelCard.addView(stateRow);
+  channelMeter=new SignalMeter(context,"Уровень сигнала",false);
+  if(apply!=null)channelCard.addView(channelMeter);
+
   feedback=label("",13,SECONDARY);
-  feedback.setPadding(0,0,0,dp(6));
+  feedback.setPadding(dp(6),dp(4),dp(6),dp(4));
+  feedback.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
   feedback.setVisibility(GONE);
   if(apply!=null)addView(feedback);
 
-  ScrollView scroll=new ScrollView(context);
+  LinearLayout sections=new LinearLayout(context);
+  String[] names={"Канал","PEQ","Фильтры","Микшер"};
+  for(int i=0;i<tabs.length;i++){
+   final int page=i;
+   Button tab=button(names[i]);
+   tab.setTextSize(12);
+   tab.setMinimumWidth(0);tab.setMinWidth(0);tab.setPadding(0,0,0,0);
+   tab.setOnClickListener(v->showSection(page,true));
+   tabs[i]=tab;
+   sections.addView(tab,new LayoutParams(0,dp(48),1));
+  }
+  addView(sections);
+
+  scroll=new ScrollView(context);
   scroll.setFillViewport(true);
   LinearLayout body=column();
   scroll.addView(body);
+  for(int i=0;i<pages.length;i++){
+   pages[i]=column();
+   body.addView(pages[i]);
+  }
   addView(scroll,new LayoutParams(LayoutParams.MATCH_PARENT,0,1));
 
-  summary=label("",14,SECONDARY);
-  body.addView(summary);
+  LinearLayout overview=card(pages[0],"Параметры канала");
   polarity=button("Переключить полярность");
   polarity.setOnClickListener(v->{
    int index=channelIndex;
@@ -95,28 +130,28 @@ final class ChannelPanel extends LinearLayout {
    boolean invert=!channels[index].inverted;
    write((connect,logger)->Protocol.setVerifiedPolarity(connect,displayed,index,invert,logger));
   });
-  if(apply!=null)body.addView(polarity);
+  if(apply!=null)overview.addView(polarity);
   compressor=button("Порог компрессора OUT1");
   compressor.setOnClickListener(v->chooseCompressorThreshold());
-  if(apply!=null)body.addView(compressor);
+  if(apply!=null)overview.addView(compressor);
   digitalSource=button("Источник IN5/6");
   digitalSource.setOnClickListener(v->chooseDigitalSource());
-  if(apply!=null)body.addView(digitalSource);
+  if(apply!=null)overview.addView(digitalSource);
   rename=button("Переименовать канал");
   rename.setOnClickListener(v->renameChannel());
-  if(apply!=null)body.addView(rename);
+  if(apply!=null)overview.addView(rename);
   outputGain=button("Изменить Gain");
   outputGain.setOnClickListener(v->chooseOutputGain());
-  if(apply!=null)body.addView(outputGain);
-  LinearLayout delayCard=card(body,"Задержка");
+  if(apply!=null)overview.addView(outputGain);
+  LinearLayout delayCard=card(overview,"Задержка");
   delay=new NumberControl(delayCard,"Значение A8",1,0);
   applyDelay=button("Записать задержку");
   applyDelay.setOnClickListener(v->commitDelay());
   if(apply!=null)delayCard.addView(applyDelay);
   plot=new BandPlot(context);
-  body.addView(plot,new LayoutParams(LayoutParams.MATCH_PARENT,dp(218)));
+  pages[1].addView(plot,new LayoutParams(LayoutParams.MATCH_PARENT,dp(212)));
 
-  LinearLayout eqCard=card(body,"Параметрический эквалайзер");
+  LinearLayout eqCard=card(pages[1],"Параметрический эквалайзер");
   HorizontalScrollView bandScroll=new HorizontalScrollView(context);
   bandScroll.setHorizontalScrollBarEnabled(false);
   bandButtons=new LinearLayout(context);
@@ -135,10 +170,10 @@ final class ChannelPanel extends LinearLayout {
   if(apply!=null)bandFields.addView(applyBand);
   eqCard.addView(bandFields);
 
-  LinearLayout filterCard=card(body,"Кроссовер");
+  LinearLayout filterCard=card(pages[2],"Кроссовер");
   highPass=new FilterControls(filterCard,true);
   lowPass=new FilterControls(filterCard,false);
-  routing=card(body,"Микшер входов");
+  routing=card(pages[3],"Микшер входов");
 
   picker.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
    @Override public void onItemSelected(AdapterView<?> parent,View view,int position,long id){
@@ -146,7 +181,7 @@ final class ChannelPanel extends LinearLayout {
     channelIndex=position;
     bandIndex=0;
     showChannel();
-    showFeedback("");
+    if(!busy&&!stale)showFeedback("");
     scroll.scrollTo(0,0);
    }
    @Override public void onNothingSelected(AdapterView<?> parent){}
@@ -169,14 +204,14 @@ final class ChannelPanel extends LinearLayout {
  private void showChannel(){
   Snapshot.Channel selected=channels[channelIndex];
   int slot=Snapshot.u(snapshot,0)|(Snapshot.u(snapshot,1)<<8);
-  StringBuilder description=new StringBuilder(String.format(Locale.ROOT,
-    "%s · Gain %+.2f дБ",slot==0?"Пресет из файла":"Пресет "+slot,selected.gainDb));
-  description.append(selected.isMuted()?" · Звук отключён":" · Звук включён");
-  description.append(selected.inverted?" · Полярность −":" · Полярность +");
-  summary.setText(description.toString());
+  String preset=slot==0?"Пресет из файла":"Пресет "+slot;
+  String level=selected.gainRaw==0?"−∞":String.format(Locale.getDefault(),"%+.2f",selected.gainDb);
+  summary.setText(preset+" · "+level+" дБ\n"+(selected.inverted?"Полярность −":"Полярность +"));
+  refreshMute();
+  channelMeter.update(meterReading,channelIndex);
+  polarity.setText(selected.inverted?"Полярность − · переключить":"Полярность + · переключить");
   polarity.setVisibility(channelIndex==0||OutputControl.supported(channelIndex)?VISIBLE:GONE);
-  polarity.setEnabled(apply!=null&&!busy);
-  mute.setEnabled(apply!=null&&!busy&&(channelIndex==0||OutputControl.supported(channelIndex)));
+  polarity.setEnabled(apply!=null&&!busy&&!stale);
   Protocol.CompressorSettings dynamics=Protocol.compressorSettings(snapshot,channelIndex);
   compressor.setVisibility(dynamics!=null?VISIBLE:GONE);
   compressor.setEnabled(apply!=null&&!busy&&dynamics!=null);
@@ -189,7 +224,8 @@ final class ChannelPanel extends LinearLayout {
   rename.setVisibility(channelIndex==0||channelIndex==8?VISIBLE:GONE);
   rename.setEnabled(apply!=null&&!busy);
   bindMixer();
-  outputGain.setVisibility(channelIndex==8||channelIndex==9?VISIBLE:GONE);
+  outputGain.setText("Усиление канала");
+  outputGain.setVisibility(channelIndex==0||channelIndex==8||channelIndex==9?VISIBLE:GONE);
   outputGain.setEnabled(apply!=null&&!busy);
   boolean editableDelay=apply!=null&&!busy&&selected.hasDelay&&(channelIndex==8||channelIndex==9);
   delay.bind(selected.hasDelay?selected.delayRaw:Double.NaN,editableDelay);
@@ -214,11 +250,48 @@ final class ChannelPanel extends LinearLayout {
   showBand();
   highPass.bind(selected);
   lowPass.bind(selected);
+  boolean filters=OutputControl.supported(channelIndex);
+  tabs[1].setEnabled(selected.eqBands.length>0||Snapshot.hasCrossover(selected));
+  tabs[2].setEnabled(filters);
+  tabs[3].setEnabled(routing.getVisibility()==VISIBLE);
+  showSection(tabs[section].isEnabled()?section:0,false);
+ }
+
+ private void showSection(int index,boolean scrollTop){
+  section=index;
+  for(int i=0;i<tabs.length;i++){
+   pages[i].setVisibility(i==index?VISIBLE:GONE);
+   tabs[i].setSelected(i==index);
+   tabs[i].setBackgroundTintList(ColorStateList.valueOf(i==index?ACCENT:0xff24384b));
+   tabs[i].setTextColor(i==index?BACKGROUND:tabs[i].isEnabled()?TEXT:0xff77899a);
+  }
+  if(scrollTop)scroll.scrollTo(0,0);
+ }
+
+ void showReading(Protocol.MeterReading reading){
+  meterReading=reading;
+  channelMeter.update(reading,channelIndex);
+ }
+
+ private void refreshMute(){
+  boolean supported=apply!=null&&(channelIndex==0||OutputControl.supported(channelIndex));
+  boolean muted=channels[channelIndex].isMuted();
+  String state=muted?"Mute вкл.":"Mute выкл.";
+  if(stale)state="Mute · ?";
+  else if(channelIndex==pendingMuteChannel)state=pendingMuteState?"Отключаю…":"Включаю…";
+  mute.setText(state);
+  mute.setContentDescription(stale?"Состояние Mute не подтверждено":channelIndex==pendingMuteChannel?state:
+   muted?(supported?"Mute включён. Нажми, чтобы включить звук.":"Mute включён"):
+    (supported?"Mute выключен. Нажми, чтобы отключить звук.":"Mute выключен"));
+  mute.setSelected(muted&&!stale);
+  mute.setEnabled(supported&&!busy&&!stale);
+  mute.setBackgroundTintList(ColorStateList.valueOf(stale||channelIndex==pendingMuteChannel?0xff314458:muted?0xff803846:0xff244d47));
+  mute.setTextColor(TEXT);
  }
 
  private void showBand(){
   Snapshot.Channel selected=channels[channelIndex];
-  plot.setChannel(selected);
+  plot.setChannel(selected,bandIndex);
   if(selected.eqBands.length==0){
    bandFields.setVisibility(GONE);
    bandStatus.setText("Полосы PEQ для этого канала не считаны");
@@ -227,7 +300,7 @@ final class ChannelPanel extends LinearLayout {
   bandFields.setVisibility(VISIBLE);
   for(int i=0;i<bands.size();i++){
    Button key=bands.get(i);
-   key.setEnabled(!busy);
+   key.setEnabled(true);
    key.setSelected(i==bandIndex);
    key.setBackgroundTintList(ColorStateList.valueOf(i==bandIndex?ACCENT:Color.rgb(52,68,88)));
    key.setTextColor(i==bandIndex?BACKGROUND:TEXT);
@@ -345,7 +418,15 @@ final class ChannelPanel extends LinearLayout {
  private void chooseOutputGain(){
   int index=channelIndex;
   byte[] displayed=snapshot;
-  new android.app.AlertDialog.Builder(getContext()).setTitle("Gain выхода "+(index-7))
+  if(index==0){
+   new android.app.AlertDialog.Builder(getContext()).setTitle("Усиление входа 1")
+    .setItems(new String[]{"+2,75 дБ","+3,00 дБ"},(dialog,item)->{
+     long level=item==0?Protocol.IN1_GAIN_275:Protocol.IN1_GAIN_300;
+     write((connect,logger)->Protocol.setVerifiedIn1Gain(connect,displayed,level,logger));
+    }).setNegativeButton("Отмена",null).show();
+   return;
+  }
+  new android.app.AlertDialog.Builder(getContext()).setTitle("Усиление выхода "+(index-7))
    .setItems(new String[]{"+1,75 дБ","+2,00 дБ"},(dialog,item)->{
     double db=item==0?1.75:2.00;
     write((connect,logger)->Protocol.setVerifiedOutputGain(connect,displayed,index,db,logger));
@@ -367,20 +448,23 @@ final class ChannelPanel extends LinearLayout {
  private void toggleMute(){
   int index=channelIndex;
   byte[] displayed=snapshot;
+  if(busy||stale)return;
   int value=channels[index].isMuted()?1:0;
+  pendingMuteChannel=index;
+  pendingMuteState=value==0;
   write((connect,logger)->Protocol.setVerifiedMute(connect,displayed,index,value,logger));
  }
 
  private void write(Operation operation){
-  if(busy||apply==null)return;
+  if(busy||stale||apply==null)return;
   setBusy(true);
-  showFeedback("Запись и повторное чтение с A8…");
+  showFeedback("Запись · ожидаем подтверждение A8…");
   apply.write(this,operation);
  }
 
  private void setBusy(boolean value){
   busy=value;
-  picker.setEnabled(!value);
+  refreshMute();
   if(value){
    mute.setEnabled(false);
    polarity.setEnabled(false);
@@ -394,13 +478,16 @@ final class ChannelPanel extends LinearLayout {
    applyBand.setEnabled(false);
    frequency.allow(false);quality.allow(false);gain.allow(false);
    highPass.allow(false);lowPass.allow(false);
-   for(Button key:bands)key.setEnabled(false);
+
   }
  }
 
  void showResult(byte[] actual)throws IOException{
   Snapshot.Channel[] updated=Snapshot.channels(actual);
-  boolean labelsChanged=!updated[channelIndex].name.equals(channels[channelIndex].name);
+  boolean labelsChanged=false;
+  for(int i=0;i<updated.length;i++)labelsChanged|=!updated[i].name.equals(channels[i].name);
+  pendingMuteChannel=-1;
+  stale=false;
   channels=updated;
   if(labelsChanged)bindPicker();
   snapshot=actual;
@@ -410,8 +497,10 @@ final class ChannelPanel extends LinearLayout {
  }
 
  void showFailure(String message){
+  stale=true;
+  pendingMuteChannel=-1;
   setBusy(true);
-  showFeedback(message+" · считай настройки заново");
+  showFeedback((message==null?"Запись не подтверждена":message)+" · считай настройки заново");
  }
 
  private void showFeedback(String message){
@@ -538,7 +627,7 @@ final class ChannelPanel extends LinearLayout {
   LayoutParams lp=new LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.WRAP_CONTENT);
   lp.topMargin=dp(12);
   body.addView(card,lp);
-  card.addView(label(heading,17,TEXT));
+  if(!heading.isEmpty())card.addView(label(heading,17,TEXT));
   return card;
  }
 
@@ -555,6 +644,8 @@ final class ChannelPanel extends LinearLayout {
  private Button button(String text){
   Button button=new Button(getContext());
   button.setText(text);button.setAllCaps(false);
+  button.setBackgroundTintList(ColorStateList.valueOf(0xff263c50));
+  button.setTextColor(TEXT);
   return button;
  }
  private int dp(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
@@ -566,13 +657,23 @@ final class ChannelPanel extends LinearLayout {
   private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
   private final float scale;
   private Snapshot.Channel channel;
+  private int selectedBand;
+  private final double[] response=new double[241],equalizer=new double[241];
 
   BandPlot(Context context){
    super(context);
    scale=getResources().getDisplayMetrics().density;
   }
-  void setChannel(Snapshot.Channel data){
-   channel=data;
+  void setChannel(Snapshot.Channel data,int selected){
+   selectedBand=selected;
+   if(channel!=data){
+    channel=data;
+    for(int i=0;i<response.length;i++){
+     double hz=LOW_HZ*Math.pow(HIGH_HZ/LOW_HZ,i/240.0);
+     response[i]=Snapshot.responseDb(channel,hz,true);
+     equalizer[i]=Snapshot.hasCrossover(channel)?Snapshot.responseDb(channel,hz,false):Double.NaN;
+    }
+   }
    boolean available=data.eqBands.length>0||Snapshot.hasCrossover(data);
    setVisibility(available?VISIBLE:GONE);
    setContentDescription("АЧХ канала. Бирюзовая кривая учитывает PEQ и включённые срезы. Настройки доступны под графиком.");
@@ -615,7 +716,7 @@ final class ChannelPanel extends LinearLayout {
     float px=x(band.frequencyHz,left,right);
     float py=level(band.gainDb,top,bottom,lower,upper);
     paint.setColor(band.matchesNeutralPattern()?Color.rgb(125,149,175):Color.rgb(94,213,225));
-    canvas.drawCircle(px,py,4*scale,paint);
+    canvas.drawCircle(px,py,(band.number==selectedBand+1?6:3)*scale,paint);
    }
   }
   private float level(double db,float top,float bottom,double lower,double upper){
@@ -626,7 +727,7 @@ final class ChannelPanel extends LinearLayout {
    boolean drawing=false;
    for(int i=0;i<=240;i++){
     double ratio=i/240.0;
-    double db=Snapshot.responseDb(channel,LOW_HZ*Math.pow(HIGH_HZ/LOW_HZ,ratio),crossover);
+    double db=(crossover?response:equalizer)[i];
     if(!Double.isFinite(db)){drawing=false;continue;}
     float x=left+(float)ratio*(right-left);
     float y=level(db,top,bottom,lower,upper);
