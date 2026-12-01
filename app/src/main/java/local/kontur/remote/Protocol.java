@@ -102,11 +102,11 @@ public final class Protocol {
   return transferSettings(socket,model,l,headerTimeoutMs,blockTimeoutMs,
    earlier(deadlineAfter(settingsTotalTimeoutMs),operationDeadline),0x41,new byte[0]);
  }
- private static byte[] transferSettings(Socket socket,byte[] model,Log l,int headerTimeoutMs,int blockTimeoutMs,long transferDeadline,int command,byte[] payload)throws IOException{
+ private static byte[] transferSettings(Socket socket,byte[] model,Log l,int headerTimeoutMs,int blockTimeoutMs,long transferDeadline,int command,byte[] commandPayload)throws IOException{
   DataInputStream in=new DataInputStream(socket.getInputStream());OutputStream out=socket.getOutputStream();
   String commandLabel=String.format(Locale.ROOT,"0x%02x",command);
   log(l,"Настройки: отправка команды "+commandLabel);
-  send(out,commandFrame(command,payload));
+  send(out,commandFrame(command,commandPayload));
   log(l,"Настройки: команда "+commandLabel+" отправлена; ожидание заголовка размера (4 байта)");
   byte[] header=readFor(in,socket,4,headerTimeoutMs,transferDeadline,"заголовок ответа "+commandLabel);
   for(int i=0;model!=null&&Arrays.equals(header,Arrays.copyOf(model,4));i++){
@@ -248,7 +248,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
 
  static byte[] setVerifiedMute(Connect connect,byte[] displayed,int channel,int value,Log logger)throws IOException{
   byte[] request=channel==0?WritePreview.raw(WritePreview.Parameter.IN1_MUTE,0x10,(long)value<<24):OutputControl.mute(channel,value);
-  return setVerifiedScalar(connect,displayed,channel,true,value,request,logger);
+  return setVerifiedScalar(connect,displayed,channel,Snapshot.Scalar.MUTE,value,request,logger);
  }
 
  static byte[] setVerifiedDelay(Connect connect,byte[] displayed,int channel,int value,Log logger)throws IOException{
@@ -256,19 +256,31 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   if(channel==8)parameter=WritePreview.Parameter.OUT1_DELAY;
   else if(channel==9)parameter=WritePreview.Parameter.OUT2_DELAY;
   else throw new IllegalArgumentException("Запись задержки доступна для выходов 1 и 2");
-  return setVerifiedScalar(connect,displayed,channel,false,value,WritePreview.raw(parameter,0x0a,value),logger);
+  return setVerifiedScalar(connect,displayed,channel,Snapshot.Scalar.DELAY,value,WritePreview.raw(parameter,0x0a,value),logger);
  }
 
- private static byte[] setVerifiedScalar(Connect connect,byte[] displayed,int channel,boolean mute,int value,byte[] request,Log logger)throws IOException{
-  int offset=Snapshot.scalarOffset(displayed,channel,mute);
-  int size=mute?1:4;
-  String label=mute?"Mute":"Задержка";
+ static byte[] setVerifiedOutputGain(Connect connect,byte[] displayed,int channel,double db,Log logger)throws IOException{
+  WritePreview.Parameter parameter;
+  if(channel==8)parameter=WritePreview.Parameter.OUT1_GAIN;
+  else if(channel==9)parameter=WritePreview.Parameter.OUT2_GAIN;
+  else throw new IllegalArgumentException("Запись Gain доступна для выходов 1 и 2");
+  long value;
+  if(db==1.75)value=0x0139241aL;
+  else if(db==2.00)value=0x014248f0L;
+  else throw new IllegalArgumentException("Для этого выхода доступны +1,75 и +2,00 дБ");
+  return setVerifiedScalar(connect,displayed,channel,Snapshot.Scalar.GAIN,value,WritePreview.raw(parameter,0x0a,value),logger);
+ }
+
+ private static byte[] setVerifiedScalar(Connect connect,byte[] displayed,int channel,Snapshot.Scalar field,long value,byte[] request,Log logger)throws IOException{
+  int offset=Snapshot.scalarOffset(displayed,channel,field);
+  int size=field.size;
+  String label=field.label;
   byte[] before;
   try(WriteSession session=openWriteSession(connect,logger)){
    before=session.snapshot;
    requireSameSlot(displayed,before);
-   long current=Snapshot.scalarValue(before,channel,mute);
-   long previous=Snapshot.scalarValue(displayed,channel,mute);
+   long current=Snapshot.scalarValue(before,channel,field);
+   long previous=Snapshot.scalarValue(displayed,channel,field);
    if(current!=previous)throw new IOException(label+" изменился. Считай настройки снова.");
    if(current==value)return before;
    send(session.output,request);
@@ -281,7 +293,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   }
   byte[] after=download(connect,logger);
   requireSameSlot(before,after);
-  long observed=Snapshot.scalarValue(after,channel,mute);
+  long observed=Snapshot.scalarValue(after,channel,field);
   if(observed!=value)throw new IOException("Повторное чтение не подтвердило "+label);
   requireOnlyRange(before,after,offset,size,label);
   log(logger,label+": повторное чтение подтвердило "+observed);

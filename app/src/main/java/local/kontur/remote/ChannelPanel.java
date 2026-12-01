@@ -40,7 +40,7 @@ final class ChannelPanel extends LinearLayout {
  private final Apply apply;
  private final Spinner picker;
  private final TextView feedback,summary,bandStatus;
- private final Button mute,applyBand,applyDelay;
+ private final Button mute,applyBand,applyDelay,outputGain;
  private final NumberControl delay;
  private final LinearLayout bandButtons,bandFields;
  private final List<Button> bands=new ArrayList<>();
@@ -94,6 +94,9 @@ final class ChannelPanel extends LinearLayout {
 
   summary=label("",14,SECONDARY);
   body.addView(summary);
+  outputGain=button("Изменить Gain");
+  outputGain.setOnClickListener(v->chooseOutputGain());
+  if(apply!=null)body.addView(outputGain);
   LinearLayout delayCard=card(body,"Задержка");
   delay=new NumberControl(delayCard,"Значение A8",1,0);
   applyDelay=button("Записать задержку");
@@ -147,6 +150,8 @@ final class ChannelPanel extends LinearLayout {
   description.append(" · Mute A8: ").append(selected.muteRaw);
   summary.setText(description.toString());
   mute.setEnabled(apply!=null&&!busy&&(channelIndex==0||OutputControl.supported(channelIndex)));
+  outputGain.setVisibility(channelIndex==8||channelIndex==9?VISIBLE:GONE);
+  outputGain.setEnabled(apply!=null&&!busy);
   boolean editableDelay=apply!=null&&!busy&&selected.hasDelay&&(channelIndex==8||channelIndex==9);
   delay.bind(selected.hasDelay?selected.delayRaw:Double.NaN,editableDelay);
   applyDelay.setEnabled(editableDelay);
@@ -210,6 +215,16 @@ final class ChannelPanel extends LinearLayout {
   }
  }
 
+ private void chooseOutputGain(){
+  int index=channelIndex;
+  byte[] displayed=snapshot;
+  new android.app.AlertDialog.Builder(getContext()).setTitle("Gain выхода "+(index-7))
+   .setItems(new String[]{"+1,75 дБ","+2,00 дБ"},(dialog,item)->{
+    double db=item==0?1.75:2.00;
+    write((connect,logger)->Protocol.setVerifiedOutputGain(connect,displayed,index,db,logger));
+   }).setNegativeButton("Отмена",null).show();
+ }
+
  private void commitDelay(){
   int index=channelIndex;
   byte[] displayed=snapshot;
@@ -242,6 +257,7 @@ final class ChannelPanel extends LinearLayout {
   if(value){
    mute.setEnabled(false);
    applyDelay.setEnabled(false);
+   outputGain.setEnabled(false);
    delay.allow(false);
    applyBand.setEnabled(false);
    frequency.allow(false);quality.allow(false);gain.allow(false);

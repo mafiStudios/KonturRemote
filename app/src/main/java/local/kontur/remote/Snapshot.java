@@ -94,15 +94,25 @@ public final class Snapshot {
   for(int i=0;i<8;i++)draft[offset+i]=(byte)(bits>>>(56-8*i));
   return draft;
  }
- static long scalarValue(byte[] snapshot,int channel,boolean mute)throws IOException{
-  Channel data=channels(snapshot)[channel];
-  if(mute)return data.muteRaw;
-  if(!data.hasDelay)throw new IOException("Запись задержки недоступна для этого канала");
-  return data.delayRaw;
+ enum Scalar {
+  MUTE(MUTE_OFFSET,1,"Mute"),
+  DELAY(14,4,"Задержка"),
+  GAIN(4,4,"Gain");
+
+  final int offset,size;
+  final String label;
+  Scalar(int offset,int size,String label){
+   this.offset=offset;this.size=size;this.label=label;
+  }
  }
- static int scalarOffset(byte[] snapshot,int channel,boolean mute)throws IOException{
-  scalarValue(snapshot,channel,mute);
-  return OFF[channel]+(mute?MUTE_OFFSET:14);
+ static long scalarValue(byte[] snapshot,int channel,Scalar field)throws IOException{
+  int offset=scalarOffset(snapshot,channel,field);
+  return field.size==1?u(snapshot,offset):value(snapshot,offset);
+ }
+ static int scalarOffset(byte[] snapshot,int channel,Scalar field)throws IOException{
+  Channel data=channels(snapshot)[channel];
+  if(field==Scalar.DELAY&&!data.hasDelay)throw new IOException("Запись задержки недоступна для этого канала");
+  return OFF[channel]+field.offset;
  }
  public static Channel[] channels(byte[] b)throws IOException{
   if(b==null||b.length!=Protocol.SIZE)throw new IOException("Unknown snapshot size");
