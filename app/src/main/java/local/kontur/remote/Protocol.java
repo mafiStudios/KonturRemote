@@ -194,7 +194,7 @@ public final class Protocol {
   return after;
  }
  static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int number,double hz,double q,double db,Log logger)throws IOException{
-  if(channel!=8&&channel!=9||number<1||number>5)throw new IllegalArgumentException("Для этой полосы запись недоступна");
+  if(!OutputControl.supported(channel)||number<1||number>15)throw new IllegalArgumentException("Для этой полосы запись недоступна");
   byte[] request=PeqPreview.payload(channel-7,number,hz,q,db,0,0);
   byte[] before=download(connect,logger);
   if(before[0]!=displayed[0]||before[1]!=displayed[1]||!Snapshot.samePeqBand(before,displayed,channel,number))
@@ -227,6 +227,65 @@ public final class Protocol {
    throw new IOException("Повторное чтение не подтвердило запись PEQ");
   log(logger,"PEQ: изменение подтверждено повторным чтением");
   return after;
+ }
+
+ static byte[] setVerifiedMute(Connect connect,byte[] displayed,int channel,int value,Log logger)throws IOException{
+  byte[] request=OutputControl.mute(channel,value);
+  byte[] before=download(connect,logger);
+  requireSameSlot(displayed,before);
+  int current=Snapshot.channels(before)[channel].muteRaw;
+  if(current!=Snapshot.channels(displayed)[channel].muteRaw)throw new IOException("Mute изменился. Считай настройки снова.");
+  if(current==value)return before;
+  try(Socket socket=connect.open()){
+   send(socket.getOutputStream(),request);
+   try{
+    byte[] reply=readFor(new DataInputStream(socket.getInputStream()),socket,2,5000,Long.MAX_VALUE,"ответ на запись Mute");
+    log(logger,"Mute: ответ "+hex(reply));
+   }catch(IOException error){
+    log(logger,"Mute: ответ недоступен, проверяем чтением");
+   }
+  }
+  byte[] after=download(connect,logger);
+  requireSameSlot(before,after);
+  if(Snapshot.channels(after)[channel].muteRaw!=value)throw new IOException("Повторное чтение не подтвердило Mute");
+  log(logger,"Mute: изменение подтверждено повторным чтением");
+  return after;
+ }
+
+ static byte[] setVerifiedFilter(Connect connect,byte[] displayed,int channel,boolean highPass,boolean enabled,double hz,Log logger)throws IOException{
+  return setVerifiedFilter(connect,displayed,channel,highPass,enabled,hz,4,logger);
+ }
+
+ static byte[] setVerifiedFilter(Connect connect,byte[] displayed,int channel,boolean highPass,boolean enabled,double hz,int order,Log logger)throws IOException{
+  if(!OutputControl.filterSupported(displayed,channel,highPass))throw new IOException("Этот тип среза пока недоступен для записи");
+  byte[] request=OutputControl.filter(channel,highPass,enabled,hz,order);
+  byte[] before=download(connect,logger);
+  requireSameSlot(displayed,before);
+  if(!OutputControl.sameFilter(displayed,before,channel,highPass))throw new IOException("Срез изменился. Считай настройки снова.");
+  if(OutputControl.matchesFilter(before,request,channel,highPass))return before;
+  try(Socket socket=connect.open()){
+   DataInputStream in=new DataInputStream(socket.getInputStream());
+   OutputStream out=socket.getOutputStream();
+   send(out,OutputControl.filterHeader());
+   byte[] ready=readFor(in,socket,1,5000,Long.MAX_VALUE,"готовность к записи среза");
+   if(ready[0]!=1)throw new IOException("A8 не готов к записи среза: "+hex(ready));
+   send(out,request);
+   try{
+    byte[] ack=readFor(in,socket,1,5000,Long.MAX_VALUE,"ответ на запись среза");
+    log(logger,"Срез: ответ "+hex(ack));
+   }catch(IOException error){
+    log(logger,"Срез: ответ недоступен, проверяем чтением");
+   }
+  }
+  byte[] after=download(connect,logger);
+  requireSameSlot(before,after);
+  if(!OutputControl.matchesFilter(after,request,channel,highPass))throw new IOException("Повторное чтение не подтвердило срез");
+  log(logger,"Срез: изменение подтверждено повторным чтением");
+  return after;
+ }
+
+ private static void requireSameSlot(byte[] before,byte[] after)throws IOException{
+  if(before[0]!=after[0]||before[1]!=after[1])throw new IOException("Активный слот изменился");
  }
 
  public static byte[] download(Connect connect,Log l)throws IOException{
@@ -307,3 +366,4 @@ public final class Protocol {
   return "KonturAudio A8 / "+result.length+" bytes / CRC OK";
  }
 }
+

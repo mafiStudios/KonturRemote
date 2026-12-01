@@ -284,7 +284,7 @@ public final class Snapshot {
  }
 
  static boolean supportsLivePeq(int channel,EqBand band){
-  return (channel==8||channel==9)&&band.number>=1&&band.number<=5&&band.flagsKnown;
+  return OutputControl.supported(channel)&&band.number>=1&&band.number<=15&&band.flagsKnown;
  }
 
  static boolean samePeqBand(byte[] first,byte[] second,int channel,int band){

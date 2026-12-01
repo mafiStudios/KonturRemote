@@ -25,7 +25,7 @@ public class MainActivity extends Activity {
   super.onCreate(state);
   if(state!=null)logToSave=state.getString("logToSave");
   LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(24,48,24,24);
-  TextView title=new TextView(this);title.setText("KONTUR A8 · Remote 0.134 (эксп.)");title.setTextSize(24);root.addView(title);
+  TextView title=new TextView(this);title.setText("KONTUR A8 · Remote 0.135 (эксп.)");title.setTextSize(24);root.addView(title);
   ip=new EditText(this);ip.setSingleLine(true);ip.setText("192.168.1.10");root.addView(ip);
   read=new Button(this);read.setText("Считать настройки A8");root.addView(read);
   gainProbe=new Button(this);gainProbe.setText("Проба Gain · вход 1");gainProbe.setEnabled(false);root.addView(gainProbe);
@@ -43,7 +43,7 @@ public class MainActivity extends Activity {
   saveLog.setOnClickListener(v->{
    logToSave=log.getText().toString();
    startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-    .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"KonturRemote-0.134-log.txt"),SAVE_LOG);
+    .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"KonturRemote-0.135-log.txt"),SAVE_LOG);
   });
   status=new TextView(this);status.setText("Подключись к Wi-Fi процессора или открой BIN с телефона.");root.addView(status);
   log=new TextView(this);log.setTextIsSelectable(true);root.addView(log);ScrollView scroll=new ScrollView(this);scroll.addView(root);setContentView(scroll);
@@ -86,7 +86,7 @@ public class MainActivity extends Activity {
    close.setOnClickListener(v->screen.onBackPressed());
    toolbar.addView(close);
    layout.addView(toolbar,new LinearLayout.LayoutParams(-1,-2));
-   layout.addView(new ChannelPanel(this,snapshot,channels,target==null?null:(panel,displayed,channel,band,hz,q,db)->writePeq(screen,panel,target,displayed,channel,band,hz,q,db)),new LinearLayout.LayoutParams(-1,0,1));
+   layout.addView(new ChannelPanel(this,snapshot,channels,target==null?null:(panel,operation)->writeOutput(screen,panel,target,operation)),new LinearLayout.LayoutParams(-1,0,1));
    screen.setContentView(layout);
    screen.show();
    if(screen.getWindow()!=null)screen.getWindow().setLayout(-1,-1);
@@ -94,13 +94,12 @@ public class MainActivity extends Activity {
    Toast.makeText(this,"Не удалось разобрать снимок: "+error.getMessage(),Toast.LENGTH_LONG).show();
   }
  }
- private void writePeq(android.app.Dialog screen,ChannelPanel panel,InetAddress target,
-   byte[] displayed,int channel,int band,double hz,double q,double db){
+ private void writeOutput(android.app.Dialog screen,ChannelPanel panel,InetAddress target,ChannelPanel.Operation operation){
   screen.setCancelable(false);
   read.setEnabled(false);gainProbe.setEnabled(false);showSettings.setEnabled(false);save.setEnabled(false);compareFile.setEnabled(false);
   new Thread(()->{
    try{
-    byte[] result=Protocol.setVerifiedPeq(connection(target),displayed,channel,band,hz,q,db,this::line);
+    byte[] result=operation.write(connection(target),this::line);
     runOnUiThread(()->{
      if(closing)return;
      screen.setCancelable(true);
@@ -109,7 +108,7 @@ public class MainActivity extends Activity {
      try{panel.showResult(result);}catch(IOException error){panel.showFailure(error.getMessage());}
     });
    }catch(IOException|IllegalArgumentException error){
-    line("PEQ: "+error.getMessage());
+    line("Запись выхода: "+error.getMessage());
     runOnUiThread(()->{
      if(closing)return;
      settings=null;
@@ -290,3 +289,4 @@ public class MainActivity extends Activity {
  }
  @Override protected void onDestroy(){closing=true;super.onDestroy();}
 }
+

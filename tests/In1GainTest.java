@@ -86,8 +86,31 @@ public class In1GainTest {
   }catch(IOException expectedError){require(sessions.isEmpty(),"Unexpected retry after mismatch");}
  }
 
+ private static void outputWrites()throws Exception{
+  byte[] before=snapshot(UPPER);
+  Queue<Session> sessions=new ArrayDeque<>();
+  int newMute=1-Snapshot.channels(before)[8].muteRaw;
+  byte[] muted=Snapshot.editDraft(before,8,0,Snapshot.DraftField.MUTE_RAW,newMute);
+  queueRead(sessions,before);
+  Session muteWrite=new Session(new byte[]{1,0x10});
+  sessions.add(muteWrite);queueRead(sessions,muted);
+  require(Arrays.equals(muted,Protocol.setVerifiedMute(sessions::remove,before,8,newMute,null)),"Mute readback");
+  require(Arrays.equals(muteWrite.request.toByteArray(),OutputControl.mute(8,newMute))&&sessions.isEmpty(),"Mute wire");
+
+  byte[] filter=OutputControl.filter(8,true,false,65);
+  byte[] bypass=before.clone();
+  int offset=5357;
+  for(int stage=0;stage<4;stage++)System.arraycopy(filter,10+30*stage,bypass,offset+2+20*stage,20);
+  System.arraycopy(filter,128,bypass,offset+82,11);
+  queueRead(sessions,before);
+  Session filterWrite=new Session(new byte[]{1,1});
+  sessions.add(filterWrite);queueRead(sessions,bypass);
+  require(Arrays.equals(bypass,Protocol.setVerifiedFilter(sessions::remove,before,8,true,false,65,null)),"Crossover readback");
+  require(filterWrite.request.size()==171&&sessions.isEmpty(),"Crossover wire length");
+  require(!Snapshot.hasHighPass(Snapshot.channels(bypass)[8]),"Bypass should disappear from response");
+ }
  public static void main(String[] args)throws Exception{
-  peq();
+  peq();outputWrites();
   String lower="7b29d0183672100a8000040044f5015f599a1000000000000000000000000000";
   String upper="7b29c0fe1f2f130a8000040044f501699c0f1000000000000000000000000000";
   transition(UPPER,LOWER,LOWER,new byte[]{1,0x10},lower,true);
@@ -115,3 +138,4 @@ public class In1GainTest {
   System.out.println("PASS: verified IN1 write, restore, missing ACK, wrong readback, no-op and bounds");
  }
 }
+

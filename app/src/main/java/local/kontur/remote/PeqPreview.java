@@ -44,14 +44,14 @@ public final class PeqPreview {
   putCrc(h,2,6);return h;
  }
 
- /** Generates a 64-byte packet for only the two outputs and five bands observed.
+ /** Generates a 64-byte packet for the eight output records in the snapshot.
   * The two raw flags are intentionally unnamed; only observed combinations are accepted.
   */
  public static byte[] payload(int output,int band,double frequency,double q,double gain,int flagA,int flagB) {
-  if(output<1||output>2||band<1||band>5)throw new IllegalArgumentException("Unobserved output/band");
+  if(output<1||output>8||band<1||band>15)throw new IllegalArgumentException("Unknown output or band");
   if(flagA<0||flagA>1||flagB<0||flagB>1||flagA+flagB>1)throw new IllegalArgumentException("Unobserved flag combination");
-  int offset=(output==1?4636:5915)+48*(band-1);
-  int address=(output==1?0x04fd:0x04b2)+5*(band-1);
+  int offset=4636+1279*(output-1)+48*(band-1);
+  int address=0x04fd-75*(output-1)+5*(band-1);
   int[] c=coefficients(frequency,q,gain);
   byte[] b=new byte[64];ByteBuffer v=ByteBuffer.wrap(b).order(ByteOrder.BIG_ENDIAN);
   b[4]=(byte)offset;b[5]=(byte)(offset>>>8);b[6]=1;b[7]=5;b[8]=0x60;
