@@ -207,6 +207,33 @@ public class OutputWriteAudit{
   byte[] renamed=orig.clone();
   System.arraycopy(name,6,renamed,Snapshot.channelNameOffset(orig,0),32);
   exchange(orig,renamed,nameHeader,name,new byte[]{1,1},true,cn->Protocol.renameChannel(cn,orig,0,"Передний левый 1",null));
+  byte[] invert=Protocol.polarityPacket(0,false,true,0x0a);
+  exact("7b2981ab75720a0b7700050044d5ff0000000112000000000000000000000000",invert);
+  exact("7b2969502455230bfb1105004525000000000112800000000000000000000000",
+   Protocol.polarityPacket(8,true,true,0x23));
+  byte[] inverted=orig.clone();
+  inverted[121]=(byte)255;inverted[125]=1;
+  require(Snapshot.channels(inverted)[0].inverted&&!Snapshot.channels(inverted)[0].isMuted(),"inverted input is playing");
+  exchange(orig,inverted,new byte[0],invert,new byte[]{1,10},true,
+   cn->Protocol.setVerifiedPolarity(cn,orig,0,true,null));
+  byte[] invertedMuted=inverted.clone();
+  invertedMuted[121]=0;
+  exchange(inverted,invertedMuted,new byte[0],Protocol.polarityPacket(0,true,true,0x0a),new byte[]{1,10},true,
+   cn->Protocol.setVerifiedMute(cn,inverted,0,0,null));
+  byte[] unrelated=inverted.clone();
+  unrelated[100]^=1;
+  exchange(orig,unrelated,new byte[0],invert,new byte[]{1,10},false,
+   cn->Protocol.setVerifiedPolarity(cn,orig,0,true,null));
+  byte[] compHeader=Protocol.compressorHeader(),compPacket=Protocol.compressorPacket(orig,2);
+  exact("7b21ed009073f3000000f3000000000000000000000000000000000000000000",compHeader);
+  require(Protocol.hash(compPacket).equals("bf7f844aca6742fb4f3c674f6666d32a8b805e38d88aa9d55f21fc3c833ee842"),"KADSP compressor payload");
+  byte[] compressed=orig.clone();
+  System.arraycopy(compPacket,7,compressed,5582,240);
+  require(Protocol.compressorThreshold(compressed)==2,"compressor readback threshold");
+  exchange(orig,compressed,compHeader,compPacket,new byte[]{1,1},true,
+   cn->Protocol.setVerifiedCompressor(cn,orig,2,null));
+  exchange(orig,orig,compHeader,compPacket,new byte[]{1,1},false,
+   cn->Protocol.setVerifiedCompressor(cn,orig,2,null));
   double inputQ=Snapshot.channels(orig)[0].eqBands[0].q;
   byte[] inputPeq=PeqPreview.inputPayload(0,1,1000,inputQ,1);
   exact("fd5ecf9b98000105600000fbf52cfe04e5df01003b81ff03cf5301fb1a2100000050000000050000408f400000000000401172b020c49ba63ff0000000000000",inputPeq);

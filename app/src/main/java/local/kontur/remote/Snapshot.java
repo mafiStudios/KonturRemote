@@ -44,6 +44,7 @@ public final class Snapshot {
   public final long gainRaw;
   public final double gainDb;
   public final int muteRaw;
+  public final boolean inverted;
   public boolean isMuted(){return muteRaw==0;}
   public final boolean hasDelay;
   public final long delayRaw;
@@ -54,8 +55,8 @@ public final class Snapshot {
   public final double filterFrequencyAHz,filterFrequencyBHz;
   private int[][] crossover=new int[0][];
   private boolean highPassActive,lowPassActive;
-  private Channel(String group,String name,long gainRaw,int muteRaw,boolean hasDelay,long delayRaw,int delayAddress,EqBand[] eqBands,boolean eqLayoutRecognized,boolean hasFilterFrequencyCandidates,double filterFrequencyAHz,double filterFrequencyBHz){
-   this.group=group;this.name=name;this.gainRaw=gainRaw;this.gainDb=db(gainRaw);this.muteRaw=muteRaw;
+  private Channel(String group,String name,long gainRaw,int muteRaw,boolean inverted,boolean hasDelay,long delayRaw,int delayAddress,EqBand[] eqBands,boolean eqLayoutRecognized,boolean hasFilterFrequencyCandidates,double filterFrequencyAHz,double filterFrequencyBHz){
+   this.group=group;this.name=name;this.gainRaw=gainRaw;this.gainDb=db(gainRaw);this.muteRaw=muteRaw;this.inverted=inverted;
    this.hasDelay=hasDelay;this.delayRaw=delayRaw;this.delayAddress=delayAddress;this.eqBands=eqBands;this.eqLayoutRecognized=eqLayoutRecognized;
    this.hasFilterFrequencyCandidates=hasFilterFrequencyCandidates;this.filterFrequencyAHz=filterFrequencyAHz;this.filterFrequencyBHz=filterFrequencyBHz;
   }
@@ -117,6 +118,8 @@ public final class Snapshot {
   return levels;
  }
 
+ static int muteOffset(int channel){return OFF[channel]+MUTE_OFFSET;}
+
  enum Scalar {
   MUTE(MUTE_OFFSET,1,"Mute"),
   DELAY(14,4,"Задержка"),
@@ -142,7 +145,7 @@ public final class Snapshot {
   Channel[] result=new Channel[OFF.length];
   for(int i=0;i<OFF.length;i++){
    int p=OFF[i];
-   if(u(b,p)!=0x10||id(b,p+2)!=GAIN[i]||u(b,p-9)!=0x11||id(b,p-7)!=MUTE[i]||u(b,p-5)>1)
+   if(u(b,p)!=0x10||id(b,p+2)!=GAIN[i]||u(b,p-9)!=0x11||id(b,p-7)!=MUTE[i]||(u(b,p-5)>1&&(u(b,p-5)!=255||u(b,p-1)!=1)))
     throw new IOException("Unknown gain/mute record for channel "+(i+1));
    int expectedDelayAddress=(i<8?0x0048:0x0548)+(i<8?i:i-8);
    boolean hasDelay=i<16&&u(b,p+10)==0x04&&id(b,p+12)==expectedDelayAddress;
@@ -174,7 +177,7 @@ public final class Snapshot {
     }
    }
    String group=i<8?"Входы":i<16?"Выходы":"TOSLINK";
-   result[i]=new Channel(group,name(b,p-43,32),value(b,p+4),u(b,p-5),hasDelay,delay,delayAddress,eq,eqLayoutRecognized,hasFilterCandidates,filterA,filterB);
+   result[i]=new Channel(group,name(b,p-43,32),value(b,p+4),u(b,p-5),u(b,p-1)==1,hasDelay,delay,delayAddress,eq,eqLayoutRecognized,hasFilterCandidates,filterA,filterB);
    if(hasFilterCandidates){
     int startAddress=0x6007+40*(i-8);
     if(id(b,p+747)==startAddress&&id(b,p+840)==startAddress+20){

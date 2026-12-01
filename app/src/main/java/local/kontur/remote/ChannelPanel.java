@@ -40,7 +40,7 @@ final class ChannelPanel extends LinearLayout {
  private final Apply apply;
  private final Spinner picker;
  private final LinearLayout routing;
- private final Button rename;
+ private final Button rename,polarity,compressor;
  private final TextView feedback,summary,bandStatus;
  private final Button mute,applyBand,applyDelay,outputGain;
  private final NumberControl delay;
@@ -88,6 +88,17 @@ final class ChannelPanel extends LinearLayout {
 
   summary=label("",14,SECONDARY);
   body.addView(summary);
+  polarity=button("Переключить полярность");
+  polarity.setOnClickListener(v->{
+   int index=channelIndex;
+   byte[] displayed=snapshot;
+   boolean invert=!channels[index].inverted;
+   write((connect,logger)->Protocol.setVerifiedPolarity(connect,displayed,index,invert,logger));
+  });
+  if(apply!=null)body.addView(polarity);
+  compressor=button("Порог компрессора OUT1");
+  compressor.setOnClickListener(v->chooseCompressorThreshold());
+  if(apply!=null)body.addView(compressor);
   rename=button("Переименовать канал");
   rename.setOnClickListener(v->renameChannel());
   if(apply!=null)body.addView(rename);
@@ -158,8 +169,15 @@ final class ChannelPanel extends LinearLayout {
   StringBuilder description=new StringBuilder(String.format(Locale.ROOT,
     "%s · Gain %+.2f дБ",slot==0?"Пресет из файла":"Пресет "+slot,selected.gainDb));
   description.append(selected.isMuted()?" · Звук отключён":" · Звук включён");
+  description.append(selected.inverted?" · Полярность −":" · Полярность +");
   summary.setText(description.toString());
+  polarity.setVisibility(channelIndex==0||OutputControl.supported(channelIndex)?VISIBLE:GONE);
+  polarity.setEnabled(apply!=null&&!busy);
   mute.setEnabled(apply!=null&&!busy&&(channelIndex==0||OutputControl.supported(channelIndex)));
+  int threshold=channelIndex==8?Protocol.compressorThreshold(snapshot):-1;
+  compressor.setVisibility(threshold>=0?VISIBLE:GONE);
+  compressor.setEnabled(apply!=null&&!busy&&threshold>=0);
+  if(threshold>=0)compressor.setText("Порог компрессора · "+compressorLabels()[threshold]);
   rename.setVisibility(channelIndex==0||channelIndex==8?VISIBLE:GONE);
   rename.setEnabled(apply!=null&&!busy);
   bindMixer();
@@ -226,6 +244,18 @@ final class ChannelPanel extends LinearLayout {
   }catch(IllegalArgumentException error){
    Toast.makeText(getContext(),"Диапазон: 20–20 000 Гц, Q 0,1–72,134 и Gain от −9 до +5 дБ",Toast.LENGTH_LONG).show();
   }
+ }
+
+ private String[] compressorLabels(){return new String[]{"20,00 dBu","19,75 dBu","19,50 dBu"};}
+
+ private void chooseCompressorThreshold(){
+  byte[] displayed=snapshot;
+  int current=Protocol.compressorThreshold(displayed);
+  new android.app.AlertDialog.Builder(getContext()).setTitle("Порог компрессора OUT1")
+   .setSingleChoiceItems(compressorLabels(),current,(dialog,which)->{
+    dialog.dismiss();
+    write((connect,logger)->Protocol.setVerifiedCompressor(connect,displayed,which,logger));
+   }).setNegativeButton("Отмена",null).show();
  }
 
  private void renameChannel(){
@@ -318,6 +348,8 @@ final class ChannelPanel extends LinearLayout {
   picker.setEnabled(!value);
   if(value){
    mute.setEnabled(false);
+   polarity.setEnabled(false);
+   compressor.setEnabled(false);
    applyDelay.setEnabled(false);
    outputGain.setEnabled(false);
    rename.setEnabled(false);
