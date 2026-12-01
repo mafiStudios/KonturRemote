@@ -61,10 +61,39 @@ public final class Protocol {
   log(l,"Идентификация: команда 0x30 отправлена; ожидание 128 байт");
   byte[] info=readFor(in,socket,128,timeoutMs,operationDeadline,"ответ идентификации 0x30 (128 байт)");
   log(l,"Идентификация: получено 128 байт");
-  if(!new String(info,StandardCharsets.US_ASCII).contains("KonturAudio A8"))
+  if(!new String(info,StandardCharsets.US_ASCII).contains("KonturAudio A8")){
+   int block=blockNumber(info);
+   if(block<30){
+    // Some firmware sessions resume sending a previously interrupted settings transfer.
+    // Never interpret its data as a model or a new snapshot; ACK only CRC-valid frames.
+    finishStaleTransfer(in,out,socket,info,l,operationDeadline,timeoutMs);
+    throw new IOException("Остаток старой передачи завершён; требуется новое чтение");
+   }
    throw new IOException("Устройство ответило, но модель KonturAudio A8 не подтверждена: "+hex(info));
+  }
   log(l,"Идентификация: модель KonturAudio A8 подтверждена");
   return info;
+ }
+ private static int blockNumber(byte[] b){return (b[4]&255)|((b[5]&255)<<8);}
+ private static int packetSize(int block){return 6+Math.min(BLOCK,SIZE-block*BLOCK);}
+ private static void finishStaleTransfer(DataInputStream in,OutputStream out,Socket socket,byte[] prefix,Log l,long operationDeadline,int timeoutMs)throws IOException{
+  long recoveryDeadline=earlier(deadlineAfter(20000),operationDeadline);
+  int previous=-1;byte[] previousPacket=null;
+  for(int count=0;count<64;count++){
+   int num=blockNumber(prefix);
+   if(num>=30||(previous>=0&&num!=previous&&num!=previous+1))
+    throw new IOException("Неожиданный номер остаточного блока "+num+"; ACK не отправлен");
+   byte[] packet=Arrays.copyOf(prefix,packetSize(num));
+   byte[] tail=readFor(in,socket,packet.length-prefix.length,timeoutMs,recoveryDeadline,"остаточный блок "+num);
+   System.arraycopy(tail,0,packet,prefix.length,tail.length);
+   check(packet);
+   if(num==previous&&!Arrays.equals(packet,previousPacket))throw new IOException("Изменённый повтор остаточного блока; ACK не отправлен");
+   ack(out);log(l,"Восстановление сеанса: остаточный блок "+num+" CRC OK, ACK; данные отброшены");
+   if(num==29)return;
+   previous=num;previousPacket=packet;
+   prefix=readFor(in,socket,6,timeoutMs,recoveryDeadline,"заголовок остаточного блока");
+  }
+  throw new IOException("Слишком много остаточных блоков");
  }
  private static byte[] settings(Socket socket,byte[] model,Log l,long operationDeadline,int headerTimeoutMs,int blockTimeoutMs,int settingsTotalTimeoutMs)throws IOException{
   DataInputStream in=new DataInputStream(socket.getInputStream());OutputStream out=socket.getOutputStream();
@@ -85,10 +114,11 @@ public final class Protocol {
   if(announced!=SIZE)throw new IOException("Настройки недоступны: устройство объявило размер "+announced+" байт вместо "+SIZE);
   log(l,"Настройки: размер подтверждён — "+SIZE+" байт, ожидается 30 блоков");
   byte[][] accepted=new byte[30][];ByteArrayOutputStream data=new ByteArrayOutputStream(SIZE);
-  int next=0,dup=0;
+  int next=0,dup=0,bad=0;
+  long retransmitDeadline=Long.MAX_VALUE;
   ack(out);log(l,"Настройки: стартовый ACK отправлен; ожидание блоков");
   while(next<30){
-   long blockDeadline=earlier(deadlineAfter(blockTimeoutMs),transferDeadline);
+   long blockDeadline=earlier(earlier(deadlineAfter(blockTimeoutMs),transferDeadline),retransmitDeadline);
    String blockLabel="блок "+next+" / 29";
    byte[] h=readBeforeDeadline(in,socket,6,blockDeadline,blockLabel+" — заголовок (6 байт)");
    int num=(h[4]&255)|((h[5]&255)<<8);
@@ -97,7 +127,13 @@ public final class Protocol {
    byte[] payload=readBeforeDeadline(in,socket,n,blockDeadline,blockLabel+" — данные ("+n+" байт)");
    byte[] packet=Arrays.copyOf(h,n+6);System.arraycopy(payload,0,packet,6,n);
    long expected=le(packet,0),actual=crc(packet,4);
-   if(expected!=actual)throw new IOException("CRC блока "+num+" не совпала: ожидалась "+Long.toHexString(expected)+", вычислена "+Long.toHexString(actual));
+   if(expected!=actual){
+    if(++bad>2)throw new IOException("Повторные ошибки CRC блока "+num+"; ACK не отправлен");
+    log(l,"CRC блока "+num+" не совпала: ожидалась "+Long.toHexString(expected)+", вычислена "+Long.toHexString(actual)+"; ACK не отправлен, ожидаем повтор");
+    retransmitDeadline=earlier(retransmitDeadline,deadlineAfter(2200));
+    continue;
+   }
+   if(num==next){bad=0;retransmitDeadline=Long.MAX_VALUE;}
    boolean newBlock=(num==next);
    if(newBlock){accepted[num]=payload;data.write(payload);next++;}
    else {if(!Arrays.equals(accepted[num],payload)||++dup>64)throw new IOException("Некорректный повтор блока "+num); }
