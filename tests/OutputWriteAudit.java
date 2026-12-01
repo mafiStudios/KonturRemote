@@ -224,16 +224,34 @@ public class OutputWriteAudit{
   unrelated[100]^=1;
   exchange(orig,unrelated,new byte[0],invert,new byte[]{1,10},false,
    cn->Protocol.setVerifiedPolarity(cn,orig,0,true,null));
-  byte[] compHeader=Protocol.compressorHeader(),compPacket=Protocol.compressorPacket(orig,2);
+  byte[] compHeader=Protocol.compressorHeader();
   exact("7b21ed009073f3000000f3000000000000000000000000000000000000000000",compHeader);
-  require(Protocol.hash(compPacket).equals("bf7f844aca6742fb4f3c674f6666d32a8b805e38d88aa9d55f21fc3c833ee842"),"KADSP compressor payload");
-  byte[] compressed=orig.clone();
-  System.arraycopy(compPacket,7,compressed,5582,240);
-  require(Protocol.compressorThreshold(compressed)==2,"compressor readback threshold");
-  exchange(orig,compressed,compHeader,compPacket,new byte[]{1,1},true,
-   cn->Protocol.setVerifiedCompressor(cn,orig,2,null));
-  exchange(orig,orig,compHeader,compPacket,new byte[]{1,1},false,
-   cn->Protocol.setVerifiedCompressor(cn,orig,2,null));
+  for(int channel=8;channel<16;channel++)require(Protocol.compressorSettings(orig,channel)!=null,"compressor layout OUT"+(channel-7));
+  Protocol.CompressorSettings high=new Protocol.CompressorSettings(19.50,1,20);
+  byte[] out1=Protocol.compressorPacket(orig,8,high);
+  require(Protocol.hash(out1).equals("bf7f844aca6742fb4f3c674f6666d32a8b805e38d88aa9d55f21fc3c833ee842"),"OUT1 compressor payload");
+  Protocol.CompressorSettings[] profiles={
+   new Protocol.CompressorSettings(19.75,2,20),new Protocol.CompressorSettings(19.75,3,20),
+   new Protocol.CompressorSettings(19.75,3,19),new Protocol.CompressorSettings(-20,3,19)
+  };
+  String[] captured={
+   "29fb9b9f9b27f6c2bade26e99038a5dc01396e6d359d8a0fa0e82dd86787be84",
+   "367ec276a4c5afc6187199497657bf6e3d575b2724191e07ba6806f6be3f746a",
+   "743ad5f7660067b928ba33cfa4c46b2cc98bf54f2f82d70aa9c116a792c392b4",
+   "20c1a7026b08d279250fcd7b2b71303974be459939a7bdb7b3104fa16f7c826c"
+  };
+  for(int i=0;i<profiles.length;i++){
+   Protocol.CompressorSettings profile=profiles[i];
+   byte[] packet=Protocol.compressorPacket(orig,9,profile);
+   require(Protocol.hash(packet).equals(captured[i]),"KADSP OUT2 compression table "+i);
+   byte[] compressed=orig.clone();
+   System.arraycopy(packet,7,compressed,6861,240);
+   require(Protocol.compressorSettings(compressed,9).threshold==profile.threshold,"OUT2 threshold readback");
+   exchange(orig,compressed,compHeader,packet,new byte[]{1,1},true,
+    cn->Protocol.setVerifiedCompressor(cn,orig,9,profile,null));
+   exchange(orig,orig,compHeader,packet,new byte[]{1,1},false,
+    cn->Protocol.setVerifiedCompressor(cn,orig,9,profile,null));
+  }
   double inputQ=Snapshot.channels(orig)[0].eqBands[0].q;
   byte[] inputPeq=PeqPreview.inputPayload(0,1,1000,inputQ,1);
   exact("fd5ecf9b98000105600000fbf52cfe04e5df01003b81ff03cf5301fb1a2100000050000000050000408f400000000000401172b020c49ba63ff0000000000000",inputPeq);

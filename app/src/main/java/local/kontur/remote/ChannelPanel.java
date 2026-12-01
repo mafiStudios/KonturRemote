@@ -174,10 +174,10 @@ final class ChannelPanel extends LinearLayout {
   polarity.setVisibility(channelIndex==0||OutputControl.supported(channelIndex)?VISIBLE:GONE);
   polarity.setEnabled(apply!=null&&!busy);
   mute.setEnabled(apply!=null&&!busy&&(channelIndex==0||OutputControl.supported(channelIndex)));
-  int threshold=channelIndex==8?Protocol.compressorThreshold(snapshot):-1;
-  compressor.setVisibility(threshold>=0?VISIBLE:GONE);
-  compressor.setEnabled(apply!=null&&!busy&&threshold>=0);
-  if(threshold>=0)compressor.setText("Порог компрессора · "+compressorLabels()[threshold]);
+  Protocol.CompressorSettings dynamics=Protocol.compressorSettings(snapshot,channelIndex);
+  compressor.setVisibility(dynamics!=null?VISIBLE:GONE);
+  compressor.setEnabled(apply!=null&&!busy&&dynamics!=null);
+  if(dynamics!=null)compressor.setText(String.format(Locale.getDefault(),"Компрессор · %.2f dBu · %.2f:1",dynamics.threshold,dynamics.ratio));
   rename.setVisibility(channelIndex==0||channelIndex==8?VISIBLE:GONE);
   rename.setEnabled(apply!=null&&!busy);
   bindMixer();
@@ -246,16 +246,32 @@ final class ChannelPanel extends LinearLayout {
   }
  }
 
- private String[] compressorLabels(){return new String[]{"20,00 dBu","19,75 dBu","19,50 dBu"};}
-
  private void chooseCompressorThreshold(){
   byte[] displayed=snapshot;
-  int current=Protocol.compressorThreshold(displayed);
-  new android.app.AlertDialog.Builder(getContext()).setTitle("Порог компрессора OUT1")
-   .setSingleChoiceItems(compressorLabels(),current,(dialog,which)->{
+  int index=channelIndex;
+  Protocol.CompressorSettings current=Protocol.compressorSettings(displayed,index);
+  if(current==null)return;
+  LinearLayout fields=column();
+  fields.setPadding(dp(16),dp(8),dp(16),0);
+  NumberControl threshold=new NumberControl(fields,"Порог, dBu",0.25,2);
+  NumberControl ratio=new NumberControl(fields,"Степень сжатия",1,2);
+  NumberControl knee=new NumberControl(fields,"Мягкость, дБ",1,0);
+  threshold.bind(current.threshold,true);ratio.bind(current.ratio,true);knee.bind(current.knee,true);
+  android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(getContext()).setTitle("Компрессор OUT"+(index-7))
+   .setView(fields).setPositiveButton("Записать",null).setNegativeButton("Отмена",null).create();
+  dialog.setOnShowListener(event->dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+   try{
+    double width=knee.value();
+    if(width!=Math.rint(width))throw new IllegalArgumentException("Мягкость задаётся целым числом");
+    Protocol.CompressorSettings target=new Protocol.CompressorSettings(threshold.value(),ratio.value(),(int)width);
+    Protocol.compressorPacket(displayed,index,target);
     dialog.dismiss();
-    write((connect,logger)->Protocol.setVerifiedCompressor(connect,displayed,which,logger));
-   }).setNegativeButton("Отмена",null).show();
+    write((connect,logger)->Protocol.setVerifiedCompressor(connect,displayed,index,target,logger));
+   }catch(IllegalArgumentException error){
+    Toast.makeText(getContext(),error.getMessage(),Toast.LENGTH_LONG).show();
+   }
+  }));
+  dialog.show();
  }
 
  private void renameChannel(){

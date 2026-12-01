@@ -540,50 +540,92 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   return after;
  }
 
- private static final int OUT1_COMPRESSOR_START=5582, OUT1_THRESHOLD=5797, COMPRESSOR_SIZE=240;
- private static final long[] THRESHOLDS={0xc01070a3d70a3d6fL,0xc01170624dd2f1a8L,0xc0127020c49ba5e1L};
+ private static final int COMPRESSOR_SIZE=240, COMPRESSOR_TABLE=3, COMPRESSOR_POINTS=53;
+ private static final int COMPRESSOR_THRESHOLD=215, COMPRESSOR_RATIO=223, COMPRESSOR_KNEE=239;
+ private static final double COMPRESSOR_REFERENCE=Double.longBitsToDouble(0xc01070a3d70a3d6fL);
 
- static int compressorThreshold(byte[] snapshot){
-  if(snapshot.length!=SIZE||Snapshot.id(snapshot,5583)!=0x0550)return -1;
-  for(int offset=5585;offset<OUT1_THRESHOLD;offset+=4)
-   if(Snapshot.value(snapshot,offset)!=0x01000000L)return -1;
-  int tail=OUT1_THRESHOLD+8;
-  if(Snapshot.value(snapshot,tail)!=0x3ff00000L||Snapshot.value(snapshot,tail+4)!=0
-   ||Snapshot.value(snapshot,tail+8)!=0x3ff00000L||Snapshot.value(snapshot,tail+12)!=0)return -1;
-  for(int i=0;i<THRESHOLDS.length;i++){
-   long bits=THRESHOLDS[i];
-   if(Snapshot.value(snapshot,OUT1_THRESHOLD)==(bits>>>32)
-    &&Snapshot.value(snapshot,OUT1_THRESHOLD+4)==(bits&0xffffffffL))return i;
+ static final class CompressorSettings {
+  final double threshold,ratio;
+  final int knee;
+  CompressorSettings(double threshold,double ratio,int knee){
+   this.threshold=threshold;this.ratio=ratio;this.knee=knee;
   }
-  return -1;
+ }
+
+ private static int compressorOffset(int channel){return 5582+1279*(channel-8);}
+
+ private static boolean validCompressor(CompressorSettings settings){
+  return Double.isFinite(settings.threshold)&&settings.threshold>=-20&&settings.threshold<=20
+   &&Double.isFinite(settings.ratio)&&settings.ratio>=1&&settings.ratio<=10
+   &&settings.knee>=1&&settings.knee<=20;
+ }
+
+ private static long compressorCoefficient(double threshold,double ratio,int knee,int point){
+  double over=17.25+3*(point-52)-threshold;
+  double half=knee/2.0, slope=1.0/ratio-1.0;
+  if(over<=-half)return 0x01000000L;
+  double gain=over>=half?slope*over:slope*(over+half)*(over+half)/(2*knee);
+  return Math.round(16777216.0*Math.pow(10,gain/20));
+ }
+
+ static CompressorSettings compressorSettings(byte[] snapshot,int channel){
+  if(snapshot.length!=SIZE||!OutputControl.supported(channel))return null;
+  int start=compressorOffset(channel);
+  if(Snapshot.id(snapshot,start+1)!=0x0550+57*(channel-8))return null;
+  java.nio.ByteBuffer data=java.nio.ByteBuffer.wrap(snapshot);
+  double raw=data.getDouble(start+COMPRESSOR_THRESHOLD);
+  double threshold=Math.round((20+(raw-COMPRESSOR_REFERENCE)/0.999)*100.0)/100.0;
+  double ratio=data.getDouble(start+COMPRESSOR_RATIO);
+  int knee=Snapshot.u(snapshot,start+COMPRESSOR_KNEE);
+  CompressorSettings result=new CompressorSettings(threshold,ratio,knee);
+  if(!Double.isFinite(raw)||!validCompressor(result)||data.getDouble(start+231)!=1.0)return null;
+  for(int point=0;point<COMPRESSOR_POINTS;point++){
+   long stored=Snapshot.value(snapshot,start+COMPRESSOR_TABLE+point*4);
+   if(Math.abs(stored-compressorCoefficient(raw,ratio,knee,point))>1)return null;
+  }
+  return result;
  }
 
  static byte[] compressorHeader(){
   return commandFrame(0x21,new byte[]{(byte)243,0,0,0,(byte)243,0});
  }
 
- static byte[] compressorPacket(byte[] before,int setting){
-  if(compressorThreshold(before)<0||setting<0||setting>=THRESHOLDS.length)
-   throw new IllegalArgumentException("Этот режим компрессора пока доступен только для просмотра");
+ static byte[] compressorPacket(byte[] before,int channel,CompressorSettings setting){
+  CompressorSettings previous=compressorSettings(before,channel);
+  if(previous==null||!validCompressor(setting))
+   throw new IllegalArgumentException("Порог: −20…20 dBu, степень: 1…10, мягкость: 1…20");
+  int start=compressorOffset(channel),address=start+1;
   byte[] payload=new byte[247];
-  payload[4]=(byte)0xcf;payload[5]=0x15;payload[6]=(byte)0xd4;
-  System.arraycopy(before,OUT1_COMPRESSOR_START,payload,7,COMPRESSOR_SIZE);
-  int field=7+OUT1_THRESHOLD-OUT1_COMPRESSOR_START;
-  for(int i=0;i<8;i++)payload[field+i]=(byte)(THRESHOLDS[setting]>>>(56-8*i));
+  payload[4]=(byte)address;payload[5]=(byte)(address>>>8);payload[6]=(byte)0xd4;
+  System.arraycopy(before,start,payload,7,COMPRESSOR_SIZE);
+  java.nio.ByteBuffer data=java.nio.ByteBuffer.wrap(payload);
+  double raw=data.getDouble(7+COMPRESSOR_THRESHOLD);
+  if(previous.threshold!=setting.threshold){
+   raw=COMPRESSOR_REFERENCE+(setting.threshold-20)*0.999;
+   if(setting.threshold==19.75)raw=Double.longBitsToDouble(0xc01170624dd2f1a8L);
+   if(setting.threshold==19.5)raw=Double.longBitsToDouble(0xc0127020c49ba5e1L);
+   if(setting.threshold==-20)raw=Double.longBitsToDouble(0xc04608f5c28f5c28L);
+  }
+  data.putDouble(7+COMPRESSOR_THRESHOLD,raw);
+  data.putDouble(7+COMPRESSOR_RATIO,setting.ratio);
+  payload[7+COMPRESSOR_KNEE]=(byte)setting.knee;
+  for(int point=0;point<COMPRESSOR_POINTS;point++)
+   data.putInt(7+COMPRESSOR_TABLE+point*4,(int)compressorCoefficient(raw,setting.ratio,setting.knee,point));
   stampPayload(payload);
   return payload;
  }
 
- static byte[] setVerifiedCompressor(Connect connect,byte[] displayed,int setting,Log logger)throws IOException{
-  byte[] packet=compressorPacket(displayed,setting),expected;
+ static byte[] setVerifiedCompressor(Connect connect,byte[] displayed,int channel,CompressorSettings setting,Log logger)throws IOException{
+  byte[] packet=compressorPacket(displayed,channel,setting),expected;
+  int start=compressorOffset(channel);
   try(WriteSession session=openWriteSession(connect,logger)){
    byte[] before=session.snapshot;
    requireSameSlot(displayed,before);
-   for(int i=OUT1_COMPRESSOR_START;i<OUT1_COMPRESSOR_START+COMPRESSOR_SIZE;i++)
+   for(int i=start;i<start+COMPRESSOR_SIZE;i++)
     if(before[i]!=displayed[i])throw new IOException("Компрессор изменился. Считай настройки снова.");
-   if(compressorThreshold(before)==setting)return before;
    expected=before.clone();
-   System.arraycopy(packet,7,expected,OUT1_COMPRESSOR_START,COMPRESSOR_SIZE);
+   System.arraycopy(packet,7,expected,start,COMPRESSOR_SIZE);
+   if(Arrays.equals(expected,before))return before;
    send(session.output,compressorHeader());
    if(readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность компрессора")[0]!=1)
     throw new IOException("A8 не готов принять параметры компрессора");
@@ -592,7 +634,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
    catch(IOException error){log(logger,"Компрессор: проверим результат повторным чтением");}
   }
   byte[] after=download(connect,logger);
-  if(!Arrays.equals(expected,after))throw new IOException("Повторное чтение не подтвердило изменение только порога OUT1");
+  if(!Arrays.equals(expected,after))throw new IOException("Повторное чтение не подтвердило изменение только компрессора");
   return after;
  }
 
