@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.view.View;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
@@ -78,6 +79,9 @@ final class ChannelPanel extends LinearLayout {
   if(channel.hasFilterFrequencyCandidates)
    text.append(String.format(Locale.ROOT,"Фильтры A / B · %.3f / %.3f Гц (предварительно)%n",channel.filterFrequencyAHz,channel.filterFrequencyBHz));
   if(channel.eqBands.length>0){
+   if(Double.isFinite(Snapshot.peqResponseDb(channel,1000)))
+    text.append("\nЛиния — АЧХ PEQ по коэффициентам из BIN. Точки — настройки полос. Линии A/B — частоты фильтров-кандидатов.\n");
+   else text.append("\nДоступны точки полос PEQ. Для кривой не хватает подтверждённых данных.\n");
    text.append("\nПолосы PEQ · предварительные данные\n");
    for(Snapshot.EqBand band:channel.eqBands)
     text.append(String.format(Locale.ROOT,"%02d   %.3f Гц   Q %.3f   %+.2f дБ%n",band.number,band.frequencyHz,band.q,band.gainDb));
@@ -118,7 +122,12 @@ final class ChannelPanel extends LinearLayout {
    paint.setColor(Color.rgb(226,236,248));
    canvas.drawText("Полосы PEQ · Гц / дБ",left,18*scale,paint);
 
+   double[] response=new double[181];
    double limit=6;
+   for(int i=0;i<response.length;i++){
+    response[i]=Snapshot.peqResponseDb(channel,20*Math.pow(1000,i/(double)(response.length-1)));
+    if(Double.isFinite(response[i]))limit=Math.max(limit,Math.min(120,Math.ceil(Math.abs(response[i])/6)*6));
+   }
    for(Snapshot.EqBand band:channel.eqBands)limit=Math.max(limit,Math.ceil(Math.abs(band.gainDb)/6)*6);
    for(int i=0;i<TICKS.length;i++){
     float x=x(TICKS[i],left,right);
@@ -138,6 +147,22 @@ final class ChannelPanel extends LinearLayout {
     filter(canvas,channel.filterFrequencyAHz,"A",left,right,top,bottom);
     filter(canvas,channel.filterFrequencyBHz,"B",left,right,top,bottom);
    }
+   Path responsePath=new Path();
+   boolean drawing=false;
+   for(int i=0;i<response.length;i++){
+    if(!Double.isFinite(response[i])){drawing=false;continue;}
+    float px=left+i*(right-left)/(response.length-1);
+    float py=(top+bottom)/2-(float)(Math.max(-limit,Math.min(limit,response[i]))/limit)*(bottom-top)/2;
+    if(drawing)responsePath.lineTo(px,py);
+    else responsePath.moveTo(px,py);
+    drawing=true;
+   }
+   paint.setColor(Color.rgb(94,213,225));
+   paint.setStrokeWidth(2*scale);
+   paint.setStyle(Paint.Style.STROKE);
+   canvas.drawPath(responsePath,paint);
+   paint.setStyle(Paint.Style.FILL);
+   paint.setStrokeWidth(0);
    for(Snapshot.EqBand band:channel.eqBands){
     if(band.frequencyHz<20||band.frequencyHz>20000)continue;
     float px=x(band.frequencyHz,left,right);

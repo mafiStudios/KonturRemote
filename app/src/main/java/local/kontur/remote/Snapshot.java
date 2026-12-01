@@ -25,8 +25,11 @@ public final class Snapshot {
  public static final class EqBand {
   public final int number;
   public final double frequencyHz,q,gainDb;
-  private EqBand(int number,double frequencyHz,double q,double gainDb){
+  private final int[] coefficients;
+  private final boolean flagsKnown;
+  private EqBand(int number,double frequencyHz,double q,double gainDb,int[] coefficients,boolean flagsKnown){
    this.number=number;this.frequencyHz=frequencyHz;this.q=q;this.gainDb=gainDb;
+   this.coefficients=coefficients;this.flagsKnown=flagsKnown;
   }
   private boolean differsFrom(EqBand other){
    return Double.compare(frequencyHz,other.frequencyHz)!=0
@@ -115,7 +118,9 @@ public final class Snapshot {
     if(!Double.isFinite(frequency)||frequency<0||frequency>96000||!Double.isFinite(q)||q<0||q>1000||!Double.isFinite(gain)||Math.abs(gain)>100){
      eqLayoutRecognized=false;break;
     }
-    eq[k]=new EqBand(k+1,frequency,q,gain);
+    int[] coefficients=new int[5];
+    for(int coefficient=0;coefficient<5;coefficient++)coefficients[coefficient]=(int)value(b,record+2+4*coefficient);
+    eq[k]=new EqBand(k+1,frequency,q,gain,coefficients,u(b,record+22)==0&&u(b,record+23)==0);
    }
    if(!eqLayoutRecognized)eq=new EqBand[0];
    boolean hasFilterCandidates=i>=8&&i<16;double filterA=0,filterB=0;
@@ -212,6 +217,25 @@ public final class Snapshot {
   s.append(rawDiff(original,now));
   return s.toString();
  }
+ static final double PEQ_SAMPLE_RATE=96000.0;
+
+ static double peqResponseDb(Channel channel,double hz){
+  if(channel.eqBands.length==0||!Double.isFinite(hz)||hz<=0||hz>=PEQ_SAMPLE_RATE/2)return Double.NaN;
+  double angle=2*Math.PI*hz/PEQ_SAMPLE_RATE;
+  double c1=Math.cos(angle),s1=Math.sin(angle),c2=Math.cos(2*angle),s2=Math.sin(2*angle);
+  double sum=0;
+  for(EqBand band:channel.eqBands){
+   if(!band.flagsKnown)return Double.NaN;
+   int[] k=band.coefficients;
+   // Stored order: b2, b1, b0, -a2, -a1. The common Q24 scale cancels.
+   double numerator=Math.hypot(k[2]+k[1]*c1+k[0]*c2,k[1]*s1+k[0]*s2);
+   double denominator=Math.hypot(16777216.0-k[4]*c1-k[3]*c2,k[4]*s1+k[3]*s2);
+   if(denominator==0)return Double.NaN;
+   sum+=20*Math.log10(numerator/denominator);
+  }
+  return sum;
+ }
+
  public static String describe(byte[] b)throws IOException{
   if(b==null||b.length!=Protocol.SIZE)throw new IOException("Unknown snapshot size");
   Channel[] channels=channels(b);

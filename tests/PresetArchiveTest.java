@@ -9,6 +9,7 @@ public final class PresetArchiveTest {
  public static void main(String[] args)throws Exception{
   byte[] bin=SnapshotTest.capturedSnapshot(Path.of(args[0]));
   byte[] asw=Arrays.copyOfRange(bin,2,bin.length);
+  testResponse(bin);
   require(Arrays.equals(read(bin)[0],bin),"BIN");
   require(Arrays.equals(body(read(asw)[0]),asw),"ASW");
   byte[] kapa=new byte[150100];kapa[9]=10;
@@ -28,6 +29,19 @@ public final class PresetArchiveTest {
   kapa[42]^=1;kapa[11]=9;writeCrc(kapa);reject(kapa);
   reject(Arrays.copyOf(kapa,kapa.length-1));
   System.out.println("PASS: BIN, ASW, ten KAPA slots, CRC, invalid slot and truncated file");
+ }
+ private static void testResponse(byte[] original)throws IOException{
+  byte[] bin=original.clone();
+  for(int band=0;band<10;band++){
+   int offset=154+48*band;
+   Arrays.fill(bin,offset,offset+22,(byte)0);
+   bin[offset+8]=1; // Q24 b0 = 1.0; remaining coefficients and flags are zero.
+  }
+  require(Math.abs(Snapshot.peqResponseDb(Snapshot.channels(bin)[0],1000))<1e-10,"Flat PEQ response");
+  bin[154+8]=2;
+  require(Math.abs(Snapshot.peqResponseDb(Snapshot.channels(bin)[0],1000)-20*Math.log10(2))<1e-10,"PEQ coefficient gain");
+  bin[154+20]=1;
+  require(Double.isNaN(Snapshot.peqResponseDb(Snapshot.channels(bin)[0],1000)),"Unknown band flags");
  }
  private static void writeCrc(byte[] data){
   long crc=Protocol.crc(data,4);
