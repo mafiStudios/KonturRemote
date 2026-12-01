@@ -11,11 +11,12 @@ import java.util.Date;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
- private static final int SAVE=41, ORIGINAL=42, COMPARE=43, OPEN_BIN=46, SAVE_LOG=47;
+ private static final int SAVE=41, ORIGINAL=42, COMPARE=43, OPEN_BIN=46, SAVE_LOG=47, SAVE_KAPA=48;
  private EditText ip;
  private Button gainProbe;
  private InetAddress settingsTarget;
  private String logToSave;
+ private byte[] kapaToSave;
  private TextView status,log;
  private Button read,save,original,compareFile,showSettings,showPresets;
  private byte[] settings;
@@ -23,7 +24,7 @@ public class MainActivity extends Activity {
  private volatile boolean closing;
  public void onCreate(Bundle state){
   super.onCreate(state);
-  if(state!=null)logToSave=state.getString("logToSave");
+  if(state!=null){logToSave=state.getString("logToSave");kapaToSave=state.getByteArray("kapaToSave");}
   LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(dp(20),dp(26),dp(20),dp(24));root.setBackgroundColor(0xff101823);
   TextView title=new TextView(this);title.setText("Kontur A8");title.setTextSize(34);title.setTextColor(0xffedf5ff);root.addView(title);
   LinearLayout connection=homeSection(root,"Подключение");
@@ -111,6 +112,7 @@ public class MainActivity extends Activity {
  @Override protected void onSaveInstanceState(Bundle state){
   super.onSaveInstanceState(state);
   state.putString("logToSave",logToSave);
+  state.putByteArray("kapaToSave",kapaToSave);
  }
  private void line(String s){
   String stamp=new SimpleDateFormat("HH:mm:ss.SSS",Locale.getDefault()).format(new Date());
@@ -183,11 +185,93 @@ public class MainActivity extends Activity {
   }
   new android.app.AlertDialog.Builder(this).setTitle("Пресеты процессора")
    .setItems(slots,(dialog,index)->{
-    if(index+1==active)return;
-    new android.app.AlertDialog.Builder(this).setTitle("Активировать пресет?")
-     .setMessage(slots[index]).setNegativeButton("Отмена",null)
-     .setPositiveButton("Активировать",(confirm,which)->switchPreset(index+1)).show();
-   }).setNegativeButton("Закрыть",null).show();
+    int slot=index+1;
+    android.app.AlertDialog.Builder menu=new android.app.AlertDialog.Builder(this)
+     .setTitle(slots[index]).setNegativeButton("Отмена",null)
+     .setNeutralButton("Переименовать",(action,which)->showPresetRename(slot));
+    if(slot!=active)menu.setPositiveButton("Активировать",(action,which)->switchPreset(slot));
+    menu.show();
+   }).setNeutralButton("Экспорт всех в KAPA",(dialog,which)->exportPresets())
+   .setNegativeButton("Закрыть",null).show();
+ }
+
+ private void showPresetRename(int slot){
+  EditText field=new EditText(this);
+  field.setSingleLine(true);
+  field.setText(presetNames[slot-1]);
+  field.setSelectAllOnFocus(true);
+  android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle("Название пресета "+slot)
+   .setView(field).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
+  dialog.setOnShowListener(event->dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(view->{
+   String name=field.getText().toString();
+   try{
+    Protocol.presetNamePacket(name);
+    dialog.dismiss();
+    changePresetName(slot,name);
+   }catch(IllegalArgumentException error){
+    field.setError(error.getMessage());
+   }
+  }));
+  dialog.show();
+ }
+
+ private void changePresetName(int slot,String name){
+  byte[] displayed=settings;
+  InetAddress target=settingsTarget;
+  String[] names=presetNames;
+  setPresetControls(false);
+  status.setText("Переименование пресета…");
+  new Thread(()->{
+   try{
+    String[] updated=Protocol.renamePreset(connection(target),displayed,names,slot,name,this::line);
+    runOnUiThread(()->{
+     if(closing)return;
+     presetNames=updated;
+     setPresetControls(true);
+     status.setText("Название пресета "+slot+" сохранено");
+    });
+   }catch(IOException error){
+    line("Пресеты: "+error.getMessage());
+    runOnUiThread(()->{
+     if(closing)return;
+     settings=null;presetNames=null;
+     setPresetControls(false);read.setEnabled(true);
+     status.setText("Название пресета не подтверждено. Считай настройки заново.");
+    });
+   }
+  }).start();
+ }
+
+ private void exportPresets(){
+  byte[] displayed=settings;
+  InetAddress target=settingsTarget;
+  setPresetControls(false);
+  status.setText("Чтение 10 пресетов…");
+  new Thread(()->{
+   try{
+    byte[] archive=Protocol.exportPresets(connection(target),displayed,this::line);
+    runOnUiThread(()->{
+     if(closing)return;
+     kapaToSave=archive;
+     status.setText("Выбери файл для сохранения KAPA");
+     startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+      .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,"KonturA8.kapa"),SAVE_KAPA);
+    });
+   }catch(IOException error){
+    line("Экспорт KAPA: "+error.getMessage());
+    runOnUiThread(()->{
+     if(closing)return;
+     settings=null;presetNames=null;
+     setPresetControls(false);read.setEnabled(true);
+     status.setText("Экспорт пресетов прерван. Считай настройки заново.");
+    });
+   }
+  }).start();
+ }
+
+ private void setPresetControls(boolean enabled){
+  read.setEnabled(enabled);gainProbe.setEnabled(enabled);showSettings.setEnabled(enabled);
+  showPresets.setEnabled(enabled);save.setEnabled(enabled);compareFile.setEnabled(enabled);
  }
 
  private void switchPreset(int slot){
@@ -338,6 +422,23 @@ public class MainActivity extends Activity {
  }
  @Override protected void onActivityResult(int request,int result,Intent data){
   super.onActivityResult(request,result,data);
+  if(request==SAVE_KAPA){
+   byte[] archive=kapaToSave;
+   kapaToSave=null;
+   if(result==RESULT_OK&&data!=null&&archive!=null){
+    try(OutputStream out=getContentResolver().openOutputStream(data.getData())){
+     if(out==null)throw new IOException("Нет файла");
+     out.write(archive);
+     status.setText("Экспортировано 10 пресетов");
+    }catch(IOException error){
+     line("Экспорт KAPA: "+error.getMessage());
+     status.setText("Не удалось сохранить файл KAPA");
+    }
+   }else status.setText("Сохранение KAPA отменено");
+   setPresetControls(settings!=null);
+   read.setEnabled(true);
+   return;
+  }
   if(request==OPEN_BIN&&result==RESULT_OK&&data!=null&&data.getData()!=null){
    try(InputStream input=getContentResolver().openInputStream(data.getData())){
     if(input==null)throw new IOException("Не удалось открыть файл");

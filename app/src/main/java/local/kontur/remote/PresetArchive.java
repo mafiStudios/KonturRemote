@@ -41,6 +41,24 @@ final class PresetArchive {
   return results;
  }
 
+ static byte[] encode(byte[][] presets)throws IOException{
+  if(presets.length!=SLOT_COUNT)throw new IOException("KAPA требует 10 слотов");
+  byte[] file=new byte[KAPA_SIZE];
+  file[HEADER_SIZE-1]=SLOT_COUNT;
+  for(int i=0;i<SLOT_COUNT;i++){
+   byte[] snapshot=presets[i];
+   if(snapshot.length!=Protocol.SIZE)throw new IOException("Неверный размер снимка пресета");
+   int offset=HEADER_SIZE+i*RECORD_SIZE;
+   file[offset+1]=(byte)(i+1);
+   int length=ASW_SIZE+4;
+   for(int b=0;b<4;b++)file[offset+2+b]=(byte)(length>>>(8*b));
+   System.arraycopy(snapshot,2,file,offset+RECORD_HEADER,ASW_SIZE);
+  }
+  long checksum=Protocol.crc(file,4);
+  for(int b=0;b<4;b++)file[b]=(byte)(checksum>>>(24-8*b));
+  return file;
+ }
+
  private static byte[] snapshot(byte[] data,int offset,int slot){
   byte[] result=new byte[Protocol.SIZE];
   result[0]=(byte)slot;

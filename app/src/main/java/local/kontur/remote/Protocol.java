@@ -242,6 +242,61 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   }
  }
 
+ static byte[] exportPresets(Connect connect, byte[] displayed, Log logger)throws IOException{
+  String[] names=presets(connect,logger);
+  byte[][] results=new byte[PresetArchive.SLOT_COUNT][];
+  long deadline=deadlineAfter(150000);
+  try(WriteSession session=openWriteSession(connect,logger)){
+   requireSameSlot(displayed,session.snapshot);
+   for(int i=0;i<results.length;i++){
+    int slot=i+1;
+    log(logger,"Экспорт пресета "+slot+" из "+results.length);
+    byte[] result=transferSettings(session.socket,null,logger,SETTINGS_HEADER_TIMEOUT_MS,
+     SETTINGS_BLOCK_TIMEOUT_MS,earlier(deadline,deadlineAfter(SETTINGS_TOTAL_TIMEOUT_MS)),0x41,new byte[]{(byte)slot,0});
+    requireSameSlot(session.snapshot,result);
+    if(!Snapshot.name(result,2,32).equals(names[i].trim()))
+     throw new IOException("Имя пресета "+slot+" в снимке отличается от списка");
+    results[i]=result;
+   }
+  }
+  if(!Arrays.equals(names,presets(connect,logger)))throw new IOException("Список пресетов изменился во время экспорта");
+  return PresetArchive.encode(results);
+ }
+
+ static byte[] presetNameHeader(int slot){
+  if(slot<1||slot>PresetArchive.SLOT_COUNT)throw new IllegalArgumentException("Некорректный слот пресета");
+  return commandFrame(0x44,new byte[]{0x20,0,0,0,(byte)slot,0});
+ }
+
+ static byte[] presetNamePacket(String name){
+  byte[] packet=new byte[36];
+  byte[] encoded=encodeName(name);
+  System.arraycopy(encoded,0,packet,4,encoded.length);
+  stampNamePacket(packet);
+  return packet;
+ }
+
+ static String[] renamePreset(Connect connect,byte[] displayed,String[] displayedNames,int slot,String name,Log logger)throws IOException{
+  byte[] header=presetNameHeader(slot), packet=presetNamePacket(name);
+  String[] names=presets(connect,logger);
+  if(!Arrays.equals(names,displayedNames))throw new IOException("Список пресетов изменился. Считай настройки снова.");
+  String expected=Snapshot.name(packet,4,32);
+  try(WriteSession session=openWriteSession(connect,logger)){
+   requireSameSlot(displayed,session.snapshot);
+   if(names[slot-1].equals(expected))return names;
+   send(session.output,header);
+   if(readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность к записи имени пресета")[0]!=1)
+    throw new IOException("A8 не готов принять имя пресета");
+   send(session.output,packet);
+   try{log(logger,"Имя пресета: ответ "+hex(readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"ответ на запись имени пресета")));}
+   catch(IOException error){log(logger,"Имя пресета: проверим результат повторным чтением");}
+  }
+  String[] after=presets(connect,logger);
+  names[slot-1]=expected;
+  if(!Arrays.equals(names,after))throw new IOException("Новое имя пресета не подтверждено или изменились другие слоты");
+  return after;
+ }
+
  static int activeSlot(byte[] snapshot){
   return Snapshot.u(snapshot,0)|(Snapshot.u(snapshot,1)<<8);
  }
@@ -283,18 +338,27 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   if(channel==0)object=0x0051;
   else if(channel==8)object=0x11d5;
   else throw new IllegalArgumentException("Переименование доступно для входа 1 и выхода 1");
+  byte[] encoded=encodeName(name);
+  byte[] packet=new byte[38];
+  packet[4]=(byte)object;packet[5]=(byte)(object>>>8);
+  System.arraycopy(encoded,0,packet,6,encoded.length);
+  stampNamePacket(packet);
+  return packet;
+ }
+
+ private static byte[] encodeName(String name){
   String checked=name.trim();
   java.nio.charset.Charset charset=java.nio.charset.Charset.forName("windows-1251");
   if(checked.isEmpty()||!charset.newEncoder().canEncode(checked))throw new IllegalArgumentException("Введи имя в кодировке Windows-1251");
   for(int i=0;i<checked.length();i++)if(Character.isISOControl(checked.charAt(i)))throw new IllegalArgumentException("Имя содержит управляющий символ");
   byte[] encoded=checked.getBytes(charset);
   if(encoded.length>32)throw new IllegalArgumentException("Имя должно занимать до 32 байт");
-  byte[] packet=new byte[38];
-  packet[4]=(byte)object;packet[5]=(byte)(object>>>8);
-  System.arraycopy(encoded,0,packet,6,encoded.length);
+  return encoded;
+ }
+
+ private static void stampNamePacket(byte[] packet){
   long checksum=crc(packet,4);
   for(int i=0;i<4;i++)packet[i]=(byte)(checksum>>>(i*8));
-  return packet;
  }
 
  static byte[] renameChannel(Connect connect,byte[] displayed,int channel,String name,Log logger)throws IOException{

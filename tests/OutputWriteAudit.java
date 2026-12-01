@@ -15,6 +15,49 @@ public class OutputWriteAudit{
  static void assertSessionPrefix(Session s,byte[] tail)throws IOException{byte[] sent=s.output.toByteArray();exact("7b3032beecaf0000000000000000000000000000000000000000000000000000",Arrays.copyOfRange(sent,0,32));exact("7b4132beecaf0000000000000000000000000000000000000000000000000000",Arrays.copyOfRange(sent,32,64));for(int i=64;i<95;i++)require(sent[i]==1,"missing settings ACK at "+i);exact("7b24b03a32790043030000000000000000000000000000000000000000000000",Arrays.copyOfRange(sent,95,127));require(sent.length==127+tail.length,"unexpected write-session length "+sent.length);require(Arrays.equals(Arrays.copyOfRange(sent,127,sent.length),tail),"write packet sequence mismatch");}
  interface Op{byte[] run(Protocol.Connect connect)throws IOException;}
  static void exchange(byte[] before,byte[] after,byte[] header,byte[] packet,byte[] reply,boolean success,Op op)throws Exception{Queue<Session> q=new ArrayDeque<>();Session write=writeSession(before,reply);q.add(write);readQueue(q,after);try{byte[] actual=op.run(()->{if(q.isEmpty())throw new AssertionError("unexpected connect");return q.remove();});require(success&&Arrays.equals(actual,after),"false success or wrong snapshot");}catch(IOException expected){require(!success,"write failed: "+expected);}ByteArrayOutputStream wire=new ByteArrayOutputStream();wire.write(header);wire.write(packet);assertSessionPrefix(write,wire.toByteArray());require(q.isEmpty(),"incomplete readback");}
+ static Session presetList(String[] names)throws IOException{
+  byte[] reply=new byte[326];
+  for(int i=0;i<names.length;i++){
+   byte[] name=names[i].getBytes(StandardCharsets.US_ASCII);
+   System.arraycopy(name,0,reply,6+i*32,name.length);
+  }
+  long crc=Protocol.crc(reply,4);
+  for(int i=0;i<4;i++)reply[i]=(byte)(crc>>>(8*i));
+  ByteArrayOutputStream wire=new ByteArrayOutputStream();
+  wire.write(1);wire.write(reply);
+  return new Session(wire.toByteArray());
+ }
+ static void testPresetManagement(byte[] active)throws Exception{
+  String[] names=new String[10];
+  ByteArrayOutputStream replies=new ByteArrayOutputStream(),sent=new ByteArrayOutputStream();
+  for(int i=0;i<names.length;i++){
+   names[i]="Preset "+(i+1);
+   byte[] snapshot=active.clone();
+   Arrays.fill(snapshot,2,34,(byte)0);
+   byte[] name=names[i].getBytes(StandardCharsets.US_ASCII);
+   System.arraycopy(name,0,snapshot,2,name.length);
+   replies.write(settingsResponse(snapshot));
+   sent.write(Protocol.frame(0x41,new byte[]{(byte)(i+1),0}));
+   for(int ack=0;ack<31;ack++)sent.write(1);
+  }
+  Session export=writeSession(active,replies.toByteArray());
+  Queue<Session> sessions=new ArrayDeque<>();
+  sessions.add(presetList(names));sessions.add(export);sessions.add(presetList(names));
+  byte[] file=Protocol.exportPresets(sessions::remove,active,null);
+  require(sessions.isEmpty(),"archive confirmation missing");
+  assertSessionPrefix(export,sent.toByteArray());
+  byte[][] archive=PresetArchive.read(new ByteArrayInputStream(file));
+  for(int i=0;i<10;i++)require(Protocol.activeSlot(archive[i])==i+1&&Snapshot.name(archive[i],2,32).equals(names[i]),"wrong archive record "+i);
+  exact("7b44436a11372000000001000000000000000000000000000000000000000000",Protocol.presetNameHeader(1));
+  exact("3c4c41ca3120eff0e5f1e5f2000000000000000000000000000000000000000000000000",Protocol.presetNamePacket("1 пресет"));
+  String[] updated=names.clone();updated[2]="New name";
+  Session rename=writeSession(active,new byte[]{1,1});
+  sessions.add(presetList(names));sessions.add(rename);sessions.add(presetList(updated));
+  require(Arrays.equals(Protocol.renamePreset(sessions::remove,active,names,3,"New name",null),updated),"name not confirmed");
+  require(sessions.isEmpty(),"name verification missing");
+  sent.reset();sent.write(Protocol.presetNameHeader(3));sent.write(Protocol.presetNamePacket("New name"));
+  assertSessionPrefix(rename,sent.toByteArray());
+ }
  public static void main(String[] args)throws Exception{
   byte[] orig=snapshot(args[0]);exact("7b289c72de0f8700000087000000000000000000000000000000000000000000",OutputControl.filterHeader());exact("7b281b835c313c0000003c000000000000000000000000000000000000000000",PeqPreview.header());exact("7b24b03a32790043030000000000000000000000000000000000000000000000",Protocol.frame(0x24,new byte[]{0,0x43,3}));
   exact("d880abeced140405600000ff3b27fe0189b300ff3b27ff01891b01fe75b60000600700000005600000000000000000000100000000000000000000000000600c000000056000000000000000000001000000000000000000000000006011000000056000000000000000000001000000000000000000000000006016000000050001024050400000000000",OutputControl.filter(8,true,true,65,2));
@@ -73,6 +116,7 @@ public class OutputWriteAudit{
   byte[] renamed=orig.clone();
   System.arraycopy(name,6,renamed,Snapshot.channelNameOffset(orig,0),32);
   exchange(orig,renamed,nameHeader,name,new byte[]{1,1},true,cn->Protocol.renameChannel(cn,orig,0,"Передний левый 1",null));
+  testPresetManagement(displayed);
   System.out.println("PASS: KADSP session init (0x30/0x41/0x24), output crossover/PEQ/Mute bytes, readback and side-effect guards");
  }
 }
