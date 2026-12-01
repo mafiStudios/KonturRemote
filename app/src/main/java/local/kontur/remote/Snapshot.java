@@ -51,6 +51,7 @@ public final class Snapshot {
   public final boolean eqLayoutRecognized;
   public final boolean hasFilterFrequencyCandidates;
   public final double filterFrequencyAHz,filterFrequencyBHz;
+  private int[][] crossover=new int[0][];
   private Channel(String group,String name,long gainRaw,int muteRaw,boolean hasDelay,long delayRaw,int delayAddress,EqBand[] eqBands,boolean eqLayoutRecognized,boolean hasFilterFrequencyCandidates,double filterFrequencyAHz,double filterFrequencyBHz){
    this.group=group;this.name=name;this.gainRaw=gainRaw;this.gainDb=db(gainRaw);this.muteRaw=muteRaw;
    this.hasDelay=hasDelay;this.delayRaw=delayRaw;this.delayAddress=delayAddress;this.eqBands=eqBands;this.eqLayoutRecognized=eqLayoutRecognized;
@@ -118,9 +119,7 @@ public final class Snapshot {
     if(!Double.isFinite(frequency)||frequency<0||frequency>96000||!Double.isFinite(q)||q<0||q>1000||!Double.isFinite(gain)||Math.abs(gain)>100){
      eqLayoutRecognized=false;break;
     }
-    int[] coefficients=new int[5];
-    for(int coefficient=0;coefficient<5;coefficient++)coefficients[coefficient]=(int)value(b,record+2+4*coefficient);
-    eq[k]=new EqBand(k+1,frequency,q,gain,coefficients,u(b,record+22)==0&&u(b,record+23)==0);
+    eq[k]=new EqBand(k+1,frequency,q,gain,coefficients(b,record+2),u(b,record+22)==0&&u(b,record+23)==0);
    }
    if(!eqLayoutRecognized)eq=new EqBand[0];
    boolean hasFilterCandidates=i>=8&&i<16;double filterA=0,filterB=0;
@@ -132,6 +131,16 @@ public final class Snapshot {
    }
    String group=i<8?"Входы":i<16?"Выходы":"TOSLINK";
    result[i]=new Channel(group,name(b,p-43,32),value(b,p+4),u(b,p-5),hasDelay,delay,delayAddress,eq,eqLayoutRecognized,hasFilterCandidates,filterA,filterB);
+   if(hasFilterCandidates){
+    int startAddress=0x6007+40*(i-8);
+    if(id(b,p+747)==startAddress&&id(b,p+840)==startAddress+20){
+     result[i].crossover=new int[8][];
+     for(int stage=0;stage<4;stage++){
+      result[i].crossover[stage]=coefficients(b,p+749+20*stage);
+      result[i].crossover[stage+4]=coefficients(b,p+842+20*stage);
+     }
+    }
+   }
   }
   return result;
  }
@@ -219,21 +228,56 @@ public final class Snapshot {
  }
  static final double PEQ_SAMPLE_RATE=96000.0;
 
+ private static int[] coefficients(byte[] bytes,int offset){
+  int[] result=new int[5];
+  for(int index=0;index<result.length;index++)result[index]=(int)value(bytes,offset+4*index);
+  return result;
+ }
+
+ static boolean hasCrossover(Channel channel){return channel.crossover.length>0;}
+
+ static boolean hasUnresolvedPeqFlags(Channel channel){
+  for(EqBand band:channel.eqBands)if(!band.flagsKnown)return true;
+  return false;
+ }
+
  static double peqResponseDb(Channel channel,double hz){
-  if(channel.eqBands.length==0||!Double.isFinite(hz)||hz<=0||hz>=PEQ_SAMPLE_RATE/2)return Double.NaN;
+  if(hasUnresolvedPeqFlags(channel))return Double.NaN;
+  return responseDb(channel,hz,false);
+ }
+
+ static double responseDb(Channel channel,double hz,boolean includeCrossover){
+  if((channel.eqBands.length==0&&(!includeCrossover||!hasCrossover(channel)))||
+     !Double.isFinite(hz)||hz<=0||hz>=PEQ_SAMPLE_RATE/2)return Double.NaN;
   double angle=2*Math.PI*hz/PEQ_SAMPLE_RATE;
   double c1=Math.cos(angle),s1=Math.sin(angle),c2=Math.cos(2*angle),s2=Math.sin(2*angle);
   double sum=0;
-  for(EqBand band:channel.eqBands){
-   if(!band.flagsKnown)return Double.NaN;
-   int[] k=band.coefficients;
-   // Stored order: b2, b1, b0, -a2, -a1. The common Q24 scale cancels.
-   double numerator=Math.hypot(k[2]+k[1]*c1+k[0]*c2,k[1]*s1+k[0]*s2);
-   double denominator=Math.hypot(16777216.0-k[4]*c1-k[3]*c2,k[4]*s1+k[3]*s2);
-   if(denominator==0)return Double.NaN;
-   sum+=20*Math.log10(numerator/denominator);
-  }
+  for(EqBand band:channel.eqBands)sum+=stageDb(band.coefficients,c1,s1,c2,s2);
+  if(includeCrossover)
+   for(int[] stage:channel.crossover)sum+=stageDb(stage,c1,s1,c2,s2);
   return sum;
+ }
+
+ private static double stageDb(int[] k,double c1,double s1,double c2,double s2){
+  // Stored order: b2, b1, b0, -a2, -a1. The common Q24 scale cancels.
+  double numerator=Math.hypot(k[2]+k[1]*c1+k[0]*c2,k[1]*s1+k[0]*s2);
+  double denominator=Math.hypot(16777216.0-k[4]*c1-k[3]*c2,k[4]*s1+k[3]*s2);
+  if(denominator==0)return Double.NaN;
+  return 20*Math.log10(Math.max(1e-12,numerator/denominator));
+ }
+
+ static byte[] editPeqPreview(byte[] source,int channel,int band,double hz,double q,double db)throws IOException{
+  Channel selected=channels(source)[channel];
+  if(band<1||band>selected.eqBands.length||!selected.eqBands[band-1].flagsKnown)
+   throw new IOException("Эта полоса пока недоступна для правки");
+  int[] next=PeqPreview.coefficients(hz,q,db);
+  byte[] result=editDraft(source,channel,band,DraftField.EQ_FREQUENCY,hz);
+  result=editDraft(result,channel,band,DraftField.EQ_Q,q);
+  result=editDraft(result,channel,band,DraftField.EQ_GAIN,db);
+  int offset=OFF[channel]+EQ_RECORD_START+(band-1)*EQ_RECORD_SIZE+2;
+  for(int stage=0;stage<next.length;stage++)
+   for(int octet=0;octet<4;octet++)result[offset+4*stage+octet]=(byte)(next[stage]>>>(24-8*octet));
+  return result;
  }
 
  public static String describe(byte[] b)throws IOException{

@@ -25,12 +25,12 @@ public class MainActivity extends Activity {
   super.onCreate(state);
   if(state!=null){draftToSave=state.getByteArray("draftToSave");logToSave=state.getString("logToSave");}
   LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(24,48,24,24);
-  TextView title=new TextView(this);title.setText("KONTUR A8 · Remote 0.132 (эксп.)");title.setTextSize(24);root.addView(title);
+  TextView title=new TextView(this);title.setText("KONTUR A8 · Remote 0.133 (эксп.)");title.setTextSize(24);root.addView(title);
   ip=new EditText(this);ip.setSingleLine(true);ip.setText("192.168.1.10");root.addView(ip);
-  read=new Button(this);read.setText("Подключиться и считать настройки");root.addView(read);
+  read=new Button(this);read.setText("Считать настройки A8");root.addView(read);
   gainProbe=new Button(this);gainProbe.setText("Проба Gain · вход 1");gainProbe.setEnabled(false);root.addView(gainProbe);
   gainProbe.setOnClickListener(v->chooseGainProbe());
-  showSettings=new Button(this);showSettings.setText("Показать считанные каналы");showSettings.setEnabled(false);root.addView(showSettings);
+  showSettings=new Button(this);showSettings.setText("Каналы · АЧХ · редактор");showSettings.setEnabled(false);root.addView(showSettings);
   showPresets=new Button(this);showPresets.setText("Показать список пресетов");showPresets.setEnabled(false);root.addView(showPresets);
   save=new Button(this);save.setText("Экспорт считанного BIN");save.setEnabled(false);root.addView(save);
   original=new Button(this);original.setText("Экспорт исходного снимка ZIP");original.setEnabled(false);root.addView(original);
@@ -50,7 +50,7 @@ public class MainActivity extends Activity {
   saveLog.setOnClickListener(v->{
    logToSave=log.getText().toString();
    startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-    .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"KonturRemote-0.132-log.txt"),SAVE_LOG);
+    .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"KonturRemote-0.133-log.txt"),SAVE_LOG);
   });
   status=new TextView(this);status.setText("Подключись к Wi-Fi процессора или открой BIN с телефона.");root.addView(status);
   log=new TextView(this);log.setTextIsSelectable(true);root.addView(log);ScrollView scroll=new ScrollView(this);scroll.addView(root);setContentView(scroll);
@@ -172,11 +172,17 @@ public class MainActivity extends Activity {
   try{
    Snapshot.Channel[] channels=Snapshot.channels(snapshot);
    new android.app.AlertDialog.Builder(this).setTitle(title)
-    .setView(new ChannelPanel(this,snapshot,channels))
+    .setView(new ChannelPanel(this,snapshot,channels,this::savePeqDraft))
     .setPositiveButton("Закрыть",null).show();
   }catch(IOException error){
    Toast.makeText(this,"Не удалось разобрать снимок: "+error.getMessage(),Toast.LENGTH_LONG).show();
   }
+ }
+ private void savePeqDraft(byte[] snapshot){
+  draftToSave=snapshot;
+  Intent picker=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+   .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,"KonturA8-PEQ-draft.bin");
+  startActivityForResult(picker,SAVE_DRAFT);
  }
  private void showPresets(){
   if(presetNames==null)return;

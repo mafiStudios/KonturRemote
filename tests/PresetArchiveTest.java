@@ -10,6 +10,7 @@ public final class PresetArchiveTest {
   byte[] bin=SnapshotTest.capturedSnapshot(Path.of(args[0]));
   byte[] asw=Arrays.copyOfRange(bin,2,bin.length);
   testResponse(bin);
+  testEditing(bin);
   require(Arrays.equals(read(bin)[0],bin),"BIN");
   require(Arrays.equals(body(read(asw)[0]),asw),"ASW");
   byte[] kapa=new byte[150100];kapa[9]=10;
@@ -42,6 +43,22 @@ public final class PresetArchiveTest {
   require(Math.abs(Snapshot.peqResponseDb(Snapshot.channels(bin)[0],1000)-20*Math.log10(2))<1e-10,"PEQ coefficient gain");
   bin[154+20]=1;
   require(Double.isNaN(Snapshot.peqResponseDb(Snapshot.channels(bin)[0],1000)),"Unknown band flags");
+ }
+ private static void testEditing(byte[] original)throws IOException{
+  byte[] bin=original.clone();
+  for(int band=0;band<10;band++){
+   int offset=154+48*band;
+   Arrays.fill(bin,offset,offset+22,(byte)0);
+   bin[offset+8]=1;
+  }
+  byte[] revised=Snapshot.editPeqPreview(bin,0,1,1000,1,3);
+  Snapshot.Channel result=Snapshot.channels(revised)[0];
+  require(Math.abs(result.eqBands[0].gainDb-3)<1e-10,"Edited gain field");
+  require(Math.abs(Snapshot.peqResponseDb(result,1000)-3)<0.02,"Edited response");
+  require(Snapshot.channels(bin)[0].eqBands[0].gainDb!=3,"Original not modified");
+  Snapshot.Channel output=Snapshot.channels(original)[8];
+  require(Snapshot.hasCrossover(output),"Captured OUT1 crossover");
+  require(Snapshot.responseDb(output,125,true)>Snapshot.responseDb(output,1000,true)+25,"Captured output passband");
  }
  private static void writeCrc(byte[] data){
   long crc=Protocol.crc(data,4);
