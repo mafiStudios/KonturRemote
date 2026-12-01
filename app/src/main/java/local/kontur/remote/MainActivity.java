@@ -25,7 +25,7 @@ public class MainActivity extends Activity {
   super.onCreate(state);
   if(state!=null)logToSave=state.getString("logToSave");
   LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(24,48,24,24);
-  TextView title=new TextView(this);title.setText("KONTUR A8 · Remote 0.135 (эксп.)");title.setTextSize(24);root.addView(title);
+  TextView title=new TextView(this);title.setText("KONTUR A8 · Remote 0.136 (эксп.)");title.setTextSize(24);root.addView(title);
   ip=new EditText(this);ip.setSingleLine(true);ip.setText("192.168.1.10");root.addView(ip);
   read=new Button(this);read.setText("Считать настройки A8");root.addView(read);
   gainProbe=new Button(this);gainProbe.setText("Проба Gain · вход 1");gainProbe.setEnabled(false);root.addView(gainProbe);
@@ -43,7 +43,7 @@ public class MainActivity extends Activity {
   saveLog.setOnClickListener(v->{
    logToSave=log.getText().toString();
    startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-    .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"KonturRemote-0.135-log.txt"),SAVE_LOG);
+    .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"KonturRemote-0.136-log.txt"),SAVE_LOG);
   });
   status=new TextView(this);status.setText("Подключись к Wi-Fi процессора или открой BIN с телефона.");root.addView(status);
   log=new TextView(this);log.setTextIsSelectable(true);root.addView(log);ScrollView scroll=new ScrollView(this);scroll.addView(root);setContentView(scroll);

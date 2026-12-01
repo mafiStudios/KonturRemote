@@ -225,6 +225,7 @@ public final class Protocol {
   byte[] after=download(connect,logger);
   if(before[0]!=after[0]||before[1]!=after[1]||!Snapshot.samePeqBand(expected,after,channel,number))
    throw new IOException("Повторное чтение не подтвердило запись PEQ");
+  requireOnlyRange(before,after,4610+1279*(channel-8)+26+48*(number-1),48,"PEQ");
   log(logger,"PEQ: изменение подтверждено повторным чтением");
   return after;
  }
@@ -248,6 +249,7 @@ public final class Protocol {
   byte[] after=download(connect,logger);
   requireSameSlot(before,after);
   if(Snapshot.channels(after)[channel].muteRaw!=value)throw new IOException("Повторное чтение не подтвердило Mute");
+  requireOnlyRange(before,after,4610+1279*(channel-8)-5,1,"Mute");
   log(logger,"Mute: изменение подтверждено повторным чтением");
   return after;
  }
@@ -259,15 +261,18 @@ public final class Protocol {
  static byte[] setVerifiedFilter(Connect connect,byte[] displayed,int channel,boolean highPass,boolean enabled,double hz,int order,Log logger)throws IOException{
   if(!OutputControl.filterSupported(displayed,channel,highPass))throw new IOException("Этот тип среза пока недоступен для записи");
   byte[] request=OutputControl.filter(channel,highPass,enabled,hz,order);
+  log(logger,String.format(Locale.ROOT,"Срез OUT%d %s: %.6f Гц, порядок %d, включён=%s",channel-7,highPass?"HPF":"LPF",hz,order,enabled));
+  log(logger,"Срез: пакет "+hex(request));
   byte[] before=download(connect,logger);
   requireSameSlot(displayed,before);
   if(!OutputControl.sameFilter(displayed,before,channel,highPass))throw new IOException("Срез изменился. Считай настройки снова.");
-  if(OutputControl.matchesFilter(before,request,channel,highPass))return before;
+  if(OutputControl.matchesFilter(before,request,channel,highPass)){log(logger,"Срез: уже установлено, запись не требовалась");return before;}
   try(Socket socket=connect.open()){
    DataInputStream in=new DataInputStream(socket.getInputStream());
    OutputStream out=socket.getOutputStream();
    send(out,OutputControl.filterHeader());
    byte[] ready=readFor(in,socket,1,5000,Long.MAX_VALUE,"готовность к записи среза");
+   log(logger,"Срез: READY "+hex(ready));
    if(ready[0]!=1)throw new IOException("A8 не готов к записи среза: "+hex(ready));
    send(out,request);
    try{
@@ -279,9 +284,17 @@ public final class Protocol {
   }
   byte[] after=download(connect,logger);
   requireSameSlot(before,after);
-  if(!OutputControl.matchesFilter(after,request,channel,highPass))throw new IOException("Повторное чтение не подтвердило срез");
+  log(logger,"Срез: "+OutputControl.filterDifference(after,request,channel,highPass));
+  if(!OutputControl.matchesFilter(after,request,channel,highPass))throw new IOException("Повторное чтение не подтвердило срез: "+OutputControl.filterDifference(after,request,channel,highPass));
+  requireOnlyRange(before,after,OutputControl.offset(channel,highPass),93,"Срез");
   log(logger,"Срез: изменение подтверждено повторным чтением");
   return after;
+ }
+
+ private static void requireOnlyRange(byte[] before,byte[] after,int offset,int size,String label)throws IOException{
+  int count=0,first=-1;
+  for(int i=0;i<before.length;i++)if((i<offset||i>=offset+size)&&before[i]!=after[i]){if(first<0)first=i;count++;}
+  if(count>0)throw new IOException(label+": изменились посторонние байты: "+count+", первое смещение "+first+". Проверь настройки перед дальнейшей записью.");
  }
 
  private static void requireSameSlot(byte[] before,byte[] after)throws IOException{
