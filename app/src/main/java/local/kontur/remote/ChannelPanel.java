@@ -78,8 +78,7 @@ final class ChannelPanel extends LinearLayout {
   LinearLayout body=new LinearLayout(context);
   body.setOrientation(VERTICAL);
   content.addView(body);
-  int screenHeight=getResources().getDisplayMetrics().heightPixels;
-  addView(content,new LayoutParams(LayoutParams.MATCH_PARENT,Math.min(dp(460),screenHeight*42/100)));
+  addView(content,new LayoutParams(LayoutParams.MATCH_PARENT,0,1));
 
   plot=new BandPlot(context);
   body.addView(plot,new LayoutParams(LayoutParams.MATCH_PARENT,dp(230)));
@@ -108,12 +107,14 @@ final class ChannelPanel extends LinearLayout {
   text.append(String.format(Locale.ROOT,"Gain %+.2f дБ · 0x%08X%n",channel.gainDb,channel.gainRaw));
   text.append("Mute · код ").append(channel.muteRaw).append('\n');
   if(channel.hasDelay)text.append("Задержка · код ").append(channel.delayRaw).append(" (единица уточняется)\n");
-  if(channel.hasFilterFrequencyCandidates)
-   text.append(String.format(Locale.ROOT,"Фильтры A / B · %.3f / %.3f Гц (предварительно)%n",channel.filterFrequencyAHz,channel.filterFrequencyBHz));
+  if(Snapshot.hasHighPass(channel))
+   text.append(String.format(Locale.ROOT,"Срез снизу · %.0f Гц%n",channel.filterFrequencyAHz));
+  if(Snapshot.hasLowPass(channel))
+   text.append(String.format(Locale.ROOT,"Срез сверху · %.0f Гц%n",channel.filterFrequencyBHz));
   if(channel.eqBands.length>0){
    if(Snapshot.hasCrossover(channel))text.append("\nБирюзовая — PEQ и кроссовер. Серая — только PEQ.\n");
    else text.append("\nБирюзовая — АЧХ PEQ. Горизонтальная линия означает ровную АЧХ.\n");
-   if(Snapshot.hasUnresolvedPeqFlags(channel))text.append("Пунктир — расчёт по коэффициентам. Состояние отдельных полос уточняется.\n");
+   if(Snapshot.hasUnresolvedPeqFlags(channel))text.append("Пунктир — часть полос с неясным статусом скрыта.\n");
    text.append("\nПолосы PEQ · предварительные данные\n");
    for(Snapshot.EqBand band:channel.eqBands)
     text.append(String.format(Locale.ROOT,"%02d   %.3f Гц   Q %.3f   %+.2f дБ%n",band.number,band.frequencyHz,band.q,band.gainDb));
@@ -177,8 +178,9 @@ final class ChannelPanel extends LinearLayout {
  private int dp(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
 
  private static final class BandPlot extends View {
-  private static final float[] TICKS={20,100,1000,10000,20000};
-  private static final String[] LABELS={"20","100","1k","10k","20k"};
+  private static final float[] TICKS={10,30,100,300,1000,3000,10000,24000};
+  private static final String[] LABELS={"10","30","100","300","1k","3k","10k","24k"};
+  private static final double LOW_HZ=10, HIGH_HZ=24000;
   private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
   private final float scale;
   private Snapshot.Channel channel;
@@ -189,13 +191,13 @@ final class ChannelPanel extends LinearLayout {
   }
   void setChannel(Snapshot.Channel data){
    channel=data;
-   boolean available=data.eqBands.length>0||data.hasFilterFrequencyCandidates;
+   boolean available=data.eqBands.length>0||Snapshot.hasCrossover(data);
    setVisibility(available?VISIBLE:GONE);
-   setContentDescription("График настроек PEQ. Точки показывают частоту и Gain полосы. Вертикальные линии показывают частоты фильтров-кандидатов. Значения доступны под графиком.");
+   setContentDescription("АЧХ канала. Бирюзовая кривая учитывает PEQ и включённые срезы. Настройки доступны под графиком.");
    invalidate();
   }
   private float x(double hz,float left,float right){
-   return left+(float)(Math.log10(hz/20)/3)*(right-left);
+   return left+(float)(Math.log(hz/LOW_HZ)/Math.log(HIGH_HZ/LOW_HZ))*(right-left);
   }
   @Override protected void onDraw(Canvas canvas){
    super.onDraw(canvas);
@@ -222,14 +224,12 @@ final class ChannelPanel extends LinearLayout {
     paint.setColor(Color.rgb(202,214,228));
     canvas.drawText(String.valueOf(db),4*scale,y+4*scale,paint);
    }
-   if(channel.hasFilterFrequencyCandidates){
-    filter(canvas,channel.filterFrequencyAHz,"A",left,right,top,bottom);
-    filter(canvas,channel.filterFrequencyBHz,"B",left,right,top,bottom);
-   }
+   if(Snapshot.hasHighPass(channel))filter(canvas,channel.filterFrequencyAHz,"HP",left,right,top,bottom);
+   if(Snapshot.hasLowPass(channel))filter(canvas,channel.filterFrequencyBHz,"LP",left,right,top,bottom);
    if(Snapshot.hasCrossover(channel))curve(canvas,false,Color.rgb(145,162,183),left,right,top,bottom,lower,upper);
    curve(canvas,true,Color.rgb(94,213,225),left,right,top,bottom,lower,upper);
    for(Snapshot.EqBand band:channel.eqBands){
-    if(band.frequencyHz<20||band.frequencyHz>20000)continue;
+    if(!Snapshot.plotsBand(band)||band.frequencyHz<LOW_HZ||band.frequencyHz>HIGH_HZ)continue;
     float px=x(band.frequencyHz,left,right);
     float py=level(band.gainDb,top,bottom,lower,upper);
     paint.setColor(band.matchesNeutralPattern()?Color.rgb(125,149,175):Color.rgb(94,213,225));
@@ -244,7 +244,7 @@ final class ChannelPanel extends LinearLayout {
    boolean drawing=false;
    for(int i=0;i<=240;i++){
     double ratio=i/240.0;
-    double db=Snapshot.responseDb(channel,20*Math.pow(1000,ratio),crossover);
+    double db=Snapshot.responseDb(channel,LOW_HZ*Math.pow(HIGH_HZ/LOW_HZ,ratio),crossover);
     if(!Double.isFinite(db)){drawing=false;continue;}
     float x=left+(float)ratio*(right-left);
     float y=level(db,top,bottom,lower,upper);
@@ -262,7 +262,7 @@ final class ChannelPanel extends LinearLayout {
    paint.setStrokeWidth(0);
   }
   private void filter(Canvas canvas,double hz,String label,float left,float right,float top,float bottom){
-   if(hz<20||hz>20000)return;
+   if(hz<LOW_HZ||hz>HIGH_HZ)return;
    float px=x(hz,left,right);
    paint.setColor(Color.rgb(255,195,114));
    canvas.drawLine(px,top,px,bottom,paint);

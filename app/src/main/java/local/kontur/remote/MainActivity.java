@@ -171,9 +171,26 @@ public class MainActivity extends Activity {
  private void showSnapshot(byte[] snapshot,String title){
   try{
    Snapshot.Channel[] channels=Snapshot.channels(snapshot);
-   new android.app.AlertDialog.Builder(this).setTitle(title)
-    .setView(new ChannelPanel(this,snapshot,channels,this::savePeqDraft))
-    .setPositiveButton("Закрыть",null).show();
+   android.app.Dialog screen=new android.app.Dialog(this,android.R.style.Theme_Material_NoActionBar);
+   LinearLayout layout=new LinearLayout(this);
+   layout.setOrientation(LinearLayout.VERTICAL);
+   layout.setBackgroundColor(android.graphics.Color.rgb(20,29,42));
+   LinearLayout toolbar=new LinearLayout(this);
+   toolbar.setGravity(android.view.Gravity.CENTER_VERTICAL);
+   int pad=Math.round(16*getResources().getDisplayMetrics().density);
+   toolbar.setPadding(pad,pad/2,pad,pad/2);
+   TextView heading=new TextView(this);
+   heading.setText(title);heading.setTextSize(20);
+   toolbar.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
+   Button close=new Button(this);
+   close.setText("Назад");
+   close.setOnClickListener(v->screen.dismiss());
+   toolbar.addView(close);
+   layout.addView(toolbar,new LinearLayout.LayoutParams(-1,-2));
+   layout.addView(new ChannelPanel(this,snapshot,channels,this::savePeqDraft),new LinearLayout.LayoutParams(-1,0,1));
+   screen.setContentView(layout);
+   screen.show();
+   if(screen.getWindow()!=null)screen.getWindow().setLayout(-1,-1);
   }catch(IOException error){
    Toast.makeText(this,"Не удалось разобрать снимок: "+error.getMessage(),Toast.LENGTH_LONG).show();
   }

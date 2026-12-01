@@ -57,7 +57,12 @@ public final class PresetArchiveTest {
   require(Math.abs(Snapshot.peqResponseDb(result,1000)-3)<0.02,"Edited response");
   require(Snapshot.channels(bin)[0].eqBands[0].gainDb!=3,"Original not modified");
   Snapshot.Channel output=Snapshot.channels(original)[8];
-  require(Snapshot.hasCrossover(output),"Captured OUT1 crossover");
+  require(Snapshot.hasHighPass(output)&&Snapshot.hasLowPass(output),"Captured OUT1 enabled HP and LP");
+  Snapshot.Channel[] channels=Snapshot.channels(original);
+  require(Snapshot.hasHighPass(channels[14])&&Snapshot.hasLowPass(channels[14]),"Captured OUT7 filters");
+  require(!Snapshot.hasHighPass(channels[15])&&Snapshot.hasLowPass(channels[15]),"Captured OUT8 disabled HP");
+  require(Snapshot.responseDb(channels[14],45,true)>Snapshot.responseDb(channels[14],300,true)+20,"OUT7 subwoofer curve");
+  require(Snapshot.responseDb(channels[15],30,true)>Snapshot.responseDb(channels[15],300,true)+20,"OUT8 subwoofer curve");
   require(Snapshot.responseDb(output,125,true)>Snapshot.responseDb(output,1000,true)+25,"Captured output passband");
  }
  private static void writeCrc(byte[] data){

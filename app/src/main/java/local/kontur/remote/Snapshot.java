@@ -52,6 +52,7 @@ public final class Snapshot {
   public final boolean hasFilterFrequencyCandidates;
   public final double filterFrequencyAHz,filterFrequencyBHz;
   private int[][] crossover=new int[0][];
+  private boolean highPassActive,lowPassActive;
   private Channel(String group,String name,long gainRaw,int muteRaw,boolean hasDelay,long delayRaw,int delayAddress,EqBand[] eqBands,boolean eqLayoutRecognized,boolean hasFilterFrequencyCandidates,double filterFrequencyAHz,double filterFrequencyBHz){
    this.group=group;this.name=name;this.gainRaw=gainRaw;this.gainDb=db(gainRaw);this.muteRaw=muteRaw;
    this.hasDelay=hasDelay;this.delayRaw=delayRaw;this.delayAddress=delayAddress;this.eqBands=eqBands;this.eqLayoutRecognized=eqLayoutRecognized;
@@ -134,11 +135,10 @@ public final class Snapshot {
    if(hasFilterCandidates){
     int startAddress=0x6007+40*(i-8);
     if(id(b,p+747)==startAddress&&id(b,p+840)==startAddress+20){
-     result[i].crossover=new int[8][];
-     for(int stage=0;stage<4;stage++){
-      result[i].crossover[stage]=coefficients(b,p+749+20*stage);
-      result[i].crossover[stage+4]=coefficients(b,p+842+20*stage);
-     }
+     List<int[]> stages=new ArrayList<>(8);
+     result[i].highPassActive=addEnabledStages(b,p+749,p+829,stages);
+     result[i].lowPassActive=addEnabledStages(b,p+842,p+922,stages);
+     result[i].crossover=stages.toArray(new int[0][]);
     }
    }
   }
@@ -234,15 +234,32 @@ public final class Snapshot {
   return result;
  }
 
+ private static boolean addEnabledStages(byte[] bytes,int start,int bypass,List<int[]> stages){
+  if(u(bytes,bypass)!=0)return false;
+  boolean active=false;
+  for(int stage=0;stage<4;stage++){
+   int[] values=coefficients(bytes,start+20*stage);
+   if(isIdentity(values))continue;
+   stages.add(values);
+   active=true;
+  }
+  return active;
+ }
+
+ private static boolean isIdentity(int[] k){return k[0]==0&&k[1]==0&&k[2]==16777216&&k[3]==0&&k[4]==0;}
+
  static boolean hasCrossover(Channel channel){return channel.crossover.length>0;}
+ static boolean hasHighPass(Channel channel){return channel.highPassActive;}
+ static boolean hasLowPass(Channel channel){return channel.lowPassActive;}
+ static boolean plotsBand(EqBand band){return band.flagsKnown&&(!isIdentity(band.coefficients)||band.gainDb!=0);}
 
  static boolean hasUnresolvedPeqFlags(Channel channel){
-  for(EqBand band:channel.eqBands)if(!band.flagsKnown)return true;
+  for(EqBand band:channel.eqBands)if(!band.flagsKnown&&!isIdentity(band.coefficients))return true;
   return false;
  }
 
  static double peqResponseDb(Channel channel,double hz){
-  if(hasUnresolvedPeqFlags(channel))return Double.NaN;
+  for(EqBand band:channel.eqBands)if(!band.flagsKnown)return Double.NaN;
   return responseDb(channel,hz,false);
  }
 
@@ -252,7 +269,7 @@ public final class Snapshot {
   double angle=2*Math.PI*hz/PEQ_SAMPLE_RATE;
   double c1=Math.cos(angle),s1=Math.sin(angle),c2=Math.cos(2*angle),s2=Math.sin(2*angle);
   double sum=0;
-  for(EqBand band:channel.eqBands)sum+=stageDb(band.coefficients,c1,s1,c2,s2);
+  for(EqBand band:channel.eqBands)if(band.flagsKnown)sum+=stageDb(band.coefficients,c1,s1,c2,s2);
   if(includeCrossover)
    for(int[] stage:channel.crossover)sum+=stageDb(stage,c1,s1,c2,s2);
   return sum;
