@@ -34,6 +34,7 @@ public class SnapshotTest{
   try{Snapshot.describe(new byte[Protocol.SIZE]);throw new AssertionError("Invalid layout accepted");}catch(IOException expected){}
   if(args.length==0)throw new AssertionError("Supply tests/replay.txt");
   byte[] original=capturedSnapshot(Paths.get(args[0]));
+  testDraftEdits(original);
   String report=Snapshot.describe(original);
   Snapshot.Channel[] channels=Snapshot.channels(original);
   if(channels.length!=18)throw new AssertionError("Expected 18 channels");
@@ -109,5 +110,36 @@ public class SnapshotTest{
   if(!Snapshot.describe(unknownFilter).contains("PEQ-кандидат"))
    throw new AssertionError("Unknown filter candidate should not block PEQ decoding");
   System.out.println("PASS: captured 15005-byte replay, 18 channels, 16 delay raw records, 10/15 EQ-like slots, filter-frequency candidates, EQ/delay/filter diff and unknown-layout rejection");
+ }
+ private static void testDraftEdits(byte[] original)throws Exception{
+  byte[] before=original.clone();
+  byte[] expected=original.clone();
+  byte[] draft=original;
+  Snapshot.DraftField[] fields=Snapshot.DraftField.values();
+  int[] offsets={4610+50,4610+58,4610+66,4610+832,4610+925,4610-5};
+  double[] values={1234.5,4.80033,-3.25,70,190,1};
+  for(int i=0;i<fields.length;i++){
+   draft=Snapshot.editDraft(draft,8,1,fields[i],values[i]);
+   if(fields[i]==Snapshot.DraftField.MUTE_RAW)expected[offsets[i]]=1;
+   else putDoubleBE(expected,offsets[i],values[i]);
+   if(!Arrays.equals(draft,expected)||!Arrays.equals(original,before))
+    throw new AssertionError("Unexpected draft bytes or mutated original: "+fields[i]);
+  }
+  Snapshot.Channel selected=Snapshot.channels(draft)[8];
+  if(selected.eqBands[0].frequencyHz!=1234.5||selected.eqBands[0].q!=4.80033
+    ||selected.eqBands[0].gainDb!=-3.25||selected.filterFrequencyAHz!=70
+    ||selected.filterFrequencyBHz!=190||selected.muteRaw!=1)
+   throw new AssertionError("Draft fields did not round-trip");
+  assertDraftRejected(original,16,1,Snapshot.DraftField.EQ_Q,4);
+  assertDraftRejected(original,0,1,Snapshot.DraftField.FILTER_A,70);
+  assertDraftRejected(original,8,16,Snapshot.DraftField.EQ_GAIN,-3);
+  assertDraftRejected(original,8,1,Snapshot.DraftField.EQ_Q,Double.NaN);
+  assertDraftRejected(original,8,1,Snapshot.DraftField.MUTE_RAW,2);
+ }
+ private static void assertDraftRejected(byte[] source,int channel,int band,Snapshot.DraftField field,double value)throws Exception{
+  try{
+   Snapshot.editDraft(source,channel,band,field,value);
+   throw new AssertionError("Invalid draft edit accepted: "+field);
+  }catch(IllegalArgumentException expected){}
  }
 }

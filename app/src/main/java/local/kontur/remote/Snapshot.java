@@ -8,6 +8,7 @@ public final class Snapshot {
  private static final int[] GAIN={0x44f5,0x44f9,0x44fd,0x4501,0x4505,0x4509,0x450d,0x4511,0x4561,0x455d,0x4559,0x4555,0x4551,0x454d,0x4549,0x4545,0x4521,0x451d};
  private static final int[] MUTE={0x44d5,0x44d9,0x44dd,0x44e1,0x44e5,0x44e9,0x44ed,0x44f1,0x4525,0x4529,0x452d,0x4531,0x4535,0x4539,0x453d,0x4541,0x4515,0x4519};
  private static final int EQ_RECORD_START=26, EQ_RECORD_SIZE=48, EQ_FREQUENCY_OFFSET=24;
+ private static final int FILTER_A_OFFSET=832, FILTER_B_OFFSET=925, MUTE_OFFSET=-5;
  private Snapshot(){}
  static int u(byte[] b,int i){return b[i]&255;}
  static int id(byte[] b,int i){return (u(b,i)<<8)|u(b,i+1);}
@@ -53,6 +54,41 @@ public final class Snapshot {
    this.hasFilterFrequencyCandidates=hasFilterFrequencyCandidates;this.filterFrequencyAHz=filterFrequencyAHz;this.filterFrequencyBHz=filterFrequencyBHz;
   }
  }
+ public enum DraftField {
+  EQ_FREQUENCY, EQ_Q, EQ_GAIN, FILTER_A, FILTER_B, MUTE_RAW
+ }
+
+ // Edits snapshot metadata only. DSP coefficients and transport are outside this format.
+ public static byte[] editDraft(byte[] source,int channel,int band,DraftField field,double value)throws IOException{
+  Channel[] decoded=channels(source);
+  if(channel<0||channel>=decoded.length)throw new IllegalArgumentException("Канал вне диапазона");
+  if(!Double.isFinite(value))throw new IllegalArgumentException("Введите конечное число");
+  Channel selected=decoded[channel];
+  int offset=OFF[channel];
+  double min=0,max=96000;
+  switch(field){
+   case MUTE_RAW:
+    if(value!=0&&value!=1)throw new IllegalArgumentException("Mute raw: только 0 или 1");
+    byte[] draft=source.clone();
+    draft[offset+MUTE_OFFSET]=(byte)value;
+    return draft;
+   case FILTER_A:
+   case FILTER_B:
+    if(!selected.hasFilterFrequencyCandidates)throw new IllegalArgumentException("Частоты фильтров не распознаны");
+    offset+=field==DraftField.FILTER_A?FILTER_A_OFFSET:FILTER_B_OFFSET;
+    break;
+   default:
+    if(band<1||band>selected.eqBands.length)throw new IllegalArgumentException("Полоса PEQ не распознана");
+    offset+=EQ_RECORD_START+(band-1)*EQ_RECORD_SIZE+EQ_FREQUENCY_OFFSET;
+    if(field==DraftField.EQ_Q){offset+=8;max=1000;}
+    if(field==DraftField.EQ_GAIN){offset+=16;min=-100;max=100;}
+  }
+  if(value<min||value>max)throw new IllegalArgumentException("Диапазон поля: "+min+"…"+max);
+  byte[] draft=source.clone();
+  long bits=Double.doubleToLongBits(value);
+  for(int i=0;i<8;i++)draft[offset+i]=(byte)(bits>>>(56-8*i));
+  return draft;
+ }
  public static Channel[] channels(byte[] b)throws IOException{
   if(b==null||b.length!=Protocol.SIZE)throw new IOException("Unknown snapshot size");
   Channel[] result=new Channel[OFF.length];
@@ -84,7 +120,7 @@ public final class Snapshot {
    if(!eqLayoutRecognized)eq=new EqBand[0];
    boolean hasFilterCandidates=i>=8&&i<16;double filterA=0,filterB=0;
    if(hasFilterCandidates){
-    filterA=doubleBE(b,p+832);filterB=doubleBE(b,p+925);
+    filterA=doubleBE(b,p+FILTER_A_OFFSET);filterB=doubleBE(b,p+FILTER_B_OFFSET);
     if(!Double.isFinite(filterA)||filterA<0||filterA>96000||!Double.isFinite(filterB)||filterB<0||filterB>96000){
      hasFilterCandidates=false;filterA=0;filterB=0;
     }
