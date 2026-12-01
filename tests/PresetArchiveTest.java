@@ -1,0 +1,42 @@
+package local.kontur.remote;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.Arrays;
+
+public final class PresetArchiveTest {
+ public static void main(String[] args)throws Exception{
+  byte[] bin=SnapshotTest.capturedSnapshot(Path.of(args[0]));
+  byte[] asw=Arrays.copyOfRange(bin,2,bin.length);
+  require(Arrays.equals(read(bin)[0],bin),"BIN");
+  require(Arrays.equals(body(read(asw)[0]),asw),"ASW");
+  byte[] kapa=new byte[150100];kapa[9]=10;
+  for(int i=0;i<10;i++){
+   int offset=10+i*15009;
+   kapa[offset+1]=(byte)(i+1);
+   kapa[offset+2]=(byte)0x9f;kapa[offset+3]=0x3a;
+   System.arraycopy(asw,0,kapa,offset+6,asw.length);
+  }
+  writeCrc(kapa);
+  byte[][] presets=read(kapa);
+  require(presets.length==10,"KAPA slots");
+  for(int i=0;i<presets.length;i++){
+   require(presets[i][0]==i+1&&presets[i][1]==0&&Arrays.equals(body(presets[i]),asw),"KAPA slot "+(i+1));
+  }
+  kapa[42]^=1;reject(kapa);
+  kapa[42]^=1;kapa[11]=9;writeCrc(kapa);reject(kapa);
+  reject(Arrays.copyOf(kapa,kapa.length-1));
+  System.out.println("PASS: BIN, ASW, ten KAPA slots, CRC, invalid slot and truncated file");
+ }
+ private static void writeCrc(byte[] data){
+  long crc=Protocol.crc(data,4);
+  for(int i=0;i<4;i++)data[i]=(byte)(crc>>>(24-8*i));
+ }
+ private static byte[][] read(byte[] data)throws IOException{return PresetArchive.read(new ByteArrayInputStream(data));}
+ private static byte[] body(byte[] data){return Arrays.copyOfRange(data,2,data.length);}
+ private static void reject(byte[] data)throws Exception{
+  try{read(data);throw new AssertionError("Invalid archive accepted");}catch(IOException expected){}
+ }
+ private static void require(boolean valid,String message){if(!valid)throw new AssertionError(message);}
+}

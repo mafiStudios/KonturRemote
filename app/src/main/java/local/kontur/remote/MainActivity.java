@@ -25,7 +25,7 @@ public class MainActivity extends Activity {
   super.onCreate(state);
   if(state!=null){draftToSave=state.getByteArray("draftToSave");logToSave=state.getString("logToSave");}
   LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(24,48,24,24);
-  TextView title=new TextView(this);title.setText("KONTUR A8 · Remote 0.131 (эксп.)");title.setTextSize(24);root.addView(title);
+  TextView title=new TextView(this);title.setText("KONTUR A8 · Remote 0.132 (эксп.)");title.setTextSize(24);root.addView(title);
   ip=new EditText(this);ip.setSingleLine(true);ip.setText("192.168.1.10");root.addView(ip);
   read=new Button(this);read.setText("Подключиться и считать настройки");root.addView(read);
   gainProbe=new Button(this);gainProbe.setText("Проба Gain · вход 1");gainProbe.setEnabled(false);root.addView(gainProbe);
@@ -35,7 +35,7 @@ public class MainActivity extends Activity {
   save=new Button(this);save.setText("Экспорт считанного BIN");save.setEnabled(false);root.addView(save);
   original=new Button(this);original.setText("Экспорт исходного снимка ZIP");original.setEnabled(false);root.addView(original);
   compareFile=new Button(this);compareFile.setText("Сравнить BIN-файл с текущим чтением");compareFile.setEnabled(false);root.addView(compareFile);
-  Button open=new Button(this);open.setText("Открыть BIN с телефона");root.addView(open);
+  Button open=new Button(this);open.setText("Открыть BIN / ASW / KAPA");root.addView(open);
   open.setOnClickListener(v->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
    .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),OPEN_BIN));
   Button edit=new Button(this);edit.setText("Редактировать копию BIN офлайн");root.addView(edit);
@@ -50,7 +50,7 @@ public class MainActivity extends Activity {
   saveLog.setOnClickListener(v->{
    logToSave=log.getText().toString();
    startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-    .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"KonturRemote-0.131-log.txt"),SAVE_LOG);
+    .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"KonturRemote-0.132-log.txt"),SAVE_LOG);
   });
   status=new TextView(this);status.setText("Подключись к Wi-Fi процессора или открой BIN с телефона.");root.addView(status);
   log=new TextView(this);log.setTextIsSelectable(true);root.addView(log);ScrollView scroll=new ScrollView(this);scroll.addView(root);setContentView(scroll);
@@ -170,15 +170,13 @@ public class MainActivity extends Activity {
  }
  private void showSnapshot(byte[] snapshot,String title){
   try{
-   String details=Snapshot.describe(snapshot)
-    +"\nПримечание: Mute показан как raw-значение; его семантика пока не подтверждена."
-    +"\nDelay показан в raw-значениях; единица измерения пока не подтверждена."
-    +"\nПоля PEQ и фильтров пока являются кандидатной расшифровкой и требуют сверки с KADSP."
-    +"\nЭто экран чтения — изменения в DSP не отправляются.";
-   TextView content=new TextView(this);content.setText(details);content.setTextIsSelectable(true);content.setTextSize(15);content.setPadding(28,20,28,20);
-   ScrollView scroll=new ScrollView(this);scroll.addView(content);
-   new android.app.AlertDialog.Builder(this).setTitle(title).setView(scroll).setPositiveButton("Закрыть",null).show();
-  }catch(IOException e){Toast.makeText(this,"Не удалось разобрать снимок: "+e.getMessage(),Toast.LENGTH_LONG).show();}
+   Snapshot.Channel[] channels=Snapshot.channels(snapshot);
+   new android.app.AlertDialog.Builder(this).setTitle(title)
+    .setView(new ChannelPanel(this,snapshot,channels))
+    .setPositiveButton("Закрыть",null).show();
+  }catch(IOException error){
+   Toast.makeText(this,"Не удалось разобрать снимок: "+error.getMessage(),Toast.LENGTH_LONG).show();
+  }
  }
  private void showPresets(){
   if(presetNames==null)return;
@@ -308,8 +306,17 @@ public class MainActivity extends Activity {
  @Override protected void onActivityResult(int request,int result,Intent data){
   super.onActivityResult(request,result,data);
   if(request==OPEN_BIN&&result==RESULT_OK&&data!=null&&data.getData()!=null){
-   try{showSnapshot(readSnapshot(data.getData()),"Настройки из BIN");}
-   catch(IOException error){Toast.makeText(this,"Не удалось открыть BIN: "+error.getMessage(),Toast.LENGTH_LONG).show();}
+   try(InputStream input=getContentResolver().openInputStream(data.getData())){
+    if(input==null)throw new IOException("Не удалось открыть файл");
+    byte[][] records=PresetArchive.read(input);
+    if(records.length==1)showSnapshot(records[0],"Настройки из файла");
+    else{
+     String[] presets=new String[records.length];
+     for(int i=0;i<records.length;i++)presets[i]=(i+1)+" · "+Snapshot.name(records[i],2,32);
+     new android.app.AlertDialog.Builder(this).setTitle("Пресеты из KAPA")
+      .setItems(presets,(dialog,slot)->showSnapshot(records[slot],"Настройки из файла")).show();
+    }
+   }catch(IOException error){Toast.makeText(this,"Не удалось открыть файл: "+error.getMessage(),Toast.LENGTH_LONG).show();}
   }
   if(request==SAVE_LOG){
    String journal=logToSave;logToSave=null;
