@@ -246,6 +246,82 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   return Snapshot.u(snapshot,0)|(Snapshot.u(snapshot,1)<<8);
  }
 
+ static byte[] mixerPacket(int input,boolean enabled,int sequence){
+  if(input<0||input>=8||sequence<0||sequence>255)throw new IllegalArgumentException("Некорректный вход");
+  int object=0xab15+0x0400*input;
+  return commandFrame(0x29,new byte[]{(byte)sequence,0x0a,(byte)(object>>>8),(byte)object,
+   4,0,2,(byte)input,(byte)(enabled?1:0),0,0,0,7,(byte)0x80});
+ }
+
+ static byte[] setMixerRoute(Connect connect,byte[] displayed,int input,boolean enabled,Log logger)throws IOException{
+  byte[] request=mixerPacket(input,enabled,0x0a);
+  long[] displayedLevels=Snapshot.mixerLevels(displayed,8);
+  if(displayedLevels.length!=8)throw new IOException("Формат матрицы микширования не распознан");
+  long previous=displayedLevels[input];
+  if(previous!=0&&previous!=0x01000000L)throw new IOException("Переход доступен для маршрута с уровнем 0 дБ или отключённого маршрута");
+  byte[] before;
+  try(WriteSession session=openWriteSession(connect,logger)){
+   before=session.snapshot;
+   requireSameSlot(displayed,before);
+   long[] levels=Snapshot.mixerLevels(before,8);
+   if(levels.length!=8||levels[input]!=previous)throw new IOException("Маршрут изменился. Считай настройки снова.");
+   if(enabled==(previous!=0))return before;
+   send(session.output,request);
+   try{log(logger,"Микшер: ответ "+hex(readFor(session.input,session.socket,2,5000,Long.MAX_VALUE,"ответ микшера")));}
+   catch(IOException error){log(logger,"Микшер: проверим результат повторным чтением");}
+  }
+  byte[] after=download(connect,logger);
+  requireSameSlot(before,after);
+  long[] levels=Snapshot.mixerLevels(after,8);
+  if(levels.length!=8||levels[input]!=(enabled?0x01000000L:0L))throw new IOException("Маршрут не подтверждён повторным чтением");
+  requireOnlyRange(before,after,Snapshot.mixerOffset(before,8)+4*input,4,"Микшер");
+  return after;
+ }
+
+ static byte[] channelNamePacket(int channel,String name){
+  int object;
+  if(channel==0)object=0x0051;
+  else if(channel==8)object=0x11d5;
+  else throw new IllegalArgumentException("Переименование доступно для входа 1 и выхода 1");
+  String checked=name.trim();
+  java.nio.charset.Charset charset=java.nio.charset.Charset.forName("windows-1251");
+  if(checked.isEmpty()||!charset.newEncoder().canEncode(checked))throw new IllegalArgumentException("Введи имя в кодировке Windows-1251");
+  for(int i=0;i<checked.length();i++)if(Character.isISOControl(checked.charAt(i)))throw new IllegalArgumentException("Имя содержит управляющий символ");
+  byte[] encoded=checked.getBytes(charset);
+  if(encoded.length>32)throw new IllegalArgumentException("Имя должно занимать до 32 байт");
+  byte[] packet=new byte[38];
+  packet[4]=(byte)object;packet[5]=(byte)(object>>>8);
+  System.arraycopy(encoded,0,packet,6,encoded.length);
+  long checksum=crc(packet,4);
+  for(int i=0;i<4;i++)packet[i]=(byte)(checksum>>>(i*8));
+  return packet;
+ }
+
+ static byte[] renameChannel(Connect connect,byte[] displayed,int channel,String name,Log logger)throws IOException{
+  byte[] packet=channelNamePacket(channel,name);
+  int offset=Snapshot.channelNameOffset(displayed,channel);
+  byte[] before;
+  try(WriteSession session=openWriteSession(connect,logger)){
+   before=session.snapshot;
+   requireSameSlot(displayed,before);
+   Snapshot.channelNameOffset(before,channel);
+   for(int i=offset;i<offset+32;i++)if(displayed[i]!=before[i])throw new IOException("Имя изменилось. Считай настройки снова.");
+   if(Snapshot.name(before,offset,32).equals(Snapshot.name(packet,6,32)))return before;
+   send(session.output,commandFrame(0x47,new byte[]{0x20,0,0,0,0x22,0}));
+   if(readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность к записи имени")[0]!=1)
+    throw new IOException("A8 не готов принять имя");
+   send(session.output,packet);
+   try{log(logger,"Имя канала: ответ "+hex(readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"ответ на запись имени")));}
+   catch(IOException error){log(logger,"Имя канала: проверим результат повторным чтением");}
+  }
+  byte[] after=download(connect,logger);
+  requireSameSlot(before,after);
+  Snapshot.channelNameOffset(after,channel);
+  if(!Snapshot.name(after,offset,32).equals(Snapshot.name(packet,6,32)))throw new IOException("Имя не подтверждено повторным чтением");
+  requireOnlyRange(before,after,offset,32,"Имя канала");
+  return after;
+ }
+
  static byte[] setVerifiedMute(Connect connect,byte[] displayed,int channel,int value,Log logger)throws IOException{
   byte[] request=channel==0?WritePreview.raw(WritePreview.Parameter.IN1_MUTE,0x10,(long)value<<24):OutputControl.mute(channel,value);
   return setVerifiedScalar(connect,displayed,channel,Snapshot.Scalar.MUTE,value,request,logger);

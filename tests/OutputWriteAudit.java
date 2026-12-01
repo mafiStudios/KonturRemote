@@ -58,6 +58,21 @@ public class OutputWriteAudit{
    require(expected.getMessage().contains("другой активный слот"),"unexpected preset failure: "+expected);
   }
   assertSessionPrefix(wrongSlot,acks.toByteArray());
+  exact("7b294af216440b0aab1504000200000000000780000000000000000000000000",Protocol.mixerPacket(0,false,0x0b));
+  exact("7b29d979633d190ac71504000207010000000780000000000000000000000000",Protocol.mixerPacket(7,true,0x19));
+  for(int channel=8;channel<18;channel++)require(Snapshot.mixerLevels(orig,channel).length==8,"missing mixer record "+channel);
+  byte[] routed=orig.clone();int route=Snapshot.mixerOffset(orig,8)+4;
+  require(routed[route]==0,"mixer test expects an inactive route");
+  routed[route]=1;
+  exchange(orig,routed,new byte[0],Protocol.mixerPacket(1,true,0x0a),new byte[]{1,10},true,cn->Protocol.setMixerRoute(cn,orig,1,true,null));
+
+  byte[] nameHeader=H.parseHex("7b47af1ebc932200000022000000000000000000000000000000000000000000");
+  byte[] name=Protocol.channelNamePacket(0,"Передний левый 1");
+  exact("829b85745100cfe5f0e5e4ede8e920ebe5e2fbe9203100000000000000000000000000000000",name);
+  exact("f4c4c229d511e0ecef20ebe5e2fbe92031000000000000000000000000000000000000000000",Protocol.channelNamePacket(8,"амп левый 1"));
+  byte[] renamed=orig.clone();
+  System.arraycopy(name,6,renamed,Snapshot.channelNameOffset(orig,0),32);
+  exchange(orig,renamed,nameHeader,name,new byte[]{1,1},true,cn->Protocol.renameChannel(cn,orig,0,"Передний левый 1",null));
   System.out.println("PASS: KADSP session init (0x30/0x41/0x24), output crossover/PEQ/Mute bytes, readback and side-effect guards");
  }
 }

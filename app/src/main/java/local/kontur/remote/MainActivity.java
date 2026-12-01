@@ -24,29 +24,60 @@ public class MainActivity extends Activity {
  public void onCreate(Bundle state){
   super.onCreate(state);
   if(state!=null)logToSave=state.getString("logToSave");
-  LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(24,48,24,24);
-  TextView title=new TextView(this);title.setText("KONTUR A8 · Remote 0.136 (эксп.)");title.setTextSize(24);root.addView(title);
-  ip=new EditText(this);ip.setSingleLine(true);ip.setText("192.168.1.10");root.addView(ip);
-  read=new Button(this);read.setText("Считать настройки A8");root.addView(read);
-  gainProbe=new Button(this);gainProbe.setText("Проба Gain · вход 1");gainProbe.setEnabled(false);root.addView(gainProbe);
+  LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(dp(20),dp(26),dp(20),dp(24));root.setBackgroundColor(0xff101823);
+  TextView title=new TextView(this);title.setText("Kontur A8");title.setTextSize(34);title.setTextColor(0xffedf5ff);root.addView(title);
+  LinearLayout connection=homeSection(root,"Подключение");
+  status=new TextView(this);status.setText("Подключись к Wi-Fi процессора или открой файл настроек.");status.setTextColor(0xffafc4da);connection.addView(status);
+  ip=new EditText(this);ip.setSingleLine(true);ip.setText("192.168.1.10");ip.setContentDescription("IP-адрес процессора");connection.addView(ip);
+  read=new Button(this);read.setText("Считать настройки A8");connection.addView(read);read.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff76e4d7));read.setTextColor(0xff132c30);
+  LinearLayout controls=homeSection(root,"Настройки A8");
+  gainProbe=new Button(this);gainProbe.setText("Проба Gain · вход 1");gainProbe.setEnabled(false);controls.addView(gainProbe);
   gainProbe.setOnClickListener(v->chooseGainProbe());
-  showSettings=new Button(this);showSettings.setText("Каналы · АЧХ · редактор");showSettings.setEnabled(false);root.addView(showSettings);
-  showPresets=new Button(this);showPresets.setText("Показать список пресетов");showPresets.setEnabled(false);root.addView(showPresets);
-  save=new Button(this);save.setText("Экспорт считанного BIN");save.setEnabled(false);root.addView(save);
-  original=new Button(this);original.setText("Экспорт исходного снимка ZIP");original.setEnabled(false);root.addView(original);
-  compareFile=new Button(this);compareFile.setText("Сравнить BIN-файл с текущим чтением");compareFile.setEnabled(false);root.addView(compareFile);
-  Button open=new Button(this);open.setText("Открыть BIN / ASW / KAPA");root.addView(open);
+  showSettings=new Button(this);showSettings.setText("Каналы и эквалайзер");showSettings.setEnabled(false);controls.addView(showSettings);
+  showPresets=new Button(this);showPresets.setText("Пресеты");showPresets.setEnabled(false);controls.addView(showPresets);
+  LinearLayout files=homeSection(root,"Файлы настроек");
+  save=new Button(this);save.setText("Экспорт считанного BIN");save.setEnabled(false);files.addView(save);
+  original=new Button(this);original.setText("Экспорт исходного снимка ZIP");original.setEnabled(false);files.addView(original);
+  compareFile=new Button(this);compareFile.setText("Сравнить BIN-файл с текущим чтением");compareFile.setEnabled(false);files.addView(compareFile);
+  Button open=new Button(this);open.setText("Открыть BIN / ASW / KAPA");files.addView(open);
   open.setOnClickListener(v->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
    .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),OPEN_BIN));
-  Button copy=new Button(this);copy.setText("Скопировать журнал");root.addView(copy);
-  Button saveLog=new Button(this);saveLog.setText("Сохранить журнал TXT");root.addView(saveLog);
+  LinearLayout diagnostics=homeSection(root,"Диагностика");
+  Button toggleJournal=new Button(this);
+  toggleJournal.setText("Показать журнал");
+  diagnostics.addView(toggleJournal);
+  LinearLayout journal=new LinearLayout(this);
+  journal.setOrientation(LinearLayout.VERTICAL);
+  journal.setVisibility(android.view.View.GONE);
+  diagnostics.addView(journal);
+  toggleJournal.setOnClickListener(v->{
+   boolean visible=journal.getVisibility()==android.view.View.VISIBLE;
+   journal.setVisibility(visible?android.view.View.GONE:android.view.View.VISIBLE);
+   toggleJournal.setText(visible?"Показать журнал":"Свернуть журнал");
+  });
+  Button copy=new Button(this);copy.setText("Скопировать журнал");journal.addView(copy);
+  Button saveLog=new Button(this);saveLog.setText("Сохранить журнал TXT");journal.addView(saveLog);
   saveLog.setOnClickListener(v->{
    logToSave=log.getText().toString();
    startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-    .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"KonturRemote-0.138-log.txt"),SAVE_LOG);
+    .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"KonturRemote-log.txt"),SAVE_LOG);
   });
-  status=new TextView(this);status.setText("Подключись к Wi-Fi процессора или открой BIN с телефона.");root.addView(status);
-  log=new TextView(this);log.setTextIsSelectable(true);root.addView(log);ScrollView scroll=new ScrollView(this);scroll.addView(root);setContentView(scroll);
+  log=new TextView(this);
+  log.setTypeface(android.graphics.Typeface.MONOSPACE);
+  log.setTextColor(0xffafc4da);
+  log.setTextIsSelectable(true);
+  journal.addView(log);
+  for(LinearLayout section:new LinearLayout[]{connection,controls,files,diagnostics,journal}){
+   for(int i=0;i<section.getChildCount();i++){
+    if(section.getChildAt(i) instanceof Button){
+     Button key=(Button)section.getChildAt(i);
+     key.setAllCaps(false);
+     key.setMinHeight(dp(48));
+     if(key!=read)key.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff2a4158));
+    }
+   }
+  }
+  ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.addView(root);setContentView(scroll);
   read.setOnClickListener(v->start());save.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("application/octet-stream");i.putExtra(Intent.EXTRA_TITLE,"KonturA8_settings.bin");startActivityForResult(i,SAVE);});
   original.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("application/zip");i.putExtra(Intent.EXTRA_TITLE,"KonturA8_ORIGINAL.zip");startActivityForResult(i,ORIGINAL);});
   compareFile.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("*/*");i.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"application/octet-stream","application/x-binary","application/macbinary"});startActivityForResult(i,COMPARE);});
@@ -55,6 +86,28 @@ public class MainActivity extends Activity {
   try{Backup.load(getFilesDir());original.setEnabled(true);status.setText("Исходный снимок сохранён. Восстановление пока не проверено.");}catch(IOException ignored){}
   copy.setOnClickListener(v->{ClipboardManager cm=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);cm.setPrimaryClip(ClipData.newPlainText("Kontur log",log.getText()));Toast.makeText(this,"Скопировано",Toast.LENGTH_SHORT).show();});
  }
+ private int dp(int size){return Math.round(size*getResources().getDisplayMetrics().density);}
+
+ private LinearLayout homeSection(LinearLayout root,String label){
+  LinearLayout section=new LinearLayout(this);
+  section.setOrientation(LinearLayout.VERTICAL);
+  section.setPadding(dp(14),dp(12),dp(14),dp(12));
+  android.graphics.drawable.GradientDrawable surface=new android.graphics.drawable.GradientDrawable();
+  surface.setColor(0xff19283a);
+  surface.setCornerRadius(dp(18));
+  surface.setStroke(dp(1),0xff2b4056);
+  section.setBackground(surface);
+  LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(-1,-2);
+  size.topMargin=dp(14);
+  root.addView(section,size);
+  TextView title=new TextView(this);
+  title.setText(label);
+  title.setTextSize(18);
+  title.setTextColor(0xffedf5ff);
+  section.addView(title);
+  return section;
+ }
+
  @Override protected void onSaveInstanceState(Bundle state){
   super.onSaveInstanceState(state);
   state.putString("logToSave",logToSave);

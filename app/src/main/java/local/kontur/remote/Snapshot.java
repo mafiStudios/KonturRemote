@@ -95,6 +95,28 @@ public final class Snapshot {
   for(int i=0;i<8;i++)draft[offset+i]=(byte)(bits>>>(56-8*i));
   return draft;
  }
+ static int channelNameOffset(byte[] snapshot,int channel)throws IOException{
+  channels(snapshot);
+  return OFF[channel]-43;
+ }
+
+ static int mixerOffset(byte[] snapshot,int channel)throws IOException{
+  if(snapshot.length!=Protocol.SIZE||channel<8||channel>=OFF.length)return -1;
+  int[] addresses={0x0200,0x0208,0x0210,0x0218,0x0220,0x0238,0x0230,0x0228,0x0240,0x0248};
+  int record=OFF[channel]+(channel<16?933:10);
+  if(u(snapshot,record)!=7||u(snapshot,record+1)!=0||u(snapshot,record+2)!=8
+   ||u(snapshot,record+3)!=0||id(snapshot,record+4)!=addresses[channel-8])return -1;
+  return record+6;
+ }
+
+ static long[] mixerLevels(byte[] snapshot,int channel)throws IOException{
+  int offset=mixerOffset(snapshot,channel);
+  if(offset<0)return new long[0];
+  long[] levels=new long[8];
+  for(int i=0;i<levels.length;i++)levels[i]=value(snapshot,offset+4*i);
+  return levels;
+ }
+
  enum Scalar {
   MUTE(MUTE_OFFSET,1,"Mute"),
   DELAY(14,4,"Задержка"),

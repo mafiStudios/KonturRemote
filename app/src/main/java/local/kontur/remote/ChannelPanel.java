@@ -39,6 +39,8 @@ final class ChannelPanel extends LinearLayout {
 
  private final Apply apply;
  private final Spinner picker;
+ private final LinearLayout routing;
+ private final Button rename;
  private final TextView feedback,summary,bandStatus;
  private final Button mute,applyBand,applyDelay,outputGain;
  private final NumberControl delay;
@@ -66,15 +68,7 @@ final class ChannelPanel extends LinearLayout {
   header.setGravity(Gravity.CENTER_VERTICAL);
   picker=new Spinner(context);
   picker.setContentDescription("Выбрать канал");
-  String[] labels=new String[channels.length];
-  for(int i=0;i<channels.length;i++){
-   String number=i<8?"Вход "+(i+1):"Выход "+(i-7);
-   labels[i]=channels[i].name.isEmpty()?number:number+" · "+channels[i].name;
-  }
-  ArrayAdapter<String> adapter=new ArrayAdapter<>(context,android.R.layout.simple_spinner_item,labels);
-  adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-  picker.setAdapter(adapter);
-  picker.setSelection(channelIndex);
+  bindPicker();
   header.addView(picker,new LayoutParams(0,dp(48),1));
   mute=button("Переключить Mute");
   mute.setOnClickListener(v->toggleMute());
@@ -94,6 +88,9 @@ final class ChannelPanel extends LinearLayout {
 
   summary=label("",14,SECONDARY);
   body.addView(summary);
+  rename=button("Переименовать канал");
+  rename.setOnClickListener(v->renameChannel());
+  if(apply!=null)body.addView(rename);
   outputGain=button("Изменить Gain");
   outputGain.setOnClickListener(v->chooseOutputGain());
   if(apply!=null)body.addView(outputGain);
@@ -127,6 +124,7 @@ final class ChannelPanel extends LinearLayout {
   LinearLayout filterCard=card(body,"Кроссовер");
   highPass=new FilterControls(filterCard,true);
   lowPass=new FilterControls(filterCard,false);
+  routing=card(body,"Микшер входов");
 
   picker.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
    @Override public void onItemSelected(AdapterView<?> parent,View view,int position,long id){
@@ -142,6 +140,18 @@ final class ChannelPanel extends LinearLayout {
   showChannel();
  }
 
+ private void bindPicker(){
+  String[] labels=new String[channels.length];
+  for(int i=0;i<channels.length;i++){
+   String number=i<8?"Вход "+(i+1):"Выход "+(i-7);
+   labels[i]=channels[i].name.isEmpty()?number:number+" · "+channels[i].name;
+  }
+  ArrayAdapter<String> adapter=new ArrayAdapter<>(context,android.R.layout.simple_spinner_item,labels);
+  adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+  picker.setAdapter(adapter);
+  picker.setSelection(channelIndex);
+ }
+
  private void showChannel(){
   Snapshot.Channel selected=channels[channelIndex];
   int slot=Snapshot.u(snapshot,0)|(Snapshot.u(snapshot,1)<<8);
@@ -150,6 +160,9 @@ final class ChannelPanel extends LinearLayout {
   description.append(selected.isMuted()?" · Звук отключён":" · Звук включён");
   summary.setText(description.toString());
   mute.setEnabled(apply!=null&&!busy&&(channelIndex==0||OutputControl.supported(channelIndex)));
+  rename.setVisibility(channelIndex==0||channelIndex==8?VISIBLE:GONE);
+  rename.setEnabled(apply!=null&&!busy);
+  bindMixer();
   outputGain.setVisibility(channelIndex==8||channelIndex==9?VISIBLE:GONE);
   outputGain.setEnabled(apply!=null&&!busy);
   boolean editableDelay=apply!=null&&!busy&&selected.hasDelay&&(channelIndex==8||channelIndex==9);
@@ -215,6 +228,55 @@ final class ChannelPanel extends LinearLayout {
   }
  }
 
+ private void renameChannel(){
+  int index=channelIndex;
+  byte[] displayed=snapshot;
+  EditText field=new EditText(getContext());
+  field.setSingleLine(true);
+  field.setText(channels[index].name);
+  field.setSelectAllOnFocus(true);
+  android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(getContext()).setTitle("Название канала")
+   .setView(field).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
+  dialog.setOnShowListener(event->dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(view->{
+   String name=field.getText().toString();
+   try{
+    Protocol.channelNamePacket(index,name);
+    dialog.dismiss();
+    write((connect,logger)->Protocol.renameChannel(connect,displayed,index,name,logger));
+   }catch(IllegalArgumentException error){
+    field.setError(error.getMessage());
+   }
+  }));
+  dialog.show();
+ }
+
+ private void bindMixer(){
+  while(routing.getChildCount()>1)routing.removeViewAt(1);
+  long[] levels;
+  try{levels=Snapshot.mixerLevels(snapshot,channelIndex);}
+  catch(IOException error){levels=new long[0];}
+  routing.setVisibility(levels.length==0?GONE:VISIBLE);
+  for(int i=0;i<levels.length;i++){
+   final int input=i;
+   long raw=levels[i];
+   CheckBox route=new CheckBox(getContext());
+   String inputName=channels[i].name.isEmpty()?"Вход "+(i+1):channels[i].name;
+   String level=raw==0?"выкл.":String.format(Locale.ROOT,"%+.2f дБ",20*Math.log10(raw/16777216.0));
+   route.setText(inputName+" · "+level);
+   route.setTextColor(TEXT);
+   route.setButtonTintList(ColorStateList.valueOf(ACCENT));
+   route.setChecked(raw!=0);
+   route.setEnabled(!busy&&apply!=null&&channelIndex==8&&(raw==0||raw==0x01000000L));
+   route.setOnClickListener(view->{
+    boolean enabled=route.isChecked();
+    route.setChecked(raw!=0);
+    byte[] displayed=snapshot;
+    write((connect,logger)->Protocol.setMixerRoute(connect,displayed,input,enabled,logger));
+   });
+   routing.addView(route);
+  }
+ }
+
  private void chooseOutputGain(){
   int index=channelIndex;
   byte[] displayed=snapshot;
@@ -258,6 +320,8 @@ final class ChannelPanel extends LinearLayout {
    mute.setEnabled(false);
    applyDelay.setEnabled(false);
    outputGain.setEnabled(false);
+   rename.setEnabled(false);
+   for(int i=1;i<routing.getChildCount();i++)routing.getChildAt(i).setEnabled(false);
    delay.allow(false);
    applyBand.setEnabled(false);
    frequency.allow(false);quality.allow(false);gain.allow(false);
@@ -267,7 +331,10 @@ final class ChannelPanel extends LinearLayout {
  }
 
  void showResult(byte[] actual)throws IOException{
-  channels=Snapshot.channels(actual);
+  Snapshot.Channel[] updated=Snapshot.channels(actual);
+  boolean labelsChanged=!updated[channelIndex].name.equals(channels[channelIndex].name);
+  channels=updated;
+  if(labelsChanged)bindPicker();
   snapshot=actual;
   setBusy(false);
   showChannel();
