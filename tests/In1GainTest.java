@@ -21,14 +21,14 @@ public class In1GainTest{
  }
  private static void outputWrites()throws Exception{
   byte[] before=snapshot(UPPER);Queue<Session> q=new ArrayDeque<>();int newMute=1-Snapshot.channels(before)[8].muteRaw;byte[] muted=Snapshot.editDraft(before,8,0,Snapshot.DraftField.MUTE_RAW,newMute);
-  Session mute=writeSession(q,before,new byte[]{1,0x10});queueRead(q,muted);require(Arrays.equals(muted,Protocol.setVerifiedMute(q::remove,before,8,newMute,null)),"Mute readback");handshake(mute);tail(mute,"7b297d7141ad100afb1104004525010000001180000000000000000000000000");require(q.isEmpty(),"Mute queue");
+  Session mute=writeSession(q,before,new byte[]{1,0x0a});queueRead(q,muted);require(Arrays.equals(muted,Protocol.setVerifiedMute(q::remove,before,8,newMute,null)),"Mute readback");handshake(mute);tail(mute,"7b297d7141ad100afb1104004525010000001180000000000000000000000000");require(q.isEmpty(),"Mute queue");
   byte[] packet=OutputControl.filter(8,true,false,65),bypass=before.clone();int off=5357;for(int st=0;st<4;st++)System.arraycopy(packet,10+30*st,bypass,off+2+20*st,20);System.arraycopy(packet,128,bypass,off+82,11);
   Session filter=writeSession(q,before,new byte[]{1,1});queueRead(q,bypass);require(Arrays.equals(bypass,Protocol.setVerifiedFilter(q::remove,before,8,true,false,65,null)),"Filter readback");handshake(filter);
   byte[] ft=new byte[171];System.arraycopy(OutputControl.filterHeader(),0,ft,0,32);System.arraycopy(packet,0,ft,32,139);byte[] fs=filter.request.toByteArray();require(Arrays.equals(Arrays.copyOfRange(fs,fs.length-171,fs.length),ft)&&q.isEmpty(),"Filter wire");
  }
  public static void main(String[] args)throws Exception{
-  peq();outputWrites();String lower="7b29d0183672100a8000040044f5015f599a1000000000000000000000000000",upper="7b29c0fe1f2f130a8000040044f501699c0f1000000000000000000000000000";
-  transition(UPPER,LOWER,LOWER,new byte[]{1,0x10},lower,true);transition(0x01699c10L,LOWER,LOWER,new byte[]{1,0x10},lower,true);transition(LOWER,UPPER,0x01699c10L,new byte[]{1,0x13},upper,true);transition(LOWER,UPPER,UPPER,new byte[]{1,0x13},upper,true);transition(UPPER,LOWER,LOWER,new byte[0],lower,true);transition(UPPER,LOWER,UPPER,new byte[]{1,0x10},lower,false);
+  peq();outputWrites();String lower="7b297b2507980a0a8000040044f5015f599a1000000000000000000000000000",upper="7b29417293270a0a8000040044f501699c101000000000000000000000000000";
+  transition(UPPER,LOWER,LOWER,new byte[]{1,0x10},lower,true);transition(0x01699c10L,LOWER,LOWER,new byte[]{1,0x10},lower,true);transition(LOWER,UPPER,0x01699c10L,new byte[]{1,0x0a},upper,true);transition(LOWER,UPPER,UPPER,new byte[]{1,0x13},upper,true);transition(UPPER,LOWER,LOWER,new byte[0],lower,true);transition(UPPER,LOWER,UPPER,new byte[]{1,0x10},lower,false);
   Queue<Session> q=new ArrayDeque<>();Session noop=writeSession(q,snapshot(UPPER),new byte[0]);require(Arrays.equals(Protocol.setVerifiedIn1Gain(q::remove,UPPER,null),snapshot(UPPER)),"No-op");handshake(noop);require(q.isEmpty(),"No-op queue");
   Session unsupported=writeSession(q,snapshot(0x01000000L),new byte[0]);try{Protocol.setVerifiedIn1Gain(q::remove,UPPER,null);throw new AssertionError("Unsupported baseline accepted");}catch(IOException e){require(e.getMessage().contains("вне проверенной пары"),"Wrong baseline error");}handshake(unsupported);require(q.isEmpty(),"Unsupported queue");
   try{Protocol.setVerifiedIn1Gain(q::remove,0x01000000L,null);throw new AssertionError("Bad target accepted");}catch(IllegalArgumentException expected){}

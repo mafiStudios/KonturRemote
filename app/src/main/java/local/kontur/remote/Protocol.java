@@ -170,10 +170,10 @@ public final class Protocol {
  }
 
  // Match the phone experiment: identify on one socket, read on a fresh socket.
- static final long IN1_GAIN_275=0x015f599aL, IN1_GAIN_300=0x01699c0fL;
+ static final long IN1_GAIN_275=0x015f599aL, IN1_GAIN_300=0x01699c10L;
 
  static boolean matchesIn1Gain(long value,long target){
-  return value==target||(target==IN1_GAIN_300&&value==0x01699c10L);
+  return value==target||(target==IN1_GAIN_300&&value==0x01699c0fL);
  }
  static String gainLabel(long raw){
   return String.format(Locale.ROOT,"%.2f дБ (0x%08x)",20*Math.log10(raw/16777216.0),raw);
@@ -187,7 +187,7 @@ public final class Protocol {
    log(logger,"Gain IN1 до: "+gainLabel(previous)+"; цель: "+gainLabel(target));
    if(matchesIn1Gain(previous,target)){log(logger,"ИТОГ: уже установлено, запись не требовалась");return before;}
    if(previous!=IN1_GAIN_275&&!matchesIn1Gain(previous,IN1_GAIN_300))throw new IOException("Текущий Gain IN1 вне проверенной пары +2,75 / +3,00 дБ. Запись не выполнялась.");
-   int sequence=target==IN1_GAIN_275?0x10:0x13;byte[] packet=WritePreview.raw(WritePreview.Parameter.IN1_GAIN,sequence,target);send(session.output,packet);
+   int sequence=0x0a;byte[] packet=WritePreview.raw(WritePreview.Parameter.IN1_GAIN,sequence,target);send(session.output,packet);
    try{byte[] reply=readFor(session.input,session.socket,2,5000,Long.MAX_VALUE,"ответ на запись Gain IN1");log(logger,"Ответ на команду: "+hex(reply)+(WritePreview.ackMatches(reply,sequence)?" (ACK)":" (неожиданный ответ)"));}
    catch(IOException error){log(logger,"Ответ на запись Gain IN1 недоступен: "+error.getMessage());}
   }
