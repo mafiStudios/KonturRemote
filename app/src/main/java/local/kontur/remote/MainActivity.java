@@ -14,7 +14,7 @@ public class MainActivity extends Activity {
  private static final int SAVE=41, ORIGINAL=42, COMPARE=43;
  private EditText ip;
  private TextView status,log;
- private Button read,save,original,compareFile,showSettings,showPresets;
+ private Button read,save,original,compareFile,showSettings,showPresets,gainControl;
  private byte[] settings;
  private String[] presetNames;
  private volatile boolean closing;
@@ -29,10 +29,12 @@ public class MainActivity extends Activity {
   save=new Button(this);save.setText("Экспорт считанного BIN");save.setEnabled(false);root.addView(save);
   original=new Button(this);original.setText("Экспорт исходного снимка ZIP");original.setEnabled(false);root.addView(original);
   compareFile=new Button(this);compareFile.setText("Сравнить BIN-файл с текущим чтением");compareFile.setEnabled(false);root.addView(compareFile);
+  gainControl=new Button(this);gainControl.setText("Изменить Gain IN1");root.addView(gainControl);
+  gainControl.setOnClickListener(v->chooseIn1Gain());
   Button preview=new Button(this);preview.setText("Проверить регулировку (офлайн)");root.addView(preview);
   preview.setOnClickListener(v->previewGain());
   Button copy=new Button(this);copy.setText("Скопировать журнал");root.addView(copy);
-  status=new TextView(this);status.setText("Только чтение. Подключись к Wi-Fi процессора.");root.addView(status);
+  status=new TextView(this);status.setText("Подключись к Wi-Fi процессора.");root.addView(status);
   ScrollView scroll=new ScrollView(this);log=new TextView(this);log.setTextIsSelectable(true);scroll.addView(log);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);
   read.setOnClickListener(v->start());save.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("application/octet-stream");i.putExtra(Intent.EXTRA_TITLE,"KonturA8_settings.bin");startActivityForResult(i,SAVE);});
   original.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("application/zip");i.putExtra(Intent.EXTRA_TITLE,"KonturA8_ORIGINAL.zip");startActivityForResult(i,ORIGINAL);});
@@ -101,26 +103,61 @@ public class MainActivity extends Activity {
   if(wifiCount==0)throw new IOException("Wi-Fi не подключён. Подключись к точке доступа Kontur A8.");
   throw new IOException("Не удалось выбрать Wi-Fi сеть для "+target.getHostAddress()+". Подключись к Kontur A8 и отключи другие Wi-Fi сети.");
  }
+ private Protocol.Connect connectTo(InetAddress target)throws IOException{
+    ConnectivityManager cm=(ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
+    final Network network=selectWifiNetwork(cm,target);
+    line("Для соединений с DSP выбрана сеть "+network);
+    return ()->{
+     line("TCP: подключение к "+target.getHostAddress()+":7001 (тайм-аут "+Protocol.TCP_CONNECT_TIMEOUT_MS+" мс)");
+     Socket s=network.getSocketFactory().createSocket();
+     try{s.connect(new InetSocketAddress(target,7001),Protocol.TCP_CONNECT_TIMEOUT_MS);line("TCP: соединение с "+target.getHostAddress()+":7001 установлено");return s;}
+     catch(IOException e){line("TCP: соединение не установлено: "+e.getClass().getSimpleName()+": "+e.getMessage());try{s.close();}catch(IOException ignored){}throw e;}
+    };
+ }
+ private void chooseIn1Gain(){
+  String[] choices={"+2,75 дБ","+3,00 дБ"};
+  new android.app.AlertDialog.Builder(this).setTitle("Gain входа IN1")
+   .setItems(choices,(dialog,index)->applyIn1Gain(index==0?Protocol.IN1_GAIN_275:Protocol.IN1_GAIN_300,choices[index]))
+   .setNegativeButton("Отмена",null).show();
+ }
+ private void applyIn1Gain(long targetGain,String label){
+  final InetAddress target;
+  try{target=Ipv4Address.parse(ip.getText().toString().trim());}
+  catch(IOException invalid){status.setText(invalid.getMessage());return;}
+  read.setEnabled(false);gainControl.setEnabled(false);ip.setEnabled(false);
+  save.setEnabled(false);compareFile.setEnabled(false);showSettings.setEnabled(false);showPresets.setEnabled(false);
+  settings=null;presetNames=null;status.setText("Проверка Gain IN1…");
+  new Thread(()->{
+   byte[] verified=null;
+   String result;
+   try{
+    verified=Protocol.setVerifiedIn1Gain(connectTo(target),targetGain,this::line);
+    result="Gain IN1 "+label+" · подтверждено чтением";
+   }catch(IOException error){
+    result=error.getMessage();
+   }
+   final byte[] snapshot=verified;
+   final String message=result;
+   runOnUiThread(()->{
+    if(closing)return;
+    settings=snapshot;status.setText(message);
+    save.setEnabled(snapshot!=null);compareFile.setEnabled(snapshot!=null);showSettings.setEnabled(snapshot!=null);
+    read.setEnabled(true);gainControl.setEnabled(true);ip.setEnabled(true);
+   });
+  }).start();
+ }
  private void start(){
   String host=ip.getText().toString().trim();
   final InetAddress target;
   try{target=Ipv4Address.parse(host);}catch(IOException invalid){status.setText(invalid.getMessage());return;}
-  read.setEnabled(false);save.setEnabled(false);compareFile.setEnabled(false);showSettings.setEnabled(false);showPresets.setEnabled(false);settings=null;presetNames=null;log.setText("");status.setText("Подключение…");
+  read.setEnabled(false);gainControl.setEnabled(false);save.setEnabled(false);compareFile.setEnabled(false);showSettings.setEnabled(false);showPresets.setEnabled(false);settings=null;presetNames=null;log.setText("");status.setText("Подключение…");
   new Thread(()->{
    boolean presetsAvailable=false;
    String[] names=null;
    try{
     line("========== НОВОЕ ЧТЕНИЕ KONTUR A8 ==========");
     line("Цель: "+host+":7001; тайм-аут TCP "+Protocol.TCP_CONNECT_TIMEOUT_MS+" мс");
-    ConnectivityManager cm=(ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
-    final Network network=selectWifiNetwork(cm,target);
-    line("Для соединений с DSP выбрана сеть "+network);
-    Protocol.Connect connect=()->{
-     line("TCP: подключение к "+target.getHostAddress()+":7001 (тайм-аут "+Protocol.TCP_CONNECT_TIMEOUT_MS+" мс)");
-     Socket s=network.getSocketFactory().createSocket();
-     try{s.connect(new InetSocketAddress(target,7001),Protocol.TCP_CONNECT_TIMEOUT_MS);line("TCP: соединение с "+target.getHostAddress()+":7001 установлено");return s;}
-     catch(IOException e){line("TCP: соединение не установлено: "+e.getClass().getSimpleName()+": "+e.getMessage());try{s.close();}catch(IOException ignored){}throw e;}
-    };
+    Protocol.Connect connect=connectTo(target);
     runOnUiThread(()->status.setText("Считывание настроек…"));
     byte[] result=Protocol.download(connect,this::line);
     line("Основные настройки считаны: "+result.length+" байт");
@@ -149,13 +186,13 @@ public class MainActivity extends Activity {
     catch(IOException unknown){line("Декодирование части настроек недоступно: "+unknown.getMessage());}
     final boolean presetResult=presetsAvailable;
     final String[] presetResultNames=names;
-    runOnUiThread(()->{if(closing)return;settings=result;presetNames=presetResultNames;status.setText(presetResult?"Настройки считаны · список пресетов доступен":"Настройки считаны · список пресетов недоступен");save.setEnabled(true);original.setEnabled(true);compareFile.setEnabled(true);showSettings.setEnabled(true);showPresets.setEnabled(presetResult);read.setEnabled(true);});
+    runOnUiThread(()->{if(closing)return;settings=result;presetNames=presetResultNames;status.setText(presetResult?"Настройки считаны · список пресетов доступен":"Настройки считаны · список пресетов недоступен");save.setEnabled(true);original.setEnabled(true);compareFile.setEnabled(true);showSettings.setEnabled(true);showPresets.setEnabled(presetResult);read.setEnabled(true);gainControl.setEnabled(true);});
     line("========== ИТОГ: ЧТЕНИЕ НАСТРОЕК УСПЕШНО ==========");
    }catch(Exception e){
     String message=e.getClass().getSimpleName()+": "+(e.getMessage()==null?"без дополнительной информации":e.getMessage());
     line("========== ИТОГ: НАСТРОЙКИ НЕДОСТУПНЫ ==========");
     line(message);
-    runOnUiThread(()->{if(!closing){status.setText("Настройки недоступны: "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()));read.setEnabled(true);}});
+    runOnUiThread(()->{if(!closing){status.setText("Настройки недоступны: "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()));read.setEnabled(true);gainControl.setEnabled(true);}});
    }
   }).start();
  }

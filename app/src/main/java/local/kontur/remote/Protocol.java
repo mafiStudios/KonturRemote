@@ -111,6 +111,36 @@ public final class Protocol {
   return result;
  }
  // Match the phone experiment: identify on one socket, read on a fresh socket.
+ static final long IN1_GAIN_275=0x015f599aL, IN1_GAIN_300=0x01699c0fL;
+
+ /** Writes only the two IN1 values verified on an A8, with independent readback. */
+ public static byte[] setVerifiedIn1Gain(Connect connect, long target, Log logger)throws IOException{
+  if(target!=IN1_GAIN_275&&target!=IN1_GAIN_300)throw new IllegalArgumentException("Unverified IN1 gain");
+  byte[] before=download(connect,logger);
+  long previous=Snapshot.channels(before)[0].gainRaw;
+  if(previous==target)return before;
+  if(previous!=IN1_GAIN_275&&previous!=IN1_GAIN_300)
+   throw new IOException("Текущий Gain IN1 вне проверенной пары +2,75 / +3,00 дБ. Запись не выполнялась.");
+  int sequence=target==IN1_GAIN_275?0x10:0x13;
+  byte[] packet=WritePreview.raw(WritePreview.Parameter.IN1_GAIN,sequence,target);
+  try(Socket socket=connect.open()){
+   send(socket.getOutputStream(),packet);
+   byte[] reply=readBeforeDeadline(new DataInputStream(socket.getInputStream()),socket,2,
+     deadlineAfter(5000),"ответ на запись Gain IN1");
+   if(!WritePreview.ackMatches(reply,sequence))log(logger,"Ответ на запись Gain IN1 не совпал с ожидаемым");
+  }catch(IOException error){
+   log(logger,"Ответ на запись Gain IN1 недоступен: "+error.getMessage());
+  }
+  byte[] after;
+  try{
+   after=download(connect,logger);
+   if(before[0]!=after[0]||before[1]!=after[1]||Snapshot.channels(after)[0].gainRaw!=target)
+    throw new IOException("Фактическое значение или активный пресет не совпали с ожидаемыми");
+  }catch(IOException error){
+   throw new IOException("Запись Gain IN1 не подтверждена. Считай настройки повторно. "+error.getMessage(),error);
+  }
+  return after;
+ }
  public static byte[] download(Connect connect,Log l)throws IOException{
   return download(connect,l,IDENTIFY_TIMEOUT_MS,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS,DOWNLOAD_TOTAL_TIMEOUT_MS,3);
  }

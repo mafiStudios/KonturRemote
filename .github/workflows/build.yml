@@ -29,8 +29,9 @@ jobs:
 
       - name: Test protocol
         run: |
-          javac -encoding UTF-8 -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/Protocol.java app/src/main/java/local/kontur/remote/Backup.java app/src/main/java/local/kontur/remote/Snapshot.java app/src/main/java/local/kontur/remote/WritePreview.java app/src/main/java/local/kontur/remote/Ipv4Address.java tests/Ipv4AddressTest.java tests/WritePreviewTest.java tests/PresetTest.java tests/DiagnosticsTest.java tests/SnapshotTest.java tests/BackupTest.java tests/PhoneReplay.java tests/Replay.java
+          javac -encoding UTF-8 -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/Protocol.java app/src/main/java/local/kontur/remote/Backup.java app/src/main/java/local/kontur/remote/Snapshot.java app/src/main/java/local/kontur/remote/WritePreview.java app/src/main/java/local/kontur/remote/Ipv4Address.java tests/Ipv4AddressTest.java tests/In1GainTest.java tests/WritePreviewTest.java tests/PresetTest.java tests/DiagnosticsTest.java tests/SnapshotTest.java tests/BackupTest.java tests/PhoneReplay.java tests/Replay.java
           java -cp /tmp/kontur-tests local.kontur.remote.Ipv4AddressTest
+          java -cp /tmp/kontur-tests local.kontur.remote.In1GainTest
           java -cp /tmp/kontur-tests local.kontur.remote.WritePreviewTest
           java -cp /tmp/kontur-tests local.kontur.remote.PresetTest
           java -cp /tmp/kontur-tests local.kontur.remote.DiagnosticsTest
