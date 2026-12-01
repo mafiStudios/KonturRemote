@@ -8,9 +8,9 @@ import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.Locale;
+import static local.kontur.remote.FriendlyUi.*;
 
 final class SignalMeter extends LinearLayout {
- private static final int LIGHT=0xffe6f0fa, MUTED=0xffa4bacd;
  private final TextView value, reduction;
  private final Bar bar;
 
@@ -20,11 +20,11 @@ final class SignalMeter extends LinearLayout {
   setPadding(0,dp(9),0,dp(7));
   LinearLayout title=new LinearLayout(context);
   title.setGravity(Gravity.CENTER_VERTICAL);
-  TextView label=text(name,14,LIGHT);
+  TextView label=text(name,14,INK);
   label.setSingleLine(true);
   label.setEllipsize(android.text.TextUtils.TruncateAt.END);
   title.addView(label,new LayoutParams(0,-2,1));
-  value=text("—",13,LIGHT);
+  value=text("—",13,TEAL);
   value.setGravity(Gravity.END);
   title.addView(value,new LayoutParams(dp(93),-2));
   addView(title);
@@ -75,7 +75,7 @@ final class SignalMeter extends LinearLayout {
    float step=getWidth()/(float)SEGMENTS;
    float gap=Math.min(step*0.25f,2*getResources().getDisplayMetrics().density);
    for(int i=0;i<SEGMENTS;i++){
-    paint.setColor(i>=filled?0xff26394b:i>=28?0xffff8290:i>=23?0xffffc078:0xff72e2cb);
+    paint.setColor(i>=filled?0xffe1ebe4:i>=28?0xffad4147:i>=23?0xffb87526:0xff298567);
     canvas.drawRoundRect(i*step,0,(i+1)*step-gap,getHeight(),gap,gap,paint);
    }
   }

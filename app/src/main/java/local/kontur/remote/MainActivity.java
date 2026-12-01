@@ -12,19 +12,24 @@ import java.util.Locale;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ScheduledFuture;
+import android.view.Gravity;
+import android.view.View;
+import static local.kontur.remote.FriendlyUi.*;
 
 public class MainActivity extends Activity {
  private static final int SAVE=41, ORIGINAL=42, COMPARE=43, OPEN_BIN=46, SAVE_LOG=47, SAVE_KAPA=48, OPEN_PRESET=49, SAVE_PRESET_BACKUP=50, OPEN_KAPA_BATCH=51;
- private EditText ip;
+ private String ip;
  private InetAddress settingsTarget;
  private String logToSave;
  private byte[] kapaToSave;
  private int restoreSlot=-1;
  private String backupToSave;
- private TextView status;
+ private TextView status,homeTitle,activePreset;
+ private ProgressBar connecting;
+ private LinearLayout homeActions,firstConnection;
  private final StringBuilder journal=new StringBuilder();
  private static final int JOURNAL_LIMIT=100000;
- private static final int BACKGROUND=0xff0c1520, SURFACE=0xff152434, TEXT=0xffe6f0fa, MUTED=0xffa4bacd, ACCENT=0xff72e2cb;
+
  private final ScheduledThreadPoolExecutor deviceWorker=new ScheduledThreadPoolExecutor(1);
  private interface MeterUpdates {void update(Protocol.MeterReading sample);}
  private MeterMonitor monitor;
@@ -38,56 +43,84 @@ public class MainActivity extends Activity {
   super.onCreate(state);
   deviceWorker.setRemoveOnCancelPolicy(true);
   if(state!=null){logToSave=state.getString("logToSave");kapaToSave=state.getByteArray("kapaToSave");restoreSlot=state.getInt("restoreSlot",-1);backupToSave=state.getString("backupToSave");}
-  LinearLayout root=new LinearLayout(this);
-  root.setOrientation(LinearLayout.VERTICAL);
-  root.setPadding(dp(20),dp(26),dp(20),dp(20));
-  root.setBackgroundColor(BACKGROUND);
+  LinearLayout root=FriendlyUi.column(this);
+  root.setPadding(dp(20),dp(14),dp(20),dp(20));
+  root.setBackgroundColor(PAPER);
+  root.setFocusableInTouchMode(true);
   ScrollView scroll=new ScrollView(this);
-  scroll.setBackgroundColor(BACKGROUND);
+  scroll.setBackgroundColor(PAPER);
   scroll.setFillViewport(true);
+  scroll.setClipToPadding(false);
   scroll.addView(root);
   scroll.setOnApplyWindowInsetsListener((view,insets)->{
-   root.setPadding(dp(20),dp(20)+insets.getSystemWindowInsetTop(),dp(20),dp(20)+insets.getSystemWindowInsetBottom());
+   root.setPadding(dp(20)+insets.getSystemWindowInsetLeft(),dp(12)+insets.getSystemWindowInsetTop(),
+    dp(20)+insets.getSystemWindowInsetRight(),dp(20)+insets.getSystemWindowInsetBottom());
    return insets;
   });
   setContentView(scroll);
 
   LinearLayout header=new LinearLayout(this);
-  header.setGravity(android.view.Gravity.CENTER_VERTICAL);
-  LinearLayout brand=new LinearLayout(this);
-  brand.setOrientation(LinearLayout.VERTICAL);
-  brand.addView(homeLabel("Kontur Remote",30,TEXT));
-  brand.addView(homeLabel("Аудиопроцессор A8",14,MUTED));
+  header.setGravity(Gravity.CENTER_VERTICAL);
+  TextView brand=homeLabel("Kontur Remote",21,INK);
   header.addView(brand,new LinearLayout.LayoutParams(0,-2,1));
-  Button options=homeButton("⋯",false);
-  options.setContentDescription("Файлы и диагностика");
-  options.setTextSize(25);
-  header.addView(options,new LinearLayout.LayoutParams(dp(54),dp(52)));
+  Button options=homeButton("Ещё",false);
+  options.setContentDescription("Ещё: файлы и диагностика");
+  header.addView(options,new LinearLayout.LayoutParams(-2,dp(48)));
   root.addView(header);
 
-  LinearLayout connection=homeSection(root,"Устройство");
-  status=homeLabel("Подключись к Wi-Fi процессора",14,MUTED);
-  status.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
-  connection.addView(status);
-  ip=new EditText(this);
-  ip.setSingleLine(true);
-  ip.setText(getPreferences(MODE_PRIVATE).getString("address","192.168.1.10"));
-  ip.setTextColor(TEXT);
-  ip.setContentDescription("IP-адрес процессора");
-  ip.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);
-  connection.addView(ip);
-  read=homeButton("Подключиться",true);
-  connection.addView(read);
+  LinearLayout device=homeSection(root,"");
+  device.setPadding(dp(18),dp(16),dp(18),dp(16));
+  device.setBackground(FriendlyUi.surface(this,TEAL_SOFT,24,0xffd0e8d9));
+  homeTitle=homeLabel("Подключи свой A8",29,INK);
+  device.addView(homeTitle);
+  activePreset=homeLabel("",15,TEAL);
+  activePreset.setPadding(0,dp(3),0,0);
+  device.addView(activePreset);
+  status=homeLabel("Телефон и процессор должны быть в одной Wi‑Fi сети.",15,MUTED);
+  status.setPadding(0,dp(6),0,dp(12));
+  status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+  device.addView(status);
+  connecting=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+  connecting.setIndeterminate(true);
+  connecting.setVisibility(View.GONE);
+  connecting.setContentDescription("Чтение настроек A8");
+  device.addView(connecting,new LinearLayout.LayoutParams(-1,dp(6)));
+
+  firstConnection=FriendlyUi.column(this);
+  Button wifi=homeButton("Открыть настройки Wi‑Fi",false);
+  FriendlyUi.colorButton(wifi,WHITE,TEAL,14);
+  wifi.setOnClickListener(v->{
+   try{startActivity(new Intent(android.provider.Settings.ACTION_WIFI_SETTINGS));}
+   catch(ActivityNotFoundException error){Toast.makeText(this,"Открой Wi‑Fi в настройках телефона",Toast.LENGTH_SHORT).show();}
+  });
+  firstConnection.addView(wifi,new LinearLayout.LayoutParams(-1,-2));
+  device.addView(firstConnection);
+  ip=getPreferences(MODE_PRIVATE).getString("address","192.168.1.10");
+
+  read=homeButton("Подключиться к A8",true);
+  addHomeAction(device,read);
   read.setOnClickListener(v->start());
 
-  LinearLayout controls=homeSection(root,"Настройка звука");
-  showSettings=homeButton("Каналы и эквалайзер",true);
-  showLevels=homeButton("Индикаторы уровня",false);
+  homeActions=homeSection(root,"Настройка звука");
+  TextView description=homeLabel("Выбери канал, чтобы настроить усиление, эквалайзер и срезы.",15,MUTED);
+  description.setPadding(0,dp(3),0,dp(8));
+  homeActions.addView(description);
+  showSettings=homeButton("Настроить каналы  ›",true);
+  addHomeAction(homeActions,showSettings);
+  LinearLayout secondary=new LinearLayout(this);
+  LinearLayout.LayoutParams pair=new LinearLayout.LayoutParams(-1,-2);
+  pair.topMargin=dp(10);
+  homeActions.addView(secondary,pair);
+  showLevels=homeButton("Уровни сигнала",false);
   showPresets=homeButton("Пресеты",false);
-  for(Button action:new Button[]{showSettings,showLevels,showPresets}){
-   action.setEnabled(false);
-   controls.addView(action);
-  }
+  showPresets.setContentDescription("Пресеты: сохранённые настройки звука");
+  LinearLayout.LayoutParams left=new LinearLayout.LayoutParams(0,-1,1);
+  left.setMarginEnd(dp(6));
+  secondary.addView(showLevels,left);
+  LinearLayout.LayoutParams right=new LinearLayout.LayoutParams(0,-1,1);
+  right.setMarginStart(dp(6));
+  secondary.addView(showPresets,right);
+  for(Button action:new Button[]{showSettings,showLevels,showPresets})action.setEnabled(false);
   showSettings.setOnClickListener(v->showSettings());
   showLevels.setOnClickListener(v->showLevels());
   showPresets.setOnClickListener(v->showPresets());
@@ -103,25 +136,57 @@ public class MainActivity extends Activity {
    .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),COMPARE));
   try{Backup.load(getFilesDir());original.setEnabled(true);}catch(IOException ignored){}
   options.setOnClickListener(v->showTools(options));
+  refreshHome();
  }
 
- private TextView homeLabel(String value,int sp,int color){
-  TextView view=new TextView(this);
-  view.setText(value);view.setTextSize(sp);view.setTextColor(color);
-  if(sp>=18)view.setTypeface(android.graphics.Typeface.create("sans-serif-medium",0));
-  return view;
+ private TextView homeLabel(String value,int sp,int color){return FriendlyUi.text(this,value,sp,color);}
+
+ private Button homeButton(String title,boolean primary){return FriendlyUi.button(this,title,primary);}
+
+ private void addHomeAction(LinearLayout parent,Button button){
+  LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(-1,-2);
+  size.topMargin=dp(8);
+  parent.addView(button,size);
  }
 
- private Button homeButton(String title,boolean primary){
-  Button button=new Button(this);
-  button.setText(title);button.setAllCaps(false);button.setMinHeight(dp(48));
-  button.setBackgroundTintList(new android.content.res.ColorStateList(
-   new int[][]{new int[]{-android.R.attr.state_enabled},new int[0]},
-   new int[]{0xff223144,primary?ACCENT:0xff253c51}));
-  button.setTextColor(new android.content.res.ColorStateList(
-   new int[][]{new int[]{-android.R.attr.state_enabled},new int[0]},
-   new int[]{MUTED,primary?BACKGROUND:TEXT}));
-  return button;
+ private void refreshHome(){
+  boolean ready=settings!=null;
+  homeTitle.setText(ready?"Твой звук A8":"Подключи свой A8");
+  firstConnection.setVisibility(ready?View.GONE:View.VISIBLE);
+  activePreset.setVisibility(ready?View.VISIBLE:View.GONE);
+  homeActions.setVisibility(ready?View.VISIBLE:View.GONE);
+  read.setText(ready?"Обновить настройки":"Подключиться к A8");
+  FriendlyUi.colorButton(read,ready?WHITE:TEAL,ready?TEAL:WHITE,14);
+  if(ready){
+   int slot=Protocol.activeSlot(settings);
+   String name=slot>=1&&presetNames!=null&&slot<=presetNames.length?presetNames[slot-1]:
+    Snapshot.name(settings,2,32);
+   activePreset.setText(slot<=0?"Активные настройки":
+    "Пресет "+slot+(name==null||name.isEmpty()?"":" · "+name));
+  }
+ }
+
+ private void showAddress(){
+  LinearLayout form=FriendlyUi.column(this);
+  form.setPadding(dp(24),dp(8),dp(24),0);
+  form.addView(homeLabel("По умолчанию используется 192.168.1.10. Измени адрес, если он другой у твоего A8.",14,MUTED));
+  EditText address=new EditText(this);
+  address.setSingleLine(true);
+  address.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);
+  address.setContentDescription("IP-адрес процессора");
+  address.setText(ip);
+  form.addView(address);
+  android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle("Адрес процессора")
+   .setView(form).setPositiveButton("Готово",null).setNegativeButton("Отмена",null).create();
+  dialog.setOnShowListener(v->dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(button->{
+   String next=address.getText().toString().trim();
+   try{Ipv4Address.parse(next);}
+   catch(IOException error){address.setError("Проверь IP-адрес");return;}
+   ip=next;
+   getPreferences(MODE_PRIVATE).edit().putString("address",next).apply();
+   dialog.dismiss();
+  }));
+  dialog.show();
  }
 
  private void createFile(String mime,String name,int request){
@@ -132,7 +197,7 @@ public class MainActivity extends Activity {
  private void showTools(android.view.View anchor){
   PopupMenu menu=new PopupMenu(this,anchor);
   String[] labels={"Открыть BIN / ASW / KAPA","Экспорт текущего BIN","Экспорт исходного ZIP",
-   "Сравнить с текущим снимком","Резервные копии","Журнал диагностики"};
+   "Сравнить с текущим снимком","Резервные копии","Журнал диагностики","Адрес процессора"};
   for(int i=0;i<labels.length;i++)menu.getMenu().add(0,i,i,labels[i]);
   menu.getMenu().findItem(1).setEnabled(save.isEnabled());
   menu.getMenu().findItem(2).setEnabled(original.isEnabled());
@@ -145,6 +210,7 @@ public class MainActivity extends Activity {
     case 3:compareFile.performClick();break;
     case 4:showPresetBackups();break;
     case 5:showJournal();break;
+    case 6:showAddress();break;
     default:return false;
    }
    return true;
@@ -171,25 +237,17 @@ public class MainActivity extends Activity {
   dialog.show();
  }
 
- private int dp(int size){return Math.round(size*getResources().getDisplayMetrics().density);}
+ private int dp(int size){return FriendlyUi.dp(this,size);}
 
  private LinearLayout homeSection(LinearLayout root,String label){
   LinearLayout section=new LinearLayout(this);
   section.setOrientation(LinearLayout.VERTICAL);
-  section.setPadding(dp(14),dp(12),dp(14),dp(12));
-  android.graphics.drawable.GradientDrawable surface=new android.graphics.drawable.GradientDrawable();
-  surface.setColor(SURFACE);
-  surface.setCornerRadius(dp(18));
-  surface.setStroke(dp(1),0xff2b4056);
-  section.setBackground(surface);
+  section.setPadding(dp(16),dp(14),dp(16),dp(16));
+  section.setBackground(FriendlyUi.surface(this,WHITE,22,LINE));
   LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(-1,-2);
   size.topMargin=dp(14);
   root.addView(section,size);
-  TextView title=new TextView(this);
-  title.setText(label);
-  title.setTextSize(18);
-  title.setTextColor(0xffedf5ff);
-  section.addView(title);
+  if(!label.isEmpty())section.addView(homeLabel(label,20,INK));
   return section;
  }
 
@@ -212,15 +270,15 @@ public class MainActivity extends Activity {
  }
 
  private void showSettings(){
-  if(settings!=null)showSnapshot(settings,"Каналы",settingsTarget);
+  if(settings!=null)showSnapshot(settings,"Настройка звука",settingsTarget);
  }
 
  private android.app.Dialog fullScreen(LinearLayout layout){
-  android.app.Dialog screen=new android.app.Dialog(this,android.R.style.Theme_Material_NoActionBar);
+  android.app.Dialog screen=new android.app.Dialog(this,android.R.style.Theme_Material_Light_NoActionBar);
   layout.setOrientation(LinearLayout.VERTICAL);
-  layout.setBackgroundColor(BACKGROUND);
+  layout.setBackgroundColor(PAPER);
   layout.setOnApplyWindowInsetsListener((view,insets)->{
-   view.setPadding(0,insets.getSystemWindowInsetTop(),0,insets.getSystemWindowInsetBottom());
+   view.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());
    return insets;
   });
   screen.setContentView(layout);
@@ -231,8 +289,10 @@ public class MainActivity extends Activity {
   screen.show();
   if(screen.getWindow()!=null){
    screen.getWindow().setLayout(-1,-1);
-   screen.getWindow().setStatusBarColor(BACKGROUND);
-   screen.getWindow().setNavigationBarColor(BACKGROUND);
+   screen.getWindow().setStatusBarColor(PAPER);
+   screen.getWindow().setNavigationBarColor(0xff17352b);
+   View decor=screen.getWindow().getDecorView();
+   decor.setSystemUiVisibility(decor.getSystemUiVisibility()|View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
   }
  }
 
@@ -241,9 +301,10 @@ public class MainActivity extends Activity {
   toolbar.setGravity(android.view.Gravity.CENTER_VERTICAL);
   toolbar.setPadding(dp(16),dp(6),dp(12),dp(6));
   Button close=homeButton("‹ Назад",false);
+  close.setContentDescription("Вернуться на главный экран");
   close.setOnClickListener(v->screen.dismiss());
   toolbar.addView(close,new LinearLayout.LayoutParams(-2,dp(48)));
-  TextView heading=homeLabel(title,23,TEXT);
+  TextView heading=homeLabel(title,20,INK);
   heading.setGravity(android.view.Gravity.END|android.view.Gravity.CENTER_VERTICAL);
   heading.setPadding(dp(12),0,dp(4),0);
   toolbar.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
@@ -684,6 +745,7 @@ public class MainActivity extends Activity {
  private void setPresetControls(boolean enabled){
   read.setEnabled(enabled);showSettings.setEnabled(enabled);showLevels.setEnabled(enabled);
   showPresets.setEnabled(enabled&&presetNames!=null);save.setEnabled(enabled);compareFile.setEnabled(enabled);
+  refreshHome();
  }
 
  private void switchPreset(int slot){
@@ -702,12 +764,14 @@ public class MainActivity extends Activity {
      read.setEnabled(true);showSettings.setEnabled(true);showLevels.setEnabled(true);
      showPresets.setEnabled(true);save.setEnabled(true);compareFile.setEnabled(true);
      status.setText("Активен пресет "+slot);
+     refreshHome();
     });
    }catch(IOException error){
     line("Пресет: "+error.getMessage());
     runOnUiThread(()->{
      if(closing)return;
      settings=null;
+     refreshHome();
      read.setEnabled(true);
      status.setText("Переключение не подтверждено. Считай настройки заново.");
     });
@@ -749,11 +813,11 @@ public class MainActivity extends Activity {
     };
  }
  private void start(){
-  String host=ip.getText().toString().trim();
+  String host=ip;
   final InetAddress target;
   try{target=Ipv4Address.parse(host);}catch(IOException invalid){status.setText(invalid.getMessage());return;}
   getPreferences(MODE_PRIVATE).edit().putString("address",host).apply();
-  read.setEnabled(false);save.setEnabled(false);compareFile.setEnabled(false);showSettings.setEnabled(false);showLevels.setEnabled(false);showPresets.setEnabled(false);settings=null;presetNames=null;clearJournal();status.setText("Подключение…");
+  read.setEnabled(false);save.setEnabled(false);compareFile.setEnabled(false);showSettings.setEnabled(false);showLevels.setEnabled(false);showPresets.setEnabled(false);settings=null;presetNames=null;clearJournal();refreshHome();connecting.setVisibility(View.VISIBLE);status.setText("Подключаемся к A8…");
   deviceWorker.execute(()->{
    boolean presetsAvailable=false;
    String[] names=null;
@@ -789,13 +853,13 @@ public class MainActivity extends Activity {
     catch(IOException unknown){line("Декодирование части настроек недоступно: "+unknown.getMessage());}
     final boolean presetResult=presetsAvailable;
     final String[] presetResultNames=names;
-    runOnUiThread(()->{if(closing)return;settings=result;settingsTarget=target;presetNames=presetResultNames;status.setText(presetResult?"Настройки считаны · список пресетов доступен":"Настройки считаны · список пресетов недоступен");save.setEnabled(true);original.setEnabled(true);compareFile.setEnabled(true);showSettings.setEnabled(true);showLevels.setEnabled(true);showPresets.setEnabled(presetResult);read.setText("Считать заново");read.setEnabled(true);});
+    runOnUiThread(()->{if(closing)return;settings=result;settingsTarget=target;presetNames=presetResultNames;connecting.setVisibility(View.GONE);status.setText(presetResult?"Настройки считаны. Можно менять звук.":"Каналы доступны. Список пресетов не считан.");save.setEnabled(true);original.setEnabled(true);compareFile.setEnabled(true);showSettings.setEnabled(true);showLevels.setEnabled(true);showPresets.setEnabled(presetResult);read.setEnabled(true);refreshHome();});
     line("========== ИТОГ: ЧТЕНИЕ НАСТРОЕК УСПЕШНО ==========");
    }catch(Exception e){
     String message=e.getClass().getSimpleName()+": "+(e.getMessage()==null?"без дополнительной информации":e.getMessage());
     line("========== ИТОГ: НАСТРОЙКИ НЕДОСТУПНЫ ==========");
     line(message);
-    runOnUiThread(()->{if(!closing){status.setText("Настройки недоступны: "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()));read.setEnabled(true);}});
+    runOnUiThread(()->{if(!closing){connecting.setVisibility(View.GONE);status.setText("Настройки недоступны: "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()));read.setEnabled(true);}});
    }
   });
  }

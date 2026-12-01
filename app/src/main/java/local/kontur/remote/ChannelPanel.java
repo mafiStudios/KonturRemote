@@ -7,11 +7,9 @@ import android.graphics.Color;
 import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.graphics.drawable.GradientDrawable;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -26,24 +24,25 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import static local.kontur.remote.FriendlyUi.*;
 
 final class ChannelPanel extends LinearLayout {
  interface Operation {byte[] write(Protocol.Connect connect,Protocol.Log log)throws IOException;}
  interface Apply {void write(ChannelPanel panel,Operation operation);}
 
- private static final int BACKGROUND=0xff0c1520;
- private static final int CARD=0xff152434;
- private static final int TEXT=Color.rgb(232,239,247);
- private static final int SECONDARY=Color.rgb(171,188,207);
- private static final int ACCENT=0xff72e2cb;
-
  private final Apply apply;
- private final Spinner picker;
  private final SignalMeter channelMeter;
+ private final Button inputGroup,outputGroup;
+ private final LinearLayout channelStrip;
+ private final HorizontalScrollView channelScroll;
+ private final TextView channelTitle,soundStatus,gainOverview;
+ private final LinearLayout delayCard,advanced;
+ private final Button disclosure;
+ private boolean expanded;
  private Protocol.MeterReading meterReading;
  private final LinearLayout[] pages=new LinearLayout[4];
  private final Button[] tabs=new Button[4];
- private final ScrollView scroll;
+
  private int section,pendingMuteChannel=-1;
  private boolean pendingMuteState,stale;
  private final LinearLayout routing;
@@ -68,61 +67,105 @@ final class ChannelPanel extends LinearLayout {
   this.apply=apply;
   channelIndex=apply!=null&&channels.length>8?8:0;
   setOrientation(VERTICAL);
-  setBackgroundColor(BACKGROUND);
-  setPadding(dp(16),0,dp(16),dp(10));
+  setBackgroundColor(PAPER);
 
-  LinearLayout header=new LinearLayout(context);
-  header.setGravity(Gravity.CENTER_VERTICAL);
-  picker=new Spinner(context);
-  picker.setContentDescription("Выбрать канал");
-  bindPicker();
-  header.addView(picker,new LayoutParams(0,dp(52),1));
-  addView(header);
+  ScrollView scroll=new ScrollView(context);
+  scroll.setFillViewport(true);
+  scroll.setClipToPadding(false);
+  LinearLayout body=column();
+  body.setPadding(dp(16),dp(3),dp(16),dp(20));
+  scroll.addView(body);
+  addView(scroll,new LayoutParams(LayoutParams.MATCH_PARENT,0,1));
 
-  LinearLayout channelCard=card(this,"");
+  LinearLayout selector=card(body,"Выбери канал");
+  LinearLayout groups=new LinearLayout(context);
+  inputGroup=button("Входы");
+  outputGroup=button("Выходы");
+  inputGroup.setOnClickListener(v->{if(channelIndex>=8)selectChannel(0);});
+  outputGroup.setOnClickListener(v->{if(channelIndex<8)selectChannel(8);});
+  for(Button group:new Button[]{inputGroup,outputGroup}){
+   LayoutParams size=new LayoutParams(0,dp(48),1);
+   size.setMarginEnd(dp(4));
+   groups.addView(group,size);
+  }
+  selector.addView(groups);
+  channelScroll=new HorizontalScrollView(context);
+  channelScroll.setHorizontalScrollBarEnabled(false);
+  channelScroll.setContentDescription("Номера каналов");
+  channelStrip=new LinearLayout(context);
+  channelScroll.addView(channelStrip);
+  LayoutParams stripSize=new LayoutParams(-1,-2);
+  stripSize.topMargin=dp(8);
+  selector.addView(channelScroll,stripSize);
+
+  LinearLayout channelCard=card(body,"");
+  channelTitle=label("",22,INK);
+  channelTitle.setMaxLines(2);
+  channelCard.addView(channelTitle);
+  summary=label("",13,MUTED);
+  channelCard.addView(summary);
   LinearLayout stateRow=new LinearLayout(context);
   stateRow.setGravity(Gravity.CENTER_VERTICAL);
-  summary=label("",14,SECONDARY);
-  summary.setPadding(0,0,dp(8),0);
-  stateRow.addView(summary,new LayoutParams(0,-2,1));
-  mute=button("Mute");
-  mute.setMinHeight(dp(48));
+  soundStatus=label("",15,INK);
+  soundStatus.setPadding(0,0,dp(6),0);
+  stateRow.addView(soundStatus,new LayoutParams(0,-2,1));
+  mute=button("Отключить звук");
+  mute.setTextSize(13);
   mute.setOnClickListener(v->toggleMute());
-  stateRow.addView(mute);
-  channelCard.addView(stateRow);
-  channelMeter=new SignalMeter(context,"Уровень сигнала",false);
+  if(apply!=null)stateRow.addView(mute);
+  LayoutParams stateSize=new LayoutParams(-1,-2);
+  stateSize.topMargin=dp(8);
+  channelCard.addView(stateRow,stateSize);
+  channelMeter=new SignalMeter(context,"Сигнал сейчас",false);
   if(apply!=null)channelCard.addView(channelMeter);
 
-  feedback=label("",13,SECONDARY);
-  feedback.setPadding(dp(6),dp(4),dp(6),dp(4));
+  feedback=label("",14,TEAL);
+  feedback.setPadding(dp(10),dp(8),dp(10),dp(8));
   feedback.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
   feedback.setVisibility(GONE);
-  if(apply!=null)addView(feedback);
+  if(apply!=null)body.addView(feedback);
 
   LinearLayout sections=new LinearLayout(context);
-  String[] names={"Канал","PEQ","Фильтры","Микшер"};
+  String[] names={"Основное","Эквалайзер","Фильтры","Микшер"};
   for(int i=0;i<tabs.length;i++){
    final int page=i;
    Button tab=button(names[i]);
    tab.setTextSize(12);
-   tab.setMinimumWidth(0);tab.setMinWidth(0);tab.setPadding(0,0,0,0);
-   tab.setOnClickListener(v->showSection(page,true));
+   tab.setMaxLines(2);
+   tab.setPadding(dp(3),dp(3),dp(3),dp(3));
+   tab.setOnClickListener(v->showSection(page));
    tabs[i]=tab;
-   sections.addView(tab,new LayoutParams(0,dp(48),1));
+   LayoutParams size=new LayoutParams(0,-1,1);
+   if(i<tabs.length-1)size.setMarginEnd(dp(4));
+   sections.addView(tab,size);
   }
-  addView(sections);
+  LayoutParams sectionSize=new LayoutParams(-1,-2);
+  sectionSize.topMargin=dp(16);
+  body.addView(sections,sectionSize);
 
-  scroll=new ScrollView(context);
-  scroll.setFillViewport(true);
-  LinearLayout body=column();
-  scroll.addView(body);
   for(int i=0;i<pages.length;i++){
    pages[i]=column();
    body.addView(pages[i]);
   }
-  addView(scroll,new LayoutParams(LayoutParams.MATCH_PARENT,0,1));
 
-  LinearLayout overview=card(pages[0],"Параметры канала");
+  LinearLayout overview=card(pages[0],"Усиление и время");
+  gainOverview=label("",15,MUTED);
+  overview.addView(gainOverview);
+  outputGain=button("Настроить усиление");
+  outputGain.setOnClickListener(v->chooseOutputGain());
+  if(apply!=null)addAction(overview,outputGain);
+  delayCard=column();
+  overview.addView(delayCard);
+  delay=new NumberControl(delayCard,"Задержка",1,0);
+  delayCard.addView(label("Значение в единицах A8",12,MUTED));
+  applyDelay=button("Сохранить задержку");
+  applyDelay.setOnClickListener(v->commitDelay());
+  if(apply!=null)addAction(delayCard,applyDelay);
+
+  disclosure=button("Дополнительные настройки");
+  disclosure.setOnClickListener(v->{expanded=!expanded;showAdvanced();});
+  if(apply!=null)addAction(pages[0],disclosure);
+  advanced=card(pages[0],"");
   polarity=button("Переключить полярность");
   polarity.setOnClickListener(v->{
    int index=channelIndex;
@@ -130,86 +173,101 @@ final class ChannelPanel extends LinearLayout {
    boolean invert=!channels[index].inverted;
    write((connect,logger)->Protocol.setVerifiedPolarity(connect,displayed,index,invert,logger));
   });
-  if(apply!=null)overview.addView(polarity);
+  if(apply!=null)addAction(advanced,polarity);
   compressor=button("Порог компрессора OUT1");
   compressor.setOnClickListener(v->chooseCompressorThreshold());
-  if(apply!=null)overview.addView(compressor);
+  if(apply!=null)addAction(advanced,compressor);
   digitalSource=button("Источник IN5/6");
   digitalSource.setOnClickListener(v->chooseDigitalSource());
-  if(apply!=null)overview.addView(digitalSource);
+  if(apply!=null)addAction(advanced,digitalSource);
   rename=button("Переименовать канал");
   rename.setOnClickListener(v->renameChannel());
-  if(apply!=null)overview.addView(rename);
-  outputGain=button("Изменить Gain");
-  outputGain.setOnClickListener(v->chooseOutputGain());
-  if(apply!=null)overview.addView(outputGain);
-  LinearLayout delayCard=card(overview,"Задержка");
-  delay=new NumberControl(delayCard,"Значение A8",1,0);
-  applyDelay=button("Записать задержку");
-  applyDelay.setOnClickListener(v->commitDelay());
-  if(apply!=null)delayCard.addView(applyDelay);
+  if(apply!=null)addAction(advanced,rename);
   plot=new BandPlot(context);
-  pages[1].addView(plot,new LayoutParams(LayoutParams.MATCH_PARENT,dp(212)));
-
-  LinearLayout eqCard=card(pages[1],"Параметрический эквалайзер");
+  LinearLayout eqCard=card(pages[1],"Эквалайзер");
+  eqCard.addView(plot,new LayoutParams(LayoutParams.MATCH_PARENT,dp(202)));
+  TextView chooseBand=label("Выбери полосу, чтобы изменить частоту и усиление.",14,MUTED);
+  chooseBand.setPadding(0,dp(5),0,dp(5));
+  eqCard.addView(chooseBand);
   HorizontalScrollView bandScroll=new HorizontalScrollView(context);
   bandScroll.setHorizontalScrollBarEnabled(false);
   bandButtons=new LinearLayout(context);
   bandScroll.addView(bandButtons);
   eqCard.addView(bandScroll);
-  bandStatus=label("",13,SECONDARY);
+  bandStatus=label("",14,MUTED);
   eqCard.addView(bandStatus);
   bandFields=column();
   frequency=new NumberControl(bandFields,"Частота, Гц",10,0);
   quality=new NumberControl(bandFields,"Добротность Q",0.1,3);
   gain=new NumberControl(bandFields,"Усиление, дБ",0.25,2);
-  applyBand=button("Записать PEQ на A8");
-  applyBand.setBackgroundTintList(ColorStateList.valueOf(ACCENT));
-  applyBand.setTextColor(BACKGROUND);
+  applyBand=FriendlyUi.button(context,"Сохранить полосу",true);
   applyBand.setOnClickListener(v->commitBand());
-  if(apply!=null)bandFields.addView(applyBand);
+  if(apply!=null)addAction(bandFields,applyBand);
   eqCard.addView(bandFields);
 
-  LinearLayout filterCard=card(pages[2],"Кроссовер");
+  LinearLayout filterCard=card(pages[2],"Частотные срезы");
+  filterCard.addView(label("ФВЧ убирает низкие частоты, ФНЧ — высокие.",14,MUTED));
   highPass=new FilterControls(filterCard,true);
   lowPass=new FilterControls(filterCard,false);
-  routing=card(pages[3],"Микшер входов");
+  routing=card(pages[3],"Источники этого выхода");
 
-  picker.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
-   @Override public void onItemSelected(AdapterView<?> parent,View view,int position,long id){
-    if(position==channelIndex)return;
-    channelIndex=position;
-    bandIndex=0;
-    showChannel();
-    if(!busy&&!stale)showFeedback("");
-    scroll.scrollTo(0,0);
-   }
-   @Override public void onNothingSelected(AdapterView<?> parent){}
-  });
   showChannel();
  }
 
- private void bindPicker(){
-  String[] labels=new String[channels.length];
-  for(int i=0;i<channels.length;i++){
-   String number=i<8?"Вход "+(i+1):"Выход "+(i-7);
-   labels[i]=channels[i].name.isEmpty()?number:number+" · "+channels[i].name;
+ private void selectChannel(int next){
+  if(next==channelIndex||next>=channels.length)return;
+  channelIndex=next;bandIndex=0;
+  if(!busy&&!stale)showFeedback("");
+  showChannel();
+ }
+
+ private void bindChannelPicker(){
+  boolean inputs=channelIndex<8;
+  selectButton(inputGroup,inputs);
+  selectButton(outputGroup,!inputs);
+  channelStrip.removeAllViews();
+  int start=inputs?0:8,end=inputs?Math.min(8,channels.length):channels.length;
+  for(int index=start;index<end;index++){
+   final int target=index;
+   Button chip=button(Integer.toString(inputs?index+1:index-7));
+   chip.setContentDescription(channelLabel(index)+(channels[index].name.isEmpty()?"":": "+channels[index].name));
+   selectButton(chip,index==channelIndex);
+   LayoutParams size=new LayoutParams(dp(49),dp(48));size.setMarginEnd(dp(6));
+   channelStrip.addView(chip,size);
+   chip.setOnClickListener(v->selectChannel(target));
+   if(index==channelIndex)channelScroll.post(()->channelScroll.smoothScrollTo(
+    Math.max(0,chip.getLeft()-(channelScroll.getWidth()-chip.getWidth())/2),0));
   }
-  ArrayAdapter<String> adapter=new ArrayAdapter<>(getContext(),android.R.layout.simple_spinner_item,labels);
-  adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-  picker.setAdapter(adapter);
-  picker.setSelection(channelIndex);
+ }
+
+ private String channelLabel(int index){return index<8?"Вход "+(index+1):"Выход "+(index-7);}
+
+ private void selectButton(Button button,boolean selected){
+  button.setSelected(selected);
+  FriendlyUi.colorButton(button,selected?TEAL:TEAL_SOFT,selected?WHITE:TEAL,12);
+ }
+
+ private void showAdvanced(){
+  boolean available=apply!=null&&(rename.getVisibility()==VISIBLE||polarity.getVisibility()==VISIBLE||
+   digitalSource.getVisibility()==VISIBLE||compressor.getVisibility()==VISIBLE);
+  disclosure.setVisibility(available?VISIBLE:GONE);
+  disclosure.setText(expanded?"Скрыть дополнительные настройки":"Дополнительные настройки  ▾");
+  disclosure.setSelected(expanded);
+  advanced.setVisibility(available&&expanded?VISIBLE:GONE);
  }
 
  private void showChannel(){
   Snapshot.Channel selected=channels[channelIndex];
   int slot=Snapshot.u(snapshot,0)|(Snapshot.u(snapshot,1)<<8);
+  bindChannelPicker();
   String preset=slot==0?"Пресет из файла":"Пресет "+slot;
   String level=selected.gainRaw==0?"−∞":String.format(Locale.getDefault(),"%+.2f",selected.gainDb);
-  summary.setText(preset+" · "+level+" дБ\n"+(selected.inverted?"Полярность −":"Полярность +"));
+  channelTitle.setText(selected.name.isEmpty()?channelLabel(channelIndex):selected.name);
+  summary.setText(channelLabel(channelIndex)+"  ·  "+preset);
+  gainOverview.setText("Усиление: "+level+" дБ");
   refreshMute();
   channelMeter.update(meterReading,channelIndex);
-  polarity.setText(selected.inverted?"Полярность − · переключить":"Полярность + · переключить");
+  polarity.setText(selected.inverted?"Полярность: обратная":"Полярность: прямая");
   polarity.setVisibility(channelIndex==0||OutputControl.supported(channelIndex)?VISIBLE:GONE);
   polarity.setEnabled(apply!=null&&!busy&&!stale);
   Protocol.CompressorSettings dynamics=Protocol.compressorSettings(snapshot,channelIndex);
@@ -224,12 +282,14 @@ final class ChannelPanel extends LinearLayout {
   rename.setVisibility(channelIndex==0||channelIndex==8?VISIBLE:GONE);
   rename.setEnabled(apply!=null&&!busy);
   bindMixer();
-  outputGain.setText("Усиление канала");
+  outputGain.setText("Настроить усиление");
   outputGain.setVisibility(channelIndex==0||channelIndex==8||channelIndex==9?VISIBLE:GONE);
   outputGain.setEnabled(apply!=null&&!busy);
   boolean editableDelay=apply!=null&&!busy&&selected.hasDelay&&(channelIndex==8||channelIndex==9);
+  delayCard.setVisibility(selected.hasDelay?VISIBLE:GONE);
   delay.bind(selected.hasDelay?selected.delayRaw:Double.NaN,editableDelay);
   applyDelay.setEnabled(editableDelay);
+  showAdvanced();
 
   bandButtons.removeAllViews();
   bands.clear();
@@ -240,7 +300,7 @@ final class ChannelPanel extends LinearLayout {
    key.setPadding(0,0,0,0);
    key.setMinWidth(0);
    key.setMinimumWidth(0);
-   LayoutParams size=new LayoutParams(dp(42),dp(44));
+   LayoutParams size=new LayoutParams(dp(46),dp(48));
    size.setMarginEnd(dp(3));
    bandButtons.addView(key,size);
    bands.add(key);
@@ -254,18 +314,15 @@ final class ChannelPanel extends LinearLayout {
   tabs[1].setEnabled(selected.eqBands.length>0||Snapshot.hasCrossover(selected));
   tabs[2].setEnabled(filters);
   tabs[3].setEnabled(routing.getVisibility()==VISIBLE);
-  showSection(tabs[section].isEnabled()?section:0,false);
+  showSection(tabs[section].isEnabled()?section:0);
  }
 
- private void showSection(int index,boolean scrollTop){
+ private void showSection(int index){
   section=index;
   for(int i=0;i<tabs.length;i++){
    pages[i].setVisibility(i==index?VISIBLE:GONE);
-   tabs[i].setSelected(i==index);
-   tabs[i].setBackgroundTintList(ColorStateList.valueOf(i==index?ACCENT:0xff24384b));
-   tabs[i].setTextColor(i==index?BACKGROUND:tabs[i].isEnabled()?TEXT:0xff77899a);
+   selectButton(tabs[i],i==index);
   }
-  if(scrollTop)scroll.scrollTo(0,0);
  }
 
  void showReading(Protocol.MeterReading reading){
@@ -276,17 +333,17 @@ final class ChannelPanel extends LinearLayout {
  private void refreshMute(){
   boolean supported=apply!=null&&(channelIndex==0||OutputControl.supported(channelIndex));
   boolean muted=channels[channelIndex].isMuted();
-  String state=muted?"Mute вкл.":"Mute выкл.";
-  if(stale)state="Mute · ?";
-  else if(channelIndex==pendingMuteChannel)state=pendingMuteState?"Отключаю…":"Включаю…";
-  mute.setText(state);
-  mute.setContentDescription(stale?"Состояние Mute не подтверждено":channelIndex==pendingMuteChannel?state:
-   muted?(supported?"Mute включён. Нажми, чтобы включить звук.":"Mute включён"):
-    (supported?"Mute выключен. Нажми, чтобы отключить звук.":"Mute выключен"));
-  mute.setSelected(muted&&!stale);
+  boolean pending=channelIndex==pendingMuteChannel;
+  String state=stale?"Состояние звука неизвестно":muted?"Звук выключен":"Звук включён";
+  soundStatus.setText(state);
+  soundStatus.setTextColor(stale?MUTED:muted?RED:TEAL);
+  String action=stale?"Нет данных":pending?(pendingMuteState?"Отключаем…":"Включаем…"):
+   muted?"Включить звук":"Отключить звук";
+  mute.setText(action);
+  mute.setContentDescription(state+". "+action);
+  mute.setVisibility(supported?VISIBLE:GONE);
   mute.setEnabled(supported&&!busy&&!stale);
-  mute.setBackgroundTintList(ColorStateList.valueOf(stale||channelIndex==pendingMuteChannel?0xff314458:muted?0xff803846:0xff244d47));
-  mute.setTextColor(TEXT);
+  FriendlyUi.colorButton(mute,muted?TEAL_SOFT:ROSE,muted?TEAL:RED,14);
  }
 
  private void showBand(){
@@ -301,9 +358,7 @@ final class ChannelPanel extends LinearLayout {
   for(int i=0;i<bands.size();i++){
    Button key=bands.get(i);
    key.setEnabled(true);
-   key.setSelected(i==bandIndex);
-   key.setBackgroundTintList(ColorStateList.valueOf(i==bandIndex?ACCENT:Color.rgb(52,68,88)));
-   key.setTextColor(i==bandIndex?BACKGROUND:TEXT);
+   selectButton(key,i==bandIndex);
   }
   Snapshot.EqBand band=selected.eqBands[bandIndex];
   boolean editable=apply!=null&&!busy&&Snapshot.supportsLivePeq(channelIndex,band);
@@ -401,8 +456,8 @@ final class ChannelPanel extends LinearLayout {
    String inputName=channels[i].name.isEmpty()?"Вход "+(i+1):channels[i].name;
    String level=raw==0?"выкл.":String.format(Locale.ROOT,"%+.2f дБ",20*Math.log10(raw/16777216.0));
    route.setText(inputName+" · "+level);
-   route.setTextColor(TEXT);
-   route.setButtonTintList(ColorStateList.valueOf(ACCENT));
+   route.setTextColor(INK);
+   route.setButtonTintList(ColorStateList.valueOf(TEAL));
    route.setChecked(raw!=0);
    route.setEnabled(!busy&&apply!=null&&channelIndex==8&&(raw==0||raw==0x01000000L));
    route.setOnClickListener(view->{
@@ -484,12 +539,9 @@ final class ChannelPanel extends LinearLayout {
 
  void showResult(byte[] actual)throws IOException{
   Snapshot.Channel[] updated=Snapshot.channels(actual);
-  boolean labelsChanged=false;
-  for(int i=0;i<updated.length;i++)labelsChanged|=!updated[i].name.equals(channels[i].name);
   pendingMuteChannel=-1;
   stale=false;
   channels=updated;
-  if(labelsChanged)bindPicker();
   snapshot=actual;
   setBusy(false);
   showChannel();
@@ -505,6 +557,7 @@ final class ChannelPanel extends LinearLayout {
 
  private void showFeedback(String message){
   feedback.setText(message);
+  feedback.setTextColor(stale?RED:TEAL);
   feedback.setVisibility(message.isEmpty()?GONE:VISIBLE);
  }
 
@@ -519,7 +572,7 @@ final class ChannelPanel extends LinearLayout {
    hp=high;
    LinearLayout row=new LinearLayout(getContext());
    row.setGravity(Gravity.CENTER_VERTICAL);
-   TextView title=label(hp?"ФВЧ · срез снизу":"ФНЧ · срез сверху",15,TEXT);
+   TextView title=label(hp?"ФВЧ · срез снизу":"ФНЧ · срез сверху",15,INK);
    row.addView(title,new LayoutParams(0,-2,1));
    enabled=new CheckBox(getContext());
    enabled.setText("Вкл.");
@@ -535,7 +588,7 @@ final class ChannelPanel extends LinearLayout {
    cutoff=new NumberControl(card,"Частота, Гц",10,0);
    commit=button("Записать срез");
    commit.setOnClickListener(v->commit());
-   if(apply!=null)card.addView(commit);
+   if(apply!=null)addAction(card,commit);
   }
 
   void bind(Snapshot.Channel data){
@@ -582,7 +635,7 @@ final class ChannelPanel extends LinearLayout {
    decimals=precision;
    LinearLayout row=new LinearLayout(getContext());
    row.setGravity(Gravity.CENTER_VERTICAL);
-   row.addView(label(name,14,SECONDARY),new LayoutParams(0,-2,1));
+   row.addView(label(name,14,MUTED),new LayoutParams(0,-2,1));
    minus=button("−");
    plus=button("+");
    minus.setContentDescription("Уменьшить "+name);
@@ -596,9 +649,9 @@ final class ChannelPanel extends LinearLayout {
    field.setTextSize(15);
    minus.setOnClickListener(v->step(-1));
    plus.setOnClickListener(v->step(1));
-   row.addView(minus,new LayoutParams(dp(42),dp(44)));
+   row.addView(minus,new LayoutParams(dp(48),dp(48)));
    row.addView(field,new LayoutParams(dp(76),dp(44)));
-   row.addView(plus,new LayoutParams(dp(42),dp(44)));
+   row.addView(plus,new LayoutParams(dp(48),dp(48)));
    parent.addView(row);
   }
   void bind(double value,boolean editable){
@@ -620,35 +673,34 @@ final class ChannelPanel extends LinearLayout {
 
  private LinearLayout card(LinearLayout body,String heading){
   LinearLayout card=column();
-  GradientDrawable shape=new GradientDrawable();
-  shape.setColor(CARD);shape.setCornerRadius(dp(12));
-  card.setBackground(shape);
-  card.setPadding(dp(12),dp(8),dp(12),dp(10));
-  LayoutParams lp=new LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.WRAP_CONTENT);
-  lp.topMargin=dp(12);
-  body.addView(card,lp);
-  if(!heading.isEmpty())card.addView(label(heading,17,TEXT));
+  card.setBackground(FriendlyUi.surface(getContext(),WHITE,20,LINE));
+  card.setPadding(dp(14),dp(10),dp(14),dp(12));
+  LayoutParams size=new LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.WRAP_CONTENT);
+  size.topMargin=dp(10);
+  body.addView(card,size);
+  if(!heading.isEmpty()){
+   TextView title=label(heading,18,INK);
+   title.setPadding(0,0,0,dp(7));
+   card.addView(title);
+  }
   return card;
  }
 
- private LinearLayout column(){
-  LinearLayout column=new LinearLayout(getContext());
-  column.setOrientation(VERTICAL);
-  return column;
+ private void addAction(LinearLayout parent,Button action){
+  LayoutParams size=new LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.WRAP_CONTENT);
+  size.topMargin=dp(7);
+  parent.addView(action,size);
  }
+
+ private LinearLayout column(){return FriendlyUi.column(getContext());}
+
  private TextView label(String content,int size,int color){
-  TextView view=new TextView(getContext());
-  view.setText(content);view.setTextSize(size);view.setTextColor(color);
-  return view;
+  return FriendlyUi.text(getContext(),content,size,color);
  }
- private Button button(String text){
-  Button button=new Button(getContext());
-  button.setText(text);button.setAllCaps(false);
-  button.setBackgroundTintList(ColorStateList.valueOf(0xff263c50));
-  button.setTextColor(TEXT);
-  return button;
- }
- private int dp(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
+
+ private Button button(String text){return FriendlyUi.button(getContext(),text,false);}
+
+ private int dp(int value){return FriendlyUi.dp(getContext(),value);}
 
  private static final class BandPlot extends View {
   private static final float[] TICKS={10,30,100,300,1000,3000,10000,24000};
@@ -687,35 +739,35 @@ final class ChannelPanel extends LinearLayout {
    if(channel==null)return;
    float left=38*scale,right=getWidth()-22*scale,top=32*scale,bottom=getHeight()-24*scale;
    if(right<=left||bottom<=top)return;
-   canvas.drawColor(Color.rgb(17,26,38));
+   canvas.drawColor(PAPER);
    paint.setTextSize(11*scale);
-   paint.setColor(Color.rgb(226,236,248));
+   paint.setColor(INK);
    canvas.drawText("АЧХ канала · дБ / Гц",left,18*scale,paint);
 
    final double upper=12, lower=-60;
    for(int i=0;i<TICKS.length;i++){
     float x=x(TICKS[i],left,right);
-    paint.setColor(Color.rgb(49,67,88));
+    paint.setColor(LINE);
     canvas.drawLine(x,top,x,bottom,paint);
-    paint.setColor(Color.rgb(202,214,228));
+    paint.setColor(MUTED);
     canvas.drawText(LABELS[i],x-paint.measureText(LABELS[i])/2,bottom+15*scale,paint);
    }
    for(int db=12;db>=-60;db-=12){
     float y=level(db,top,bottom,lower,upper);
-    paint.setColor(Color.rgb(73,95,119));
+    paint.setColor(0xffcad9d0);
     canvas.drawLine(left,y,right,y,paint);
-    paint.setColor(Color.rgb(202,214,228));
+    paint.setColor(MUTED);
     canvas.drawText(String.valueOf(db),4*scale,y+4*scale,paint);
    }
    if(Snapshot.hasHighPass(channel))filter(canvas,channel.filterFrequencyAHz,"HP",left,right,top,bottom);
    if(Snapshot.hasLowPass(channel))filter(canvas,channel.filterFrequencyBHz,"LP",left,right,top,bottom);
-   if(Snapshot.hasCrossover(channel))curve(canvas,false,Color.rgb(145,162,183),left,right,top,bottom,lower,upper);
-   curve(canvas,true,Color.rgb(94,213,225),left,right,top,bottom,lower,upper);
+   if(Snapshot.hasCrossover(channel))curve(canvas,false,0xff769585,left,right,top,bottom,lower,upper);
+   curve(canvas,true,TEAL,left,right,top,bottom,lower,upper);
    for(Snapshot.EqBand band:channel.eqBands){
     if(!Snapshot.plotsBand(band)||band.frequencyHz<LOW_HZ||band.frequencyHz>HIGH_HZ)continue;
     float px=x(band.frequencyHz,left,right);
     float py=level(band.gainDb,top,bottom,lower,upper);
-    paint.setColor(band.matchesNeutralPattern()?Color.rgb(125,149,175):Color.rgb(94,213,225));
+    paint.setColor(band.matchesNeutralPattern()?0xff758e83:TEAL);
     canvas.drawCircle(px,py,(band.number==selectedBand+1?6:3)*scale,paint);
    }
   }
@@ -747,7 +799,7 @@ final class ChannelPanel extends LinearLayout {
   private void filter(Canvas canvas,double hz,String label,float left,float right,float top,float bottom){
    if(hz<LOW_HZ||hz>HIGH_HZ)return;
    float px=x(hz,left,right);
-   paint.setColor(Color.rgb(255,195,114));
+   paint.setColor(0xff9a5c1e);
    canvas.drawLine(px,top,px,bottom,paint);
    canvas.drawText(label,px-4*scale,top-3*scale,paint);
   }
