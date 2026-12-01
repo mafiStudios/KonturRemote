@@ -94,6 +94,16 @@ public final class Snapshot {
   for(int i=0;i<8;i++)draft[offset+i]=(byte)(bits>>>(56-8*i));
   return draft;
  }
+ static long scalarValue(byte[] snapshot,int channel,boolean mute)throws IOException{
+  Channel data=channels(snapshot)[channel];
+  if(mute)return data.muteRaw;
+  if(!data.hasDelay)throw new IOException("Запись задержки недоступна для этого канала");
+  return data.delayRaw;
+ }
+ static int scalarOffset(byte[] snapshot,int channel,boolean mute)throws IOException{
+  scalarValue(snapshot,channel,mute);
+  return OFF[channel]+(mute?MUTE_OFFSET:14);
+ }
  public static Channel[] channels(byte[] b)throws IOException{
   if(b==null||b.length!=Protocol.SIZE)throw new IOException("Unknown snapshot size");
   Channel[] result=new Channel[OFF.length];

@@ -96,7 +96,7 @@ public class MainActivity extends Activity {
  }
  private void writeOutput(android.app.Dialog screen,ChannelPanel panel,InetAddress target,ChannelPanel.Operation operation){
   screen.setCancelable(false);
-  read.setEnabled(false);gainProbe.setEnabled(false);showSettings.setEnabled(false);save.setEnabled(false);compareFile.setEnabled(false);
+  read.setEnabled(false);gainProbe.setEnabled(false);showSettings.setEnabled(false);showPresets.setEnabled(false);save.setEnabled(false);compareFile.setEnabled(false);
   new Thread(()->{
    try{
     byte[] result=operation.write(connection(target),this::line);
@@ -105,6 +105,7 @@ public class MainActivity extends Activity {
      screen.setCancelable(true);
      settings=result;
      read.setEnabled(true);gainProbe.setEnabled(true);showSettings.setEnabled(true);save.setEnabled(true);compareFile.setEnabled(true);
+     showPresets.setEnabled(presetNames!=null);
      try{panel.showResult(result);}catch(IOException error){panel.showFailure(error.getMessage());}
     });
    }catch(IOException|IllegalArgumentException error){
@@ -120,11 +121,49 @@ public class MainActivity extends Activity {
   }).start();
  }
  private void showPresets(){
-  if(presetNames==null)return;
-  StringBuilder text=new StringBuilder();
-  for(int i=0;i<presetNames.length;i++)text.append("Слот ").append(i+1).append(": ").append(presetNames[i]==null||presetNames[i].isEmpty()?"(пустое имя)":presetNames[i]).append('\n');
-  text.append("\nЭто только список. Переключение пресетов пока не включено.");
-  new android.app.AlertDialog.Builder(this).setTitle("Пресеты процессора").setMessage(text.toString()).setPositiveButton("Закрыть",null).show();
+  if(presetNames==null||settings==null||settingsTarget==null)return;
+  String[] slots=new String[presetNames.length];
+  int active=Protocol.activeSlot(settings);
+  for(int i=0;i<slots.length;i++){
+   String name=presetNames[i];
+   slots[i]=(i+1)+" · "+(name==null||name.isEmpty()?"Без имени":name)+(i+1==active?" · Активен":"");
+  }
+  new android.app.AlertDialog.Builder(this).setTitle("Пресеты процессора")
+   .setItems(slots,(dialog,index)->{
+    if(index+1==active)return;
+    new android.app.AlertDialog.Builder(this).setTitle("Активировать пресет?")
+     .setMessage(slots[index]).setNegativeButton("Отмена",null)
+     .setPositiveButton("Активировать",(confirm,which)->switchPreset(index+1)).show();
+   }).setNegativeButton("Закрыть",null).show();
+ }
+
+ private void switchPreset(int slot){
+  byte[] displayed=settings;
+  InetAddress target=settingsTarget;
+  if(displayed==null||target==null)return;
+  read.setEnabled(false);gainProbe.setEnabled(false);showSettings.setEnabled(false);
+  showPresets.setEnabled(false);save.setEnabled(false);compareFile.setEnabled(false);
+  status.setText("Переключение пресета…");
+  new Thread(()->{
+   try{
+    byte[] result=Protocol.switchPreset(connection(target),displayed,slot,this::line);
+    runOnUiThread(()->{
+     if(closing)return;
+     settings=result;
+     read.setEnabled(true);gainProbe.setEnabled(true);showSettings.setEnabled(true);
+     showPresets.setEnabled(true);save.setEnabled(true);compareFile.setEnabled(true);
+     status.setText("Активен пресет "+slot);
+    });
+   }catch(IOException error){
+    line("Пресет: "+error.getMessage());
+    runOnUiThread(()->{
+     if(closing)return;
+     settings=null;
+     read.setEnabled(true);
+     status.setText("Переключение не подтверждено. Считай настройки заново.");
+    });
+   }
+  }).start();
  }
  private Network selectWifiNetwork(ConnectivityManager cm,InetAddress target)throws IOException{
   Network best=null,onlyWifi=null;int wifiCount=0,bestPrefix=-1;boolean ambiguous=false;

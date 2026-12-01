@@ -40,7 +40,8 @@ final class ChannelPanel extends LinearLayout {
  private final Apply apply;
  private final Spinner picker;
  private final TextView feedback,summary,bandStatus;
- private final Button mute,applyBand;
+ private final Button mute,applyBand,applyDelay;
+ private final NumberControl delay;
  private final LinearLayout bandButtons,bandFields;
  private final List<Button> bands=new ArrayList<>();
  private final NumberControl frequency,quality,gain;
@@ -75,7 +76,7 @@ final class ChannelPanel extends LinearLayout {
   picker.setAdapter(adapter);
   picker.setSelection(channelIndex);
   header.addView(picker,new LayoutParams(0,dp(48),1));
-  mute=button("Mute");
+  mute=button("Переключить Mute");
   mute.setOnClickListener(v->toggleMute());
   if(apply!=null)header.addView(mute);
   addView(header);
@@ -93,6 +94,11 @@ final class ChannelPanel extends LinearLayout {
 
   summary=label("",14,SECONDARY);
   body.addView(summary);
+  LinearLayout delayCard=card(body,"Задержка");
+  delay=new NumberControl(delayCard,"Значение A8",1,0);
+  applyDelay=button("Записать задержку");
+  applyDelay.setOnClickListener(v->commitDelay());
+  if(apply!=null)delayCard.addView(applyDelay);
   plot=new BandPlot(context);
   body.addView(plot,new LayoutParams(LayoutParams.MATCH_PARENT,dp(218)));
 
@@ -138,11 +144,12 @@ final class ChannelPanel extends LinearLayout {
   int slot=Snapshot.u(snapshot,0)|(Snapshot.u(snapshot,1)<<8);
   StringBuilder description=new StringBuilder(String.format(Locale.ROOT,
     "%s · Gain %+.2f дБ",slot==0?"Пресет из файла":"Пресет "+slot,selected.gainDb));
-  if(selected.hasDelay)description.append(" · Задержка ").append(selected.delayRaw);
-  if(selected.muteRaw!=0)description.append(" · Mute");
+  description.append(" · Mute A8: ").append(selected.muteRaw);
   summary.setText(description.toString());
-  mute.setText(selected.muteRaw==0?"Mute":"Снять Mute");
-  mute.setEnabled(apply!=null&&!busy&&OutputControl.supported(channelIndex));
+  mute.setEnabled(apply!=null&&!busy&&(channelIndex==0||OutputControl.supported(channelIndex)));
+  boolean editableDelay=apply!=null&&!busy&&selected.hasDelay&&(channelIndex==8||channelIndex==9);
+  delay.bind(selected.hasDelay?selected.delayRaw:Double.NaN,editableDelay);
+  applyDelay.setEnabled(editableDelay);
 
   bandButtons.removeAllViews();
   bands.clear();
@@ -203,6 +210,18 @@ final class ChannelPanel extends LinearLayout {
   }
  }
 
+ private void commitDelay(){
+  int index=channelIndex;
+  byte[] displayed=snapshot;
+  try{
+   double value=delay.value();
+   if(value!=0&&value!=1&&value!=2)throw new IllegalArgumentException();
+   write((connect,logger)->Protocol.setVerifiedDelay(connect,displayed,index,(int)value,logger));
+  }catch(IllegalArgumentException error){
+   Toast.makeText(getContext(),"Доступны значения 0, 1 и 2 в единицах A8",Toast.LENGTH_LONG).show();
+  }
+ }
+
  private void toggleMute(){
   int index=channelIndex;
   byte[] displayed=snapshot;
@@ -222,6 +241,8 @@ final class ChannelPanel extends LinearLayout {
   picker.setEnabled(!value);
   if(value){
    mute.setEnabled(false);
+   applyDelay.setEnabled(false);
+   delay.allow(false);
    applyBand.setEnabled(false);
    frequency.allow(false);quality.allow(false);gain.allow(false);
    highPass.allow(false);lowPass.allow(false);

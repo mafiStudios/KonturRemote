@@ -29,6 +29,27 @@ public class OutputWriteAudit{
   byte[] extra=after.clone();extra[100]^=1;exchange(orig,extra,OutputControl.filterHeader(),p,new byte[]{1,1},false,cn->Protocol.setVerifiedFilter(cn,orig,8,true,true,300,4,null));
   byte[] peq=PeqPreview.payload(2,1,1000,4.362,1,0,0),peqAfter=Snapshot.editPeqPreview(orig,9,1,1000,4.362,1);exchange(orig,peqAfter,PeqPreview.header(),peq,new byte[]{1,1},true,cn->Protocol.setVerifiedPeq(cn,orig,9,1,1000,4.362,1,null));
   byte[] mute=orig.clone();mute[4605]=1;require(orig[4605]==0,"mute fixture");exchange(orig,mute,new byte[0],OutputControl.mute(8,1),new byte[]{1,16},true,cn->Protocol.setVerifiedMute(cn,orig,8,1,null));
+  byte[] delayBefore=orig.clone();Arrays.fill(delayBefore,4624,4628,(byte)0);
+  byte[] delayAfter=delayBefore.clone();delayAfter[4627]=2;
+  byte[] delayPacket=WritePreview.raw(WritePreview.Parameter.OUT1_DELAY,0x0a,2);
+  exchange(delayBefore,delayAfter,new byte[0],delayPacket,new byte[]{1,10},true,cn->Protocol.setVerifiedDelay(cn,delayBefore,8,2,null));
+  exchange(mute,orig,new byte[0],OutputControl.mute(8,0),new byte[]{1,16},true,cn->Protocol.setVerifiedMute(cn,mute,8,0,null));
+  byte[] preset=orig.clone();preset[0]=10;preset[1]=0;
+  byte[] displayed=orig.clone();displayed[0]=1;displayed[1]=0;
+  ByteArrayOutputStream acks=new ByteArrayOutputStream();
+  acks.write(H.parseHex("7b45e1d88fef0a00000000000000000000000000000000000000000000000000"));
+  for(int i=0;i<31;i++)acks.write(1);
+  Session switchSession=writeSession(displayed,settingsResponse(preset));
+  require(Arrays.equals(preset,Protocol.switchPreset(()->switchSession,displayed,10,null)),"wrong preset snapshot");
+  assertSessionPrefix(switchSession,acks.toByteArray());
+  Session wrongSlot=writeSession(displayed,settingsResponse(displayed));
+  try{
+   Protocol.switchPreset(()->wrongSlot,displayed,10,null);
+   throw new AssertionError("incorrect slot accepted");
+  }catch(IOException expected){
+   require(expected.getMessage().contains("другой активный слот"),"unexpected preset failure: "+expected);
+  }
+  assertSessionPrefix(wrongSlot,acks.toByteArray());
   System.out.println("PASS: KADSP session init (0x30/0x41/0x24), output crossover/PEQ/Mute bytes, readback and side-effect guards");
  }
 }
