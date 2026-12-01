@@ -40,7 +40,7 @@ final class ChannelPanel extends LinearLayout {
  private final Apply apply;
  private final Spinner picker;
  private final LinearLayout routing;
- private final Button rename,polarity,compressor;
+ private final Button rename,polarity,compressor,digitalSource;
  private final TextView feedback,summary,bandStatus;
  private final Button mute,applyBand,applyDelay,outputGain;
  private final NumberControl delay;
@@ -99,6 +99,9 @@ final class ChannelPanel extends LinearLayout {
   compressor=button("Порог компрессора OUT1");
   compressor.setOnClickListener(v->chooseCompressorThreshold());
   if(apply!=null)body.addView(compressor);
+  digitalSource=button("Источник IN5/6");
+  digitalSource.setOnClickListener(v->chooseDigitalSource());
+  if(apply!=null)body.addView(digitalSource);
   rename=button("Переименовать канал");
   rename.setOnClickListener(v->renameChannel());
   if(apply!=null)body.addView(rename);
@@ -178,6 +181,11 @@ final class ChannelPanel extends LinearLayout {
   compressor.setVisibility(dynamics!=null?VISIBLE:GONE);
   compressor.setEnabled(apply!=null&&!busy&&dynamics!=null);
   if(dynamics!=null)compressor.setText(String.format(Locale.getDefault(),"Компрессор · %.2f dBu · %.2f:1",dynamics.threshold,dynamics.ratio));
+  int source=Protocol.digitalInput(snapshot);
+  boolean digitalChannel=channelIndex==4||channelIndex==5;
+  digitalSource.setVisibility(digitalChannel&&source>=0?VISIBLE:GONE);
+  digitalSource.setEnabled(apply!=null&&!busy&&digitalChannel&&source>=0);
+  digitalSource.setText(source==1?"IN5/6 · Коаксиальный":"IN5/6 · Оптический");
   rename.setVisibility(channelIndex==0||channelIndex==8?VISIBLE:GONE);
   rename.setEnabled(apply!=null&&!busy);
   bindMixer();
@@ -274,6 +282,17 @@ final class ChannelPanel extends LinearLayout {
   dialog.show();
  }
 
+ private void chooseDigitalSource(){
+  byte[] displayed=snapshot;
+  int current=Protocol.digitalInput(displayed);
+  if(current<0)return;
+  new android.app.AlertDialog.Builder(getContext()).setTitle("Цифровой источник IN5/6")
+   .setSingleChoiceItems(new String[]{"Оптический","Коаксиальный"},current,(dialog,choice)->{
+    dialog.dismiss();
+    if(choice!=current)write((connect,logger)->Protocol.setVerifiedDigitalInput(connect,displayed,choice==1,logger));
+   }).setNegativeButton("Отмена",null).show();
+ }
+
  private void renameChannel(){
   int index=channelIndex;
   byte[] displayed=snapshot;
@@ -366,6 +385,7 @@ final class ChannelPanel extends LinearLayout {
    mute.setEnabled(false);
    polarity.setEnabled(false);
    compressor.setEnabled(false);
+   digitalSource.setEnabled(false);
    applyDelay.setEnabled(false);
    outputGain.setEnabled(false);
    rename.setEnabled(false);

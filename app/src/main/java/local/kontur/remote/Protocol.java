@@ -399,6 +399,38 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   return Snapshot.u(snapshot,0)|(Snapshot.u(snapshot,1)<<8);
  }
 
+ private static final int DIGITAL_INPUT_OFFSET=65;
+
+ static int digitalInput(byte[] snapshot){
+  if(snapshot.length!=SIZE)return -1;
+  int source=Snapshot.u(snapshot,DIGITAL_INPUT_OFFSET);
+  return source<=1?source:-1;
+ }
+
+ static byte[] digitalInputPacket(boolean coaxial){
+  return commandFrame(0x70,new byte[]{0x0d,0x3f,0,(byte)(coaxial?1:0),0,0,1,(byte)255,(byte)255,(byte)255});
+ }
+
+ static byte[] setVerifiedDigitalInput(Connect connect,byte[] displayed,boolean coaxial,Log logger)throws IOException{
+  int previous=digitalInput(displayed),target=coaxial?1:0;
+  if(previous<0)throw new IOException("Формат источника IN5/6 не распознан");
+  byte[] before;
+  try(WriteSession session=openWriteSession(connect,logger)){
+   before=session.snapshot;
+   requireSameSlot(displayed,before);
+   if(digitalInput(before)!=previous)throw new IOException("Источник IN5/6 изменился. Считай настройки снова.");
+   if(previous==target)return before;
+   send(session.output,digitalInputPacket(coaxial));
+   try{log(logger,"Источник IN5/6: ответ "+hex(readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"ответ на выбор источника")));}
+   catch(IOException error){log(logger,"Источник IN5/6: проверим результат повторным чтением");}
+  }
+  byte[] after=download(connect,logger);
+  requireSameSlot(before,after);
+  if(digitalInput(after)!=target)throw new IOException("Источник IN5/6 не подтверждён повторным чтением");
+  requireOnlyRange(before,after,DIGITAL_INPUT_OFFSET,1,"Источник IN5/6");
+  return after;
+ }
+
  static byte[] mixerPacket(int input,boolean enabled,int sequence){
   if(input<0||input>=8||sequence<0||sequence>255)throw new IllegalArgumentException("Некорректный вход");
   int object=0xab15+0x0400*input;
