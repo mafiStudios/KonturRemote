@@ -327,7 +327,11 @@ public final class Snapshot {
  }
 
  static boolean supportsLivePeq(int channel,EqBand band){
-  return OutputControl.supported(channel)&&band.number>=1&&band.number<=15&&band.flagsKnown;
+  return channel>=0&&channel<16&&band.number>=1&&band.number<=(channel<8?10:15)&&band.flagsKnown;
+ }
+
+ static int peqOffset(int channel,int band){
+  return OFF[channel]+EQ_RECORD_START+(band-1)*EQ_RECORD_SIZE;
  }
 
  static boolean samePeqBand(byte[] first,byte[] second,int channel,int band){

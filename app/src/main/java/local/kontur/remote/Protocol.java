@@ -209,15 +209,17 @@ public final class Protocol {
   return after;
  }
 static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int number,double hz,double q,double db,Log logger)throws IOException{
-  if(!OutputControl.supported(channel)||number<1||number>15)throw new IllegalArgumentException("Для этой полосы запись недоступна");
-  byte[] request=PeqPreview.payload(channel-7,number,hz,q,db,0,0),before,expected;
+  if(channel<0||channel>=16||number<1||number>(channel<8?10:15))throw new IllegalArgumentException("Для этой полосы запись недоступна");
+  byte[] request=channel<8?PeqPreview.inputPayload(channel,number,hz,q,db)
+   :PeqPreview.payload(channel-7,number,hz,q,db,0,0);
+  byte[] before,expected;
   try(WriteSession session=openWriteSession(connect,logger)){
    before=session.snapshot;
    if(before[0]!=displayed[0]||before[1]!=displayed[1]||!Snapshot.samePeqBand(before,displayed,channel,number))throw new IOException("Слот или полоса изменились. Считай настройки снова.");
    Snapshot.EqBand[] bands=Snapshot.channels(before)[channel].eqBands;
    if(number>bands.length||!Snapshot.supportsLivePeq(channel,bands[number-1]))throw new IOException("Режим полосы пока не поддерживается");
    expected=Snapshot.editPeqPreview(before,channel,number,hz,q,db);
-   log(logger,String.format(Locale.ROOT,"PEQ OUT%d · полоса %d · %.2f Гц, Q %.3f, %+.2f дБ",channel-7,number,hz,q,db));
+   log(logger,String.format(Locale.ROOT,"PEQ %s%d · полоса %d · %.2f Гц, Q %.3f, %+.2f дБ",channel<8?"IN":"OUT",channel<8?channel+1:channel-7,number,hz,q,db));
    if(Snapshot.samePeqBand(before,expected,channel,number)){log(logger,"PEQ: параметры уже установлены");return before;}
    send(session.output,PeqPreview.header());byte[] ready=readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность к записи PEQ");
    if(ready[0]!=1)throw new IOException("A8 не готов к записи PEQ: "+hex(ready));send(session.output,request);
@@ -226,7 +228,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   }
   byte[] after=download(connect,logger);
   if(before[0]!=after[0]||before[1]!=after[1]||!Snapshot.samePeqBand(expected,after,channel,number))throw new IOException("Повторное чтение не подтвердило запись PEQ");
-  requireOnlyRange(before,after,4610+1279*(channel-8)+26+48*(number-1),48,"PEQ");log(logger,"PEQ: изменение подтверждено повторным чтением");return after;
+  requireOnlyRange(before,after,Snapshot.peqOffset(channel,number),48,"PEQ");log(logger,"PEQ: изменение подтверждено повторным чтением");return after;
  }
 
  static byte[] switchPreset(Connect connect,byte[] displayed,int slot,Log logger)throws IOException{

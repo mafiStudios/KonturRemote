@@ -49,9 +49,17 @@ public final class PeqPreview {
   */
  public static byte[] payload(int output,int band,double frequency,double q,double gain,int flagA,int flagB) {
   if(output<1||output>8||band<1||band>15)throw new IllegalArgumentException("Unknown output or band");
+  return payloadAt(4636+1279*(output-1)+48*(band-1),
+   0x04fd-75*(output-1)+5*(band-1),frequency,q,gain,flagA,flagB);
+ }
+
+ static byte[] inputPayload(int channel,int band,double frequency,double q,double gain){
+  if(channel<0||channel>=8||band<1||band>10)throw new IllegalArgumentException("Unknown input or band");
+  return payloadAt(Snapshot.peqOffset(channel,band),0x0050+50*channel+5*(band-1),frequency,q,gain,0,0);
+ }
+
+ private static byte[] payloadAt(int offset,int address,double frequency,double q,double gain,int flagA,int flagB){
   if(flagA<0||flagA>1||flagB<0||flagB>1||flagA+flagB>1)throw new IllegalArgumentException("Unobserved flag combination");
-  int offset=4636+1279*(output-1)+48*(band-1);
-  int address=0x04fd-75*(output-1)+5*(band-1);
   int[] c=coefficients(frequency,q,gain);
   byte[] b=new byte[64];ByteBuffer v=ByteBuffer.wrap(b).order(ByteOrder.BIG_ENDIAN);
   b[4]=(byte)offset;b[5]=(byte)(offset>>>8);b[6]=1;b[7]=5;b[8]=0x60;

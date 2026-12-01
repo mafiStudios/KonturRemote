@@ -207,6 +207,12 @@ public class OutputWriteAudit{
   byte[] renamed=orig.clone();
   System.arraycopy(name,6,renamed,Snapshot.channelNameOffset(orig,0),32);
   exchange(orig,renamed,nameHeader,name,new byte[]{1,1},true,cn->Protocol.renameChannel(cn,orig,0,"Передний левый 1",null));
+  double inputQ=Snapshot.channels(orig)[0].eqBands[0].q;
+  byte[] inputPeq=PeqPreview.inputPayload(0,1,1000,inputQ,1);
+  exact("fd5ecf9b98000105600000fbf52cfe04e5df01003b81ff03cf5301fb1a2100000050000000050000408f400000000000401172b020c49ba63ff0000000000000",inputPeq);
+  byte[] inputAfter=Snapshot.editPeqPreview(orig,0,1,1000,inputQ,1);
+  exchange(orig,inputAfter,PeqPreview.header(),inputPeq,new byte[]{1,1},true,
+   cn->Protocol.setVerifiedPeq(cn,orig,0,1,1000,inputQ,1,null));
   testPresetManagement(displayed);
   testPresetRestore(displayed);
   testActiveRestore(displayed);
