@@ -149,6 +149,75 @@ public class OutputWriteAudit{
    Files.delete(folder);
   }
  }
+ static void checkChannelWrites(byte[] original)throws Exception{
+  int peqCases=0;
+  for(int channel=0;channel<16;channel++){
+   final int index=channel;
+   int count=channel<8?10:15;
+   int firstRecord=channel<8?152+558*channel:4636+1279*(channel-8);
+   int firstAddress=channel<8?0x0050+50*channel:0x04fd-75*(channel-8);
+   require(Snapshot.channels(original)[channel].eqBands.length==count,"PEQ band count "+channel);
+   for(int band=1;band<=count;band++){
+    final int number=band;
+    int offset=firstRecord+48*(band-1);
+    byte[] before=original.clone();
+    // Normalize only the mode flags to the captured editable PEQ mode.
+    before[offset+22]=0;before[offset+23]=0;
+    require(Snapshot.supportsLivePeq(channel,Snapshot.channels(before)[channel].eqBands[band-1]),"editable PEQ mode");
+    double hz=502+band*31,q=1.125,db=-2.25;
+    byte[] packet=channel<8?PeqPreview.inputPayload(channel,band,hz,q,db):PeqPreview.payload(channel-7,band,hz,q,db,0,0);
+    Protocol.check(packet);
+    require(((packet[4]&255)|((packet[5]&255)<<8))==offset,"PEQ wire offset");
+    require(Snapshot.id(packet,32)==firstAddress+5*(band-1),"PEQ wire address");
+    byte[] after=before.clone();
+    System.arraycopy(packet,10,after,offset+2,20);
+    System.arraycopy(packet,38,after,offset+22,26);
+    exchange(before,after,PeqPreview.header(),packet,new byte[]{1,1},true,
+     c->Protocol.setVerifiedPeq(c,before,index,number,hz,q,db,null));
+    peqCases++;
+   }
+  }
+  for(int channel:new int[]{0,8,9,10,11,12,13,14,15}){
+   final int index=channel;
+   int offset=channel==0?121:4605+1279*(channel-8);
+   for(boolean inverted:new boolean[]{false,true}){
+    for(int value=0;value<=1;value++){
+     final int submitted=value;
+     byte[] before=original.clone();
+     before[offset]=(byte)(value==1?0:inverted?255:1);
+     before[offset+4]=(byte)(inverted?1:0);
+     byte[] after=before.clone();
+     after[offset]=(byte)(value==0?0:inverted?255:1);
+     byte[] packet;
+     if(inverted)packet=Protocol.polarityPacket(channel,value==0,true,0x0a);
+     else if(channel==0)packet=WritePreview.raw(WritePreview.Parameter.IN1_MUTE,0x10,(long)value<<24);
+     else packet=OutputControl.mute(channel,value);
+     require(Snapshot.channels(after)[channel].isMuted()==(value==0),"Mute state from snapshot");
+     exchange(before,after,new byte[0],packet,new byte[]{1,10},true,
+      c->Protocol.setVerifiedMute(c,before,index,submitted,null));
+    }
+   }
+  }
+  for(int channel=8;channel<16;channel++){
+   final int index=channel;
+   int start=5582+1279*(channel-8);
+   Protocol.CompressorSettings profile=new Protocol.CompressorSettings(-12.5,4,10);
+   byte[] packet=Protocol.compressorPacket(original,channel,profile);
+   require(((packet[4]&255)|((packet[5]&255)<<8))==start+1,"compressor wire offset");
+   require(Snapshot.id(packet,8)==0x0550+57*(channel-8),"compressor wire address");
+   byte[] actual=original.clone();
+   System.arraycopy(packet,7,actual,start,240);
+   Protocol.CompressorSettings read=Protocol.compressorSettings(actual,channel);
+   require(read!=null&&read.threshold==profile.threshold&&read.ratio==profile.ratio&&read.knee==profile.knee,"compressor readback values");
+   exchange(original,actual,Protocol.compressorHeader(),packet,new byte[]{1,1},true,
+    c->Protocol.setVerifiedCompressor(c,original,index,profile,null));
+   byte[] unrelated=actual.clone();unrelated[100]^=1;
+   exchange(original,unrelated,Protocol.compressorHeader(),packet,new byte[]{1,1},false,
+    c->Protocol.setVerifiedCompressor(c,original,index,profile,null));
+  }
+  require(peqCases==200,"unexpected number of PEQ cases");
+  System.out.println("PASS: 200 PEQ positions, 36 Mute cases and compressor readback on all eight outputs");
+ }
  public static void main(String[] args)throws Exception{
   byte[] orig=snapshot(args[0]);exact("7b289c72de0f8700000087000000000000000000000000000000000000000000",OutputControl.filterHeader());exact("7b281b835c313c0000003c000000000000000000000000000000000000000000",PeqPreview.header());exact("7b24b03a32790043030000000000000000000000000000000000000000000000",Protocol.frame(0x24,new byte[]{0,0x43,3}));
   exact("d880abeced140405600000ff3b27fe0189b300ff3b27ff01891b01fe75b60000600700000005600000000000000000000100000000000000000000000000600c000000056000000000000000000001000000000000000000000000006011000000056000000000000000000001000000000000000000000000006016000000050001024050400000000000",OutputControl.filter(8,true,true,65,2));
@@ -270,6 +339,7 @@ public class OutputWriteAudit{
   byte[] inputAfter=Snapshot.editPeqPreview(orig,0,1,1000,inputQ,1);
   exchange(orig,inputAfter,PeqPreview.header(),inputPeq,new byte[]{1,1},true,
    cn->Protocol.setVerifiedPeq(cn,orig,0,1,1000,inputQ,1,null));
+  checkChannelWrites(orig);
   testPresetManagement(displayed);
   testPresetRestore(displayed);
   testActiveRestore(displayed);
