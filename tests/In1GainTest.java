@@ -62,7 +62,32 @@ public class In1GainTest {
   require(sessions.isEmpty(),"Unexpected readback or repeat write");
  }
 
+ private static void peq()throws Exception{
+  byte[] before=snapshot(UPPER);
+  byte[] expected=Snapshot.editPeqPreview(before,8,2,1000,1.5,3);
+  Queue<Session> sessions=new ArrayDeque<>();
+  queueRead(sessions,before);
+  Session write=new Session(new byte[]{1,1});
+  sessions.add(write);queueRead(sessions,expected);
+  byte[] readback=Protocol.setVerifiedPeq(sessions::remove,before,8,2,1000,1.5,3,null);
+  require(Arrays.equals(expected,readback)&&sessions.isEmpty(),"PEQ fresh readback");
+  byte[] sent=write.request.toByteArray();
+  require(sent.length==96&&Arrays.equals(Arrays.copyOfRange(sent,0,32),PeqPreview.header())&&
+   Arrays.equals(Arrays.copyOfRange(sent,32,96),PeqPreview.payload(1,2,1000,1.5,3,0,0)),"PEQ command bytes");
+  queueRead(sessions,expected);
+  try{
+   Protocol.setVerifiedPeq(sessions::remove,before,8,2,1000,1.5,3,null);
+   throw new AssertionError("Stale band accepted");
+  }catch(IOException expectedError){require(sessions.isEmpty(),"Stale band should stop before writing");}
+  queueRead(sessions,before);sessions.add(new Session(new byte[]{1,1}));queueRead(sessions,before);
+  try{
+   Protocol.setVerifiedPeq(sessions::remove,before,8,2,1000,1.5,3,null);
+   throw new AssertionError("PEQ accepted unchanged readback");
+  }catch(IOException expectedError){require(sessions.isEmpty(),"Unexpected retry after mismatch");}
+ }
+
  public static void main(String[] args)throws Exception{
+  peq();
   String lower="7b29d0183672100a8000040044f5015f599a1000000000000000000000000000";
   String upper="7b29c0fe1f2f130a8000040044f501699c0f1000000000000000000000000000";
   transition(UPPER,LOWER,LOWER,new byte[]{1,0x10},lower,true);

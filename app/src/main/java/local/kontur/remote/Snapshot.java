@@ -283,6 +283,17 @@ public final class Snapshot {
   return 20*Math.log10(Math.max(1e-12,numerator/denominator));
  }
 
+ static boolean supportsLivePeq(int channel,EqBand band){
+  return (channel==8||channel==9)&&band.number>=1&&band.number<=5&&band.flagsKnown;
+ }
+
+ static boolean samePeqBand(byte[] first,byte[] second,int channel,int band){
+  int offset=OFF[channel]+EQ_RECORD_START+(band-1)*EQ_RECORD_SIZE;
+  for(int index=offset;index<offset+EQ_RECORD_SIZE;index++)
+   if(first[index]!=second[index])return false;
+  return true;
+ }
+
  static byte[] editPeqPreview(byte[] source,int channel,int band,double hz,double q,double db)throws IOException{
   Channel selected=channels(source)[channel];
   if(band<1||band>selected.eqBands.length||!selected.eqBands[band-1].flagsKnown)

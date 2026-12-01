@@ -193,6 +193,42 @@ public final class Protocol {
   }
   return after;
  }
+ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int number,double hz,double q,double db,Log logger)throws IOException{
+  if(channel!=8&&channel!=9||number<1||number>5)throw new IllegalArgumentException("Для этой полосы запись недоступна");
+  byte[] request=PeqPreview.payload(channel-7,number,hz,q,db,0,0);
+  byte[] before=download(connect,logger);
+  if(before[0]!=displayed[0]||before[1]!=displayed[1]||!Snapshot.samePeqBand(before,displayed,channel,number))
+   throw new IOException("Слот или полоса изменились. Считай настройки снова.");
+  Snapshot.EqBand[] bands=Snapshot.channels(before)[channel].eqBands;
+  if(number>bands.length||!Snapshot.supportsLivePeq(channel,bands[number-1]))
+   throw new IOException("Режим полосы пока не поддерживается");
+  byte[] expected=Snapshot.editPeqPreview(before,channel,number,hz,q,db);
+  log(logger,String.format(Locale.ROOT,"PEQ OUT%d · полоса %d · %.2f Гц, Q %.3f, %+.2f дБ",channel-7,number,hz,q,db));
+  if(Snapshot.samePeqBand(before,expected,channel,number)){
+   log(logger,"PEQ: параметры уже установлены");
+   return before;
+  }
+  try(Socket socket=connect.open()){
+   DataInputStream in=new DataInputStream(socket.getInputStream());
+   OutputStream out=socket.getOutputStream();
+   send(out,PeqPreview.header());
+   byte[] ready=readFor(in,socket,1,5000,Long.MAX_VALUE,"готовность к записи PEQ");
+   if(ready[0]!=1)throw new IOException("A8 не готов к записи PEQ: "+hex(ready));
+   send(out,request);
+   try{
+    byte[] ack=readFor(in,socket,1,5000,Long.MAX_VALUE,"ответ на запись PEQ");
+    log(logger,"PEQ: ответ "+hex(ack));
+   }catch(IOException error){
+    log(logger,"PEQ: ответ недоступен, проверяем чтением");
+   }
+  }
+  byte[] after=download(connect,logger);
+  if(before[0]!=after[0]||before[1]!=after[1]||!Snapshot.samePeqBand(expected,after,channel,number))
+   throw new IOException("Повторное чтение не подтвердило запись PEQ");
+  log(logger,"PEQ: изменение подтверждено повторным чтением");
+  return after;
+ }
+
  public static byte[] download(Connect connect,Log l)throws IOException{
   return download(connect,l,IDENTIFY_TIMEOUT_MS,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS,DOWNLOAD_TOTAL_TIMEOUT_MS,3);
  }

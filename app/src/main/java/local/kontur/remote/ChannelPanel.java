@@ -22,19 +22,21 @@ import java.util.Locale;
 
 final class ChannelPanel extends LinearLayout {
  private Snapshot.Channel[] channels;
- private byte[] draft;
- private final Export export;
- private final Button save;
+ interface Apply {void write(ChannelPanel panel,byte[] displayed,int channel,int band,double hz,double q,double db);}
+ private byte[] snapshot;
+ private final Apply apply;
  private final Button edit;
- interface Export {void save(byte[] snapshot);}
+ private final TextView feedback;
+ private final Spinner picker;
+ private boolean busy;
  private final TextView details;
  private final BandPlot plot;
 
- ChannelPanel(Context context,byte[] snapshot,Snapshot.Channel[] channels,Export export){
+ ChannelPanel(Context context,byte[] snapshot,Snapshot.Channel[] channels,Apply apply){
   super(context);
   this.channels=channels;
-  this.draft=snapshot;
-  this.export=export;
+  this.snapshot=snapshot;
+  this.apply=apply;
   setBackgroundColor(Color.rgb(20,29,42));
   setOrientation(VERTICAL);
   int padding=dp(16);
@@ -48,7 +50,7 @@ final class ChannelPanel extends LinearLayout {
   preset.setPadding(0,dp(9),0,dp(5));
   addView(preset);
 
-  Spinner picker=new Spinner(context);
+  picker=new Spinner(context);
   picker.setContentDescription("Вход или выход");
   String[] labels=new String[channels.length];
   for(int i=0;i<channels.length;i++){
@@ -63,15 +65,14 @@ final class ChannelPanel extends LinearLayout {
   LinearLayout actions=new LinearLayout(context);
   actions.setOrientation(HORIZONTAL);
   edit=new Button(context);
-  edit.setText("Править PEQ");
+  edit.setText("Изменить PEQ на A8");
   edit.setOnClickListener(v->chooseBand(picker.getSelectedItemPosition()));
   actions.addView(edit,new LayoutParams(0,dp(48),1));
-  save=new Button(context);
-  save.setText("Сохранить BIN");
-  save.setEnabled(false);
-  save.setOnClickListener(v->this.export.save(draft));
-  actions.addView(save,new LayoutParams(0,dp(48),1));
-  addView(actions);
+  if(apply!=null)addView(actions);
+  feedback=new TextView(context);
+  feedback.setTextColor(Color.rgb(192,207,223));
+  feedback.setPadding(0,dp(4),0,dp(6));
+  if(apply!=null)addView(feedback);
 
   ScrollView content=new ScrollView(context);
   content.setFillViewport(false);
@@ -101,7 +102,10 @@ final class ChannelPanel extends LinearLayout {
  private void showChannel(int index){
   Snapshot.Channel channel=channels[index];
   plot.setChannel(channel);
-  edit.setEnabled(channel.eqBands.length>0);
+  boolean canEdit=false;
+  for(Snapshot.EqBand band:channel.eqBands)canEdit|=Snapshot.supportsLivePeq(index,band);
+  edit.setEnabled(apply!=null&&canEdit&&!busy);
+  if(!busy&&apply!=null)feedback.setText(canEdit?"Правка на A8 · полосы 1–5":"На этом канале доступен просмотр");
   StringBuilder text=new StringBuilder();
   text.append(channel.group).append(" · ").append(channel.name).append('\n');
   text.append(String.format(Locale.ROOT,"Gain %+.2f дБ · 0x%08X%n",channel.gainDb,channel.gainRaw));
@@ -124,11 +128,12 @@ final class ChannelPanel extends LinearLayout {
 
  private void chooseBand(int index){
   if(index<0||index>=channels.length)return;
-  Snapshot.EqBand[] bands=channels[index].eqBands;
+  Snapshot.EqBand[] bands=java.util.Arrays.stream(channels[index].eqBands).filter(b->Snapshot.supportsLivePeq(index,b)).toArray(Snapshot.EqBand[]::new);
+  if(bands.length==0)return;
   String[] labels=new String[bands.length];
   for(int i=0;i<bands.length;i++)
    labels[i]=String.format(Locale.ROOT,"Полоса %d · %.1f Гц · %+.2f дБ",bands[i].number,bands[i].frequencyHz,bands[i].gainDb);
-  new AlertDialog.Builder(getContext()).setTitle("Офлайн-правка PEQ")
+  new AlertDialog.Builder(getContext()).setTitle("Изменить полосу на A8")
    .setItems(labels,(dialog,band)->editBand(index,bands[band])).setNegativeButton("Отмена",null).show();
  }
 
@@ -139,23 +144,42 @@ final class ChannelPanel extends LinearLayout {
   EditText frequency=numberField(form,"Частота, Гц",band.frequencyHz);
   EditText quality=numberField(form,"Добротность Q",band.q);
   EditText gain=numberField(form,"Усиление, дБ",band.gainDb);
-  AlertDialog dialog=new AlertDialog.Builder(getContext()).setTitle("Полоса "+band.number+" · офлайн")
-   .setView(form).setNegativeButton("Отмена",null).setPositiveButton("Применить к графику",null).create();
+  AlertDialog dialog=new AlertDialog.Builder(getContext()).setTitle("Полоса "+band.number+" · A8")
+   .setView(form).setNegativeButton("Отмена",null).setPositiveButton("Применить на A8",null).create();
   dialog.show();
   dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
    try{
-    byte[] updated=Snapshot.editPeqPreview(draft,index,band.number,number(frequency),number(quality),number(gain));
-    Snapshot.Channel[] decoded=Snapshot.channels(updated);
-    draft=updated;
-    channels=decoded;
-    save.setEnabled(true);
-    showChannel(index);
+    double hz=number(frequency),q=number(quality),db=number(gain);
+    PeqPreview.coefficients(hz,q,db);
+    setBusy(true);
+    feedback.setText("Чтение, запись и проверка…");
     dialog.dismiss();
-   }catch(IOException|IllegalArgumentException error){
-    Toast.makeText(getContext(),error instanceof IOException?error.getMessage():
-     "Введите 20–20 000 Гц, Q 0,1–72,134 и Gain от −9 до +5 дБ",Toast.LENGTH_LONG).show();
+    apply.write(this,snapshot,index,band.number,hz,q,db);
+   }catch(IllegalArgumentException error){
+    Toast.makeText(getContext(),"Введите 20–20 000 Гц, Q 0,1–72,134 и Gain от −9 до +5 дБ",Toast.LENGTH_LONG).show();
    }
   });
+ }
+
+ private void setBusy(boolean value){
+  busy=value;
+  picker.setEnabled(!value);
+  if(value)edit.setEnabled(false);
+ }
+
+ void showResult(byte[] actual)throws IOException{
+  channels=Snapshot.channels(actual);
+  snapshot=actual;
+  setBusy(false);
+  showChannel(picker.getSelectedItemPosition());
+  feedback.setText("Проверено чтением с A8");
+ }
+
+ void showFailure(String message){
+  setBusy(false);
+  edit.setEnabled(false);
+  busy=true;
+  feedback.setText(message+" · открой новые считанные настройки");
  }
 
  private EditText numberField(LinearLayout form,String label,double value){

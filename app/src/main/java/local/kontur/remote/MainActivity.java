@@ -11,21 +11,21 @@ import java.util.Date;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
- private static final int SAVE=41, ORIGINAL=42, COMPARE=43, OPEN_DRAFT=44, SAVE_DRAFT=45, OPEN_BIN=46, SAVE_LOG=47;
+ private static final int SAVE=41, ORIGINAL=42, COMPARE=43, OPEN_BIN=46, SAVE_LOG=47;
  private EditText ip;
  private Button gainProbe;
+ private InetAddress settingsTarget;
  private String logToSave;
  private TextView status,log;
  private Button read,save,original,compareFile,showSettings,showPresets;
  private byte[] settings;
- private byte[] draftToSave;
  private String[] presetNames;
  private volatile boolean closing;
  public void onCreate(Bundle state){
   super.onCreate(state);
-  if(state!=null){draftToSave=state.getByteArray("draftToSave");logToSave=state.getString("logToSave");}
+  if(state!=null)logToSave=state.getString("logToSave");
   LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(24,48,24,24);
-  TextView title=new TextView(this);title.setText("KONTUR A8 · Remote 0.133 (эксп.)");title.setTextSize(24);root.addView(title);
+  TextView title=new TextView(this);title.setText("KONTUR A8 · Remote 0.134 (эксп.)");title.setTextSize(24);root.addView(title);
   ip=new EditText(this);ip.setSingleLine(true);ip.setText("192.168.1.10");root.addView(ip);
   read=new Button(this);read.setText("Считать настройки A8");root.addView(read);
   gainProbe=new Button(this);gainProbe.setText("Проба Gain · вход 1");gainProbe.setEnabled(false);root.addView(gainProbe);
@@ -38,19 +38,12 @@ public class MainActivity extends Activity {
   Button open=new Button(this);open.setText("Открыть BIN / ASW / KAPA");root.addView(open);
   open.setOnClickListener(v->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
    .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),OPEN_BIN));
-  Button edit=new Button(this);edit.setText("Редактировать копию BIN офлайн");root.addView(edit);
-  edit.setOnClickListener(v->{
-   Intent picker=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
-   startActivityForResult(picker,OPEN_DRAFT);
-  });
-  Button preview=new Button(this);preview.setText("Проверить регулировку (офлайн)");root.addView(preview);
-  preview.setOnClickListener(v->previewGain());
   Button copy=new Button(this);copy.setText("Скопировать журнал");root.addView(copy);
   Button saveLog=new Button(this);saveLog.setText("Сохранить журнал TXT");root.addView(saveLog);
   saveLog.setOnClickListener(v->{
    logToSave=log.getText().toString();
    startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-    .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"KonturRemote-0.133-log.txt"),SAVE_LOG);
+    .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"KonturRemote-0.134-log.txt"),SAVE_LOG);
   });
   status=new TextView(this);status.setText("Подключись к Wi-Fi процессора или открой BIN с телефона.");root.addView(status);
   log=new TextView(this);log.setTextIsSelectable(true);root.addView(log);ScrollView scroll=new ScrollView(this);scroll.addView(root);setContentView(scroll);
@@ -62,103 +55,9 @@ public class MainActivity extends Activity {
   try{Backup.load(getFilesDir());original.setEnabled(true);status.setText("Исходный снимок сохранён. Восстановление пока не проверено.");}catch(IOException ignored){}
   copy.setOnClickListener(v->{ClipboardManager cm=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);cm.setPrimaryClip(ClipData.newPlainText("Kontur log",log.getText()));Toast.makeText(this,"Скопировано",Toast.LENGTH_SHORT).show();});
  }
- private void editDraft(byte[] source,byte[] draft)throws IOException{
-  Snapshot.Channel[] channels=Snapshot.channels(draft);
-  String[] labels=new String[channels.length];
-  for(int i=0;i<channels.length;i++)labels[i]=(i+1)+" · "+channels[i].group+" / "+channels[i].name;
-  new android.app.AlertDialog.Builder(this).setTitle("Офлайн-черновик · выбери канал")
-   .setItems(labels,(d,channel)->chooseDraftField(source,draft,channel,channels[channel]))
-   .setNegativeButton("Отмена",null).show();
- }
- private void chooseDraftField(byte[] source,byte[] draft,int channel,Snapshot.Channel selected){
-  java.util.List<String> labels=new java.util.ArrayList<>();
-  java.util.List<Snapshot.DraftField> fields=new java.util.ArrayList<>();
-  if(selected.eqLayoutRecognized){
-   labels.add("PEQ · частота, Гц");fields.add(Snapshot.DraftField.EQ_FREQUENCY);
-   labels.add("PEQ · добротность Q");fields.add(Snapshot.DraftField.EQ_Q);
-   labels.add("PEQ · усиление, дБ");fields.add(Snapshot.DraftField.EQ_GAIN);
-  }
-  if(selected.hasFilterFrequencyCandidates){
-   labels.add("Фильтр A · частота, Гц");fields.add(Snapshot.DraftField.FILTER_A);
-   labels.add("Фильтр B · частота, Гц");fields.add(Snapshot.DraftField.FILTER_B);
-  }
-  labels.add("Mute raw · 0 или 1");fields.add(Snapshot.DraftField.MUTE_RAW);
-  new android.app.AlertDialog.Builder(this).setTitle("Выбери поле")
-   .setItems(labels.toArray(new String[0]),(d,index)->{
-    Snapshot.DraftField field=fields.get(index);
-    if(field==Snapshot.DraftField.EQ_FREQUENCY||field==Snapshot.DraftField.EQ_Q||field==Snapshot.DraftField.EQ_GAIN){
-     String[] bands=new String[selected.eqBands.length];
-     for(int i=0;i<bands.length;i++){
-      Snapshot.EqBand band=selected.eqBands[i];
-      bands[i]="B"+band.number+" · "+draftBandValue(band,field);
-     }
-     new android.app.AlertDialog.Builder(this).setTitle(labels.get(index)).setItems(bands,(dialog,band)->
-      enterDraftValue(source,draft,channel,band+1,field,labels.get(index),draftBandValue(selected.eqBands[band],field)))
-      .setNegativeButton("Отмена",null).show();
-    }else{
-     double current=field==Snapshot.DraftField.FILTER_A?selected.filterFrequencyAHz:
-      field==Snapshot.DraftField.FILTER_B?selected.filterFrequencyBHz:selected.muteRaw;
-     enterDraftValue(source,draft,channel,0,field,labels.get(index),current);
-    }
-   }).setNegativeButton("Отмена",null).show();
- }
- private static double draftBandValue(Snapshot.EqBand band,Snapshot.DraftField field){
-  if(field==Snapshot.DraftField.EQ_FREQUENCY)return band.frequencyHz;
-  return field==Snapshot.DraftField.EQ_Q?band.q:band.gainDb;
- }
- private void enterDraftValue(byte[] source,byte[] draft,int channel,int band,Snapshot.DraftField field,String label,double current){
-  EditText input=new EditText(this);
-  input.setSingleLine(true);input.setText(Double.toString(current));input.setSelectAllOnFocus(true);
-  android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle(label).setView(input)
-   .setNegativeButton("Отмена",null).setPositiveButton("Проверить",null).create();
-  dialog.show();
-  dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-   try{
-    double value=Double.parseDouble(input.getText().toString().trim().replace(',','.'));
-    byte[] updated=Snapshot.editDraft(draft,channel,band,field,value);
-    String diff=Snapshot.compare(source,updated);
-    dialog.dismiss();
-    new android.app.AlertDialog.Builder(this).setTitle("Проверка черновика")
-     .setMessage("Копия для побайтового сравнения. Коэффициенты DSP не пересчитаны.\n\n"+diff)
-     .setNegativeButton("Закрыть",null)
-     .setNeutralButton("Ещё правка",(d,w)->{
-      try{editDraft(source,updated);}catch(IOException e){line(e.toString());}
-     }).setPositiveButton("Экспорт черновика",(d,w)->{
-      draftToSave=updated;
-      Intent picker=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-       .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,"KonturA8.bin-draft");
-      startActivityForResult(picker,SAVE_DRAFT);
-     }).show();
-   }catch(IOException|IllegalArgumentException e){input.setError(e.getMessage());}
-  });
- }
-
- private byte[] readSnapshot(Uri uri)throws IOException{
-  try(InputStream in=getContentResolver().openInputStream(uri)){
-   if(in==null)throw new IOException("Не удалось открыть BIN-файл");
-   byte[] snapshot=new byte[Protocol.SIZE];
-   DataInputStream reader=new DataInputStream(in);
-   reader.readFully(snapshot);
-   if(reader.read()!=-1)throw new IOException("Файл больше "+Protocol.SIZE+" байт");
-   return snapshot;
-  }
- }
-
  @Override protected void onSaveInstanceState(Bundle state){
   super.onSaveInstanceState(state);
-  state.putByteArray("draftToSave",draftToSave);
   state.putString("logToSave",logToSave);
- }
- private void previewGain(){
-  LinearLayout form=new LinearLayout(this);form.setOrientation(1);form.setPadding(24,16,24,16);
-  Spinner ch=new Spinner(this);ch.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Вход 1","Выход 1","Выход 2"}));form.addView(ch);
-  EditText gain=new EditText(this);gain.setInputType(8194|4096);gain.setHint("дБ (-30…+3)");gain.setText("0");form.addView(gain);
-  new android.app.AlertDialog.Builder(this).setTitle("Только расчёт — не отправляется").setView(form).setNegativeButton("Отмена",null).setPositiveButton("Рассчитать",(d,w)->{
-   try{WritePreview.Parameter[] p={WritePreview.Parameter.IN1_GAIN,WritePreview.Parameter.OUT1_GAIN,WritePreview.Parameter.OUT2_GAIN};
-    byte[] packet=WritePreview.gain(p[ch.getSelectedItemPosition()],10,Double.parseDouble(gain.getText().toString().replace(',','.')));
-    line("ОФЛАЙН (не отправлено): "+Protocol.hex(packet));
-   }catch(Exception e){line("Ошибка расчёта: "+e.getMessage());}
-  }).show();
  }
  private void line(String s){
   String stamp=new SimpleDateFormat("HH:mm:ss.SSS",Locale.getDefault()).format(new Date());
@@ -166,9 +65,9 @@ public class MainActivity extends Activity {
   runOnUiThread(()->{if(!closing)log.append(message+"\n");});
  }
  private void showSettings(){
-  if(settings!=null)showSnapshot(settings,"Считанные каналы");
+  if(settings!=null)showSnapshot(settings,"Каналы A8",settingsTarget);
  }
- private void showSnapshot(byte[] snapshot,String title){
+ private void showSnapshot(byte[] snapshot,String title,InetAddress target){
   try{
    Snapshot.Channel[] channels=Snapshot.channels(snapshot);
    android.app.Dialog screen=new android.app.Dialog(this,android.R.style.Theme_Material_NoActionBar);
@@ -184,10 +83,10 @@ public class MainActivity extends Activity {
    toolbar.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
    Button close=new Button(this);
    close.setText("Назад");
-   close.setOnClickListener(v->screen.dismiss());
+   close.setOnClickListener(v->screen.onBackPressed());
    toolbar.addView(close);
    layout.addView(toolbar,new LinearLayout.LayoutParams(-1,-2));
-   layout.addView(new ChannelPanel(this,snapshot,channels,this::savePeqDraft),new LinearLayout.LayoutParams(-1,0,1));
+   layout.addView(new ChannelPanel(this,snapshot,channels,target==null?null:(panel,displayed,channel,band,hz,q,db)->writePeq(screen,panel,target,displayed,channel,band,hz,q,db)),new LinearLayout.LayoutParams(-1,0,1));
    screen.setContentView(layout);
    screen.show();
    if(screen.getWindow()!=null)screen.getWindow().setLayout(-1,-1);
@@ -195,11 +94,31 @@ public class MainActivity extends Activity {
    Toast.makeText(this,"Не удалось разобрать снимок: "+error.getMessage(),Toast.LENGTH_LONG).show();
   }
  }
- private void savePeqDraft(byte[] snapshot){
-  draftToSave=snapshot;
-  Intent picker=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-   .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,"KonturA8-PEQ-draft.bin");
-  startActivityForResult(picker,SAVE_DRAFT);
+ private void writePeq(android.app.Dialog screen,ChannelPanel panel,InetAddress target,
+   byte[] displayed,int channel,int band,double hz,double q,double db){
+  screen.setCancelable(false);
+  read.setEnabled(false);gainProbe.setEnabled(false);showSettings.setEnabled(false);save.setEnabled(false);compareFile.setEnabled(false);
+  new Thread(()->{
+   try{
+    byte[] result=Protocol.setVerifiedPeq(connection(target),displayed,channel,band,hz,q,db,this::line);
+    runOnUiThread(()->{
+     if(closing)return;
+     screen.setCancelable(true);
+     settings=result;
+     read.setEnabled(true);gainProbe.setEnabled(true);showSettings.setEnabled(true);save.setEnabled(true);compareFile.setEnabled(true);
+     try{panel.showResult(result);}catch(IOException error){panel.showFailure(error.getMessage());}
+    });
+   }catch(IOException|IllegalArgumentException error){
+    line("PEQ: "+error.getMessage());
+    runOnUiThread(()->{
+     if(closing)return;
+     settings=null;
+     read.setEnabled(true);
+     screen.setCancelable(true);
+     panel.showFailure(error.getMessage());
+    });
+   }
+  }).start();
  }
  private void showPresets(){
   if(presetNames==null)return;
@@ -262,7 +181,7 @@ public class MainActivity extends Activity {
     byte[] result=Protocol.setVerifiedIn1Gain(connection(target),gain,this::line);
     runOnUiThread(()->{
      if(closing)return;
-     settings=result;status.setText("Gain проверен чтением · "+Protocol.gainLabel(gain));
+     settings=result;settingsTarget=target;status.setText("Gain проверен чтением · "+Protocol.gainLabel(gain));
      read.setEnabled(true);gainProbe.setEnabled(true);save.setEnabled(true);
      compareFile.setEnabled(true);showSettings.setEnabled(true);
     });
@@ -316,7 +235,7 @@ public class MainActivity extends Activity {
     catch(IOException unknown){line("Декодирование части настроек недоступно: "+unknown.getMessage());}
     final boolean presetResult=presetsAvailable;
     final String[] presetResultNames=names;
-    runOnUiThread(()->{if(closing)return;settings=result;presetNames=presetResultNames;status.setText(presetResult?"Настройки считаны · список пресетов доступен":"Настройки считаны · список пресетов недоступен");save.setEnabled(true);original.setEnabled(true);compareFile.setEnabled(true);showSettings.setEnabled(true);showPresets.setEnabled(presetResult);read.setEnabled(true);gainProbe.setEnabled(true);});
+    runOnUiThread(()->{if(closing)return;settings=result;settingsTarget=target;presetNames=presetResultNames;status.setText(presetResult?"Настройки считаны · список пресетов доступен":"Настройки считаны · список пресетов недоступен");save.setEnabled(true);original.setEnabled(true);compareFile.setEnabled(true);showSettings.setEnabled(true);showPresets.setEnabled(presetResult);read.setEnabled(true);gainProbe.setEnabled(true);});
     line("========== ИТОГ: ЧТЕНИЕ НАСТРОЕК УСПЕШНО ==========");
    }catch(Exception e){
     String message=e.getClass().getSimpleName()+": "+(e.getMessage()==null?"без дополнительной информации":e.getMessage());
@@ -332,12 +251,12 @@ public class MainActivity extends Activity {
    try(InputStream input=getContentResolver().openInputStream(data.getData())){
     if(input==null)throw new IOException("Не удалось открыть файл");
     byte[][] records=PresetArchive.read(input);
-    if(records.length==1)showSnapshot(records[0],"Настройки из файла");
+    if(records.length==1)showSnapshot(records[0],"Настройки из файла",null);
     else{
      String[] presets=new String[records.length];
      for(int i=0;i<records.length;i++)presets[i]=(i+1)+" · "+Snapshot.name(records[i],2,32);
      new android.app.AlertDialog.Builder(this).setTitle("Пресеты из KAPA")
-      .setItems(presets,(dialog,slot)->showSnapshot(records[slot],"Настройки из файла")).show();
+      .setItems(presets,(dialog,slot)->showSnapshot(records[slot],"Настройки из файла",null)).show();
     }
    }catch(IOException error){Toast.makeText(this,"Не удалось открыть файл: "+error.getMessage(),Toast.LENGTH_LONG).show();}
   }
@@ -349,23 +268,6 @@ public class MainActivity extends Activity {
      out.write(journal.getBytes(java.nio.charset.StandardCharsets.UTF_8));
      Toast.makeText(this,"Журнал сохранён",Toast.LENGTH_SHORT).show();
     }catch(IOException error){line("Ошибка экспорта журнала: "+error.getMessage());}
-   }
-  }
-  if(request==OPEN_DRAFT&&result==RESULT_OK&&data!=null&&data.getData()!=null){
-   try{byte[] source=readSnapshot(data.getData());editDraft(source,source);}
-   catch(IOException e){Toast.makeText(this,"Не удалось открыть снимок: "+e.getMessage(),Toast.LENGTH_LONG).show();}
-  }
-  if(request==SAVE_DRAFT){
-   byte[] draft=draftToSave;draftToSave=null;
-   if(result==RESULT_OK&&data!=null&&data.getData()!=null&&draft!=null){
-    try(OutputStream out=getContentResolver().openOutputStream(data.getData())){
-     if(out==null)throw new IOException("Не удалось открыть файл для записи");
-     out.write(draft);
-    }catch(IOException e){
-     Toast.makeText(this,"Не удалось сохранить черновик: "+e.getMessage(),Toast.LENGTH_LONG).show();
-     return;
-    }
-    Toast.makeText(this,"Офлайн-черновик сохранён",Toast.LENGTH_SHORT).show();
    }
   }
   if(request==ORIGINAL&&result==RESULT_OK&&data!=null){try{byte[] initial=Backup.load(getFilesDir());try(OutputStream out=getContentResolver().openOutputStream(data.getData())){if(out==null)throw new IOException("Нет файла");Backup.export(out,initial);}Toast.makeText(this,"Исходный ZIP сохранён",Toast.LENGTH_LONG).show();}catch(Exception e){line(e.toString());}}
