@@ -263,6 +263,71 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   return PresetArchive.encode(results);
  }
 
+ static byte[] storedPresetHeader(int slot){
+  if(slot<2||slot>PresetArchive.SLOT_COUNT)throw new IllegalArgumentException("Для записи доступны слоты 2–10");
+  int storedSize=SIZE+2;
+  return commandFrame(0x40,new byte[]{(byte)storedSize,(byte)(storedSize>>>8),0,0,(byte)slot,0});
+ }
+
+ static byte[] restorePreset(Connect connect,byte[] displayed,int slot,String previousName,byte[] imported,File backupDir,Log logger)throws IOException{
+  byte[] header=storedPresetHeader(slot);
+  Snapshot.channels(imported);
+  if(activeSlot(displayed)==slot)throw new IOException("Сначала выбери другой активный пресет");
+  byte[] before, activeBefore;
+  long deadline=deadlineAfter(150000);
+  try(WriteSession session=openWriteSession(connect,logger)){
+   requireSameSlot(displayed,session.snapshot);
+   activeBefore=session.snapshot;
+   before=transferSettings(session.socket,null,logger,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,
+    earlier(deadline,deadlineAfter(SETTINGS_TOTAL_TIMEOUT_MS)),0x41,new byte[]{(byte)slot,0});
+   requireSameSlot(session.snapshot,before);
+   Snapshot.channels(before);
+   if(!Snapshot.name(before,2,32).equals(previousName.trim()))
+    throw new IOException("Содержимое или имя целевого слота изменилось. Считай настройки снова.");
+   if(Arrays.equals(Arrays.copyOfRange(before,2,SIZE),Arrays.copyOfRange(imported,2,SIZE)))return before;
+   File backup=File.createTempFile("KonturA8-slot-"+slot+"-", ".asw",backupDir);
+   try(FileOutputStream file=new FileOutputStream(backup)){
+    file.write(before,2,SIZE-2);
+    file.getFD().sync();
+   }catch(IOException error){
+    if(!backup.delete())log(logger,"Неполная резервная копия: "+backup.getName());
+    throw error;
+   }
+   log(logger,"Резервная копия слота: "+backup.getName());
+   send(session.output,header);
+   byte[] ready=readFor(session.input,session.socket,1,5000,deadline,"готовность к записи слота");
+   if(ready[0]==2){
+    send(session.output,header);
+    ready=readFor(session.input,session.socket,1,5000,deadline,"повтор готовности к записи слота");
+   }
+   if(ready[0]!=1)throw new IOException("A8 не готов принять сохранённый пресет");
+   byte[] payload=new byte[SIZE+2];
+   payload[0]=(byte)payload.length;payload[1]=(byte)(payload.length>>>8);
+   System.arraycopy(imported,2,payload,4,SIZE-2);
+   for(int offset=0,block=0;offset<payload.length;offset+=BLOCK,block++){
+    int size=Math.min(BLOCK,payload.length-offset);
+    byte[] packet=new byte[size+6];
+    packet[4]=(byte)block;
+    System.arraycopy(payload,offset,packet,6,size);
+    long checksum=crc(packet,4);
+    for(int i=0;i<4;i++)packet[i]=(byte)(checksum>>>(i*8));
+    send(session.output,packet);
+    if(readFor(session.input,session.socket,1,5000,deadline,"ACK блока "+block)[0]!=1)
+     throw new IOException("A8 не подтвердил блок "+block);
+   }
+  }
+  try(WriteSession session=openWriteSession(connect,logger)){
+   requireSameSlot(displayed,session.snapshot);
+   if(!Arrays.equals(activeBefore,session.snapshot))throw new IOException("Изменились активные настройки A8");
+   byte[] after=transferSettings(session.socket,null,logger,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,
+    earlier(deadline,deadlineAfter(SETTINGS_TOTAL_TIMEOUT_MS)),0x41,new byte[]{(byte)slot,0});
+   requireSameSlot(before,after);
+   if(!Arrays.equals(Arrays.copyOfRange(after,2,SIZE),Arrays.copyOfRange(imported,2,SIZE)))
+    throw new IOException("Содержимое сохранённого слота не совпало с файлом");
+   return after;
+  }
+ }
+
  static byte[] presetNameHeader(int slot){
   if(slot<1||slot>PresetArchive.SLOT_COUNT)throw new IllegalArgumentException("Некорректный слот пресета");
   return commandFrame(0x44,new byte[]{0x20,0,0,0,(byte)slot,0});

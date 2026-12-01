@@ -58,6 +58,49 @@ public class OutputWriteAudit{
   sent.reset();sent.write(Protocol.presetNameHeader(3));sent.write(Protocol.presetNamePacket("New name"));
   assertSessionPrefix(rename,sent.toByteArray());
  }
+ static void testPresetRestore(byte[] active)throws Exception{
+  exact("7b400f6e95a09f3a000002000000000000000000000000000000000000000000",Protocol.storedPresetHeader(2));
+  byte[] replacement=active.clone();
+  Arrays.fill(replacement,2,34,(byte)0);
+  replacement[2]='X';
+  ByteArrayOutputStream responses=new ByteArrayOutputStream();
+  responses.write(settingsResponse(active));
+  for(int i=0;i<31;i++)responses.write(1);
+  Session write=writeSession(active,responses.toByteArray());
+  Session check=writeSession(active,settingsResponse(replacement));
+  Queue<Session> sessions=new ArrayDeque<>(Arrays.asList(write,check));
+  Path folder=Files.createTempDirectory("kontur-preset");
+  try{
+   byte[] result=Protocol.restorePreset(sessions::remove,active,2,Snapshot.name(active,2,32),replacement,folder.toFile(),null);
+   require(Arrays.equals(result,replacement),"restored slot readback");
+   require(sessions.isEmpty(),"restore verification missing");
+   byte[] sent=write.output.toByteArray();
+   exact("7b415df5a6ba0200000000000000000000000000000000000000000000000000",Arrays.copyOfRange(sent,127,159));
+   exact("7b400f6e95a09f3a000002000000000000000000000000000000000000000000",Arrays.copyOfRange(sent,190,222));
+   ByteArrayOutputStream payload=new ByteArrayOutputStream();
+   int offset=222;
+   for(int block=0;block<30;block++){
+    int size=block==29?339:512;
+    byte[] packet=Arrays.copyOfRange(sent,offset,offset+size);
+    Protocol.check(packet);
+    require(packet[4]==block&&packet[5]==0,"wrong restore block number");
+    payload.write(packet,6,packet.length-6);
+    offset+=size;
+   }
+   byte[] stored=payload.toByteArray();
+   require(offset==sent.length&&Protocol.le(stored,0)==15007,"wrong restore length");
+   require(Arrays.equals(Arrays.copyOfRange(stored,4,stored.length),Arrays.copyOfRange(replacement,2,replacement.length)),"restore payload mismatch");
+   try(java.util.stream.Stream<Path> files=Files.list(folder)){
+    Path file=files.findFirst().orElseThrow();
+    require(Arrays.equals(Files.readAllBytes(file),Arrays.copyOfRange(active,2,active.length)),"missing prior slot backup");
+   }
+  }finally{
+   try(java.util.stream.Stream<Path> files=Files.list(folder)){
+    for(Path file:files.toList())Files.delete(file);
+   }
+   Files.delete(folder);
+  }
+ }
  public static void main(String[] args)throws Exception{
   byte[] orig=snapshot(args[0]);exact("7b289c72de0f8700000087000000000000000000000000000000000000000000",OutputControl.filterHeader());exact("7b281b835c313c0000003c000000000000000000000000000000000000000000",PeqPreview.header());exact("7b24b03a32790043030000000000000000000000000000000000000000000000",Protocol.frame(0x24,new byte[]{0,0x43,3}));
   exact("d880abeced140405600000ff3b27fe0189b300ff3b27ff01891b01fe75b60000600700000005600000000000000000000100000000000000000000000000600c000000056000000000000000000001000000000000000000000000006011000000056000000000000000000001000000000000000000000000006016000000050001024050400000000000",OutputControl.filter(8,true,true,65,2));
@@ -117,6 +160,7 @@ public class OutputWriteAudit{
   System.arraycopy(name,6,renamed,Snapshot.channelNameOffset(orig,0),32);
   exchange(orig,renamed,nameHeader,name,new byte[]{1,1},true,cn->Protocol.renameChannel(cn,orig,0,"Передний левый 1",null));
   testPresetManagement(displayed);
+  testPresetRestore(displayed);
   System.out.println("PASS: KADSP session init (0x30/0x41/0x24), output crossover/PEQ/Mute bytes, readback and side-effect guards");
  }
 }

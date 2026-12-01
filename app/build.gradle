@@ -1,4 +1,4 @@
 plugins { id 'com.android.application' }
 android { namespace 'local.kontur.remote'; compileSdk 35
- defaultConfig { applicationId 'local.kontur.remote'; minSdk 23; targetSdk 35; versionCode 33; versionName '0.141' }
+ defaultConfig { applicationId 'local.kontur.remote'; minSdk 23; targetSdk 35; versionCode 34; versionName '0.142' }
 }
