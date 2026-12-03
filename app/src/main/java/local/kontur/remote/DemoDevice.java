@@ -175,6 +175,9 @@ final class DemoDevice {
  @FunctionalInterface
  private interface Exchange {byte[] send(byte[] request)throws IOException;}
 
+ @FunctionalInterface
+ private interface Change {void apply(byte[] packet);}
+
  private final class Session extends Socket {
   private ByteArrayInputStream response=new ByteArrayInputStream(new byte[0]);
   private final ByteArrayOutputStream request=new ByteArrayOutputStream();
@@ -241,11 +244,11 @@ final class DemoDevice {
    }
   }
 
-  private byte[] write(int size,java.util.function.Consumer<byte[]> change){
+  private byte[] write(int size,Change change){
    next=packet->{
     if(packet.length!=size)throw new IOException("Некорректный пакет записи демо");
     Protocol.check(packet);
-    change.accept(packet);
+    change.apply(packet);
     next=this::command;
     return ACK;
    };
