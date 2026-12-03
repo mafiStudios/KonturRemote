@@ -19,11 +19,14 @@ import static local.kontur.remote.FriendlyUi.*;
 public class MainActivity extends Activity {
  private static final int SAVE=41, ORIGINAL=42, COMPARE=43, OPEN_BIN=46, SAVE_LOG=47, SAVE_KAPA=48, OPEN_PRESET=49, SAVE_PRESET_BACKUP=50, OPEN_KAPA_BATCH=51;
  private String ip;
- private InetAddress settingsTarget;
+ private interface DeviceTarget {Protocol.Connect connect(boolean meters)throws IOException;}
+ private DeviceTarget settingsTarget;
+ private DemoDevice demo;
  private String logToSave;
  private byte[] kapaToSave;
  private int restoreSlot=-1;
  private String backupToSave;
+ private boolean demoFileToSave;
  private TextView status,homeTitle,activePreset;
  private ProgressBar connecting;
  private LinearLayout homeActions,firstConnection;
@@ -35,14 +38,14 @@ public class MainActivity extends Activity {
  private MeterMonitor monitor;
  private boolean foreground=true, channelWrite;
  private Button showLevels;
- private Button read,save,original,compareFile,showSettings,showPresets;
+ private Button read,demoMode,save,original,compareFile,showSettings,showPresets;
  private byte[] settings;
  private String[] presetNames;
  private volatile boolean closing;
  public void onCreate(Bundle state){
   super.onCreate(state);
   deviceWorker.setRemoveOnCancelPolicy(true);
-  if(state!=null){logToSave=state.getString("logToSave");kapaToSave=state.getByteArray("kapaToSave");restoreSlot=state.getInt("restoreSlot",-1);backupToSave=state.getString("backupToSave");}
+  if(state!=null){logToSave=state.getString("logToSave");kapaToSave=state.getByteArray("kapaToSave");restoreSlot=state.getInt("restoreSlot",-1);backupToSave=state.getString("backupToSave");demoFileToSave=state.getBoolean("demoFileToSave");}
   LinearLayout root=FriendlyUi.column(this);
   root.setPadding(dp(20),dp(14),dp(20),dp(20));
   root.setBackgroundColor(PAPER);
@@ -99,7 +102,10 @@ public class MainActivity extends Activity {
 
   read=homeButton("Подключиться к A8",true);
   addHomeAction(device,read);
-  read.setOnClickListener(v->start());
+  read.setOnClickListener(v->{if(demo==null)start();else loadDemo();});
+  demoMode=homeButton("Попробовать демо",false);
+  addHomeAction(device,demoMode);
+  demoMode.setOnClickListener(v->{if(demo==null)enterDemo();else exitDemo();});
 
   homeActions=homeSection(root,"Настройка звука");
   TextView description=homeLabel("Выбери канал, чтобы настроить усиление, эквалайзер и срезы.",15,MUTED);
@@ -130,8 +136,11 @@ public class MainActivity extends Activity {
   original=homeButton("Экспорт исходного ZIP",false);
   compareFile=homeButton("Сравнить с текущим снимком",false);
   for(Button action:new Button[]{save,original,compareFile})action.setEnabled(false);
-  save.setOnClickListener(v->createFile("application/octet-stream","KonturA8_settings.bin",SAVE));
-  original.setOnClickListener(v->createFile("application/zip","KonturA8_ORIGINAL.zip",ORIGINAL));
+  save.setOnClickListener(v->createFile("application/octet-stream",demo==null?"KonturA8_settings.bin":"KonturA8_Demo_settings.bin",SAVE));
+  original.setOnClickListener(v->{
+   demoFileToSave=demo!=null;
+   createFile("application/zip",demoFileToSave?"KonturA8_Demo_ORIGINAL.zip":"KonturA8_ORIGINAL.zip",ORIGINAL);
+  });
   compareFile.setOnClickListener(v->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
    .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),COMPARE));
   try{Backup.load(getFilesDir());original.setEnabled(true);}catch(IOException ignored){}
@@ -151,12 +160,14 @@ public class MainActivity extends Activity {
 
  private void refreshHome(){
   boolean ready=settings!=null;
-  homeTitle.setText(ready?"Твой звук A8":"Подключи свой A8");
-  firstConnection.setVisibility(ready?View.GONE:View.VISIBLE);
+  boolean preview=demo!=null;
+  homeTitle.setText(preview?"Демо-режим":ready?"Твой звук A8":"Подключи свой A8");
+  firstConnection.setVisibility(ready||preview?View.GONE:View.VISIBLE);
   activePreset.setVisibility(ready?View.VISIBLE:View.GONE);
   homeActions.setVisibility(ready?View.VISIBLE:View.GONE);
-  read.setText(ready?"Обновить настройки":"Подключиться к A8");
+  read.setText(preview?"Обновить демо":ready?"Обновить настройки":"Подключиться к A8");
   FriendlyUi.colorButton(read,ready?WHITE:TEAL,ready?TEAL:WHITE,14);
+  demoMode.setText(preview?"Выйти из демо":"Попробовать демо · без A8");
   if(ready){
    int slot=Protocol.activeSlot(settings);
    String name=slot>=1&&presetNames!=null&&slot<=presetNames.length?presetNames[slot-1]:
@@ -202,6 +213,7 @@ public class MainActivity extends Activity {
   menu.getMenu().findItem(1).setEnabled(save.isEnabled());
   menu.getMenu().findItem(2).setEnabled(original.isEnabled());
   menu.getMenu().findItem(3).setEnabled(compareFile.isEnabled());
+  menu.getMenu().findItem(6).setEnabled(demo==null);
   menu.setOnMenuItemClickListener(item->{
    switch(item.getItemId()){
     case 0:startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),OPEN_BIN);break;
@@ -257,6 +269,7 @@ public class MainActivity extends Activity {
   state.putByteArray("kapaToSave",kapaToSave);
   state.putInt("restoreSlot",restoreSlot);
   state.putString("backupToSave",backupToSave);
+  state.putBoolean("demoFileToSave",demoFileToSave);
  }
  private synchronized String journalText(){return journal.toString();}
  private synchronized void clearJournal(){journal.setLength(0);}
@@ -311,12 +324,12 @@ public class MainActivity extends Activity {
   layout.addView(toolbar,new LinearLayout.LayoutParams(-1,-2));
  }
 
- private void showSnapshot(byte[] snapshot,String title,InetAddress target){
+ private void showSnapshot(byte[] snapshot,String title,DeviceTarget target){
   try{
    Snapshot.Channel[] channels=Snapshot.channels(snapshot);
    LinearLayout layout=new LinearLayout(this);
    android.app.Dialog screen=fullScreen(layout);
-   addToolbar(layout,screen,title);
+   addToolbar(layout,screen,demo!=null&&target!=null?title+" · Демо":title);
    ChannelPanel panel=new ChannelPanel(this,snapshot,channels,target==null?null:
     (view,operation)->writeOutput(view,target,operation));
    layout.addView(panel,new LinearLayout.LayoutParams(-1,0,1));
@@ -333,7 +346,8 @@ public class MainActivity extends Activity {
    Snapshot.Channel[] channels=Snapshot.channels(settings);
    LinearLayout layout=new LinearLayout(this);
    android.app.Dialog screen=fullScreen(layout);
-   addToolbar(layout,screen,"Уровни A8");
+   boolean preview=demo!=null;
+   addToolbar(layout,screen,preview?"Уровни · Демо":"Уровни A8");
    ScrollView scroll=new ScrollView(this);
    LinearLayout body=new LinearLayout(this);
    body.setOrientation(LinearLayout.VERTICAL);
@@ -354,7 +368,7 @@ public class MainActivity extends Activity {
    layout.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
    showFullScreen(screen);
    attachMeters(screen,settingsTarget,reading->{
-    state.setText(reading==null?"Нет свежих данных с A8":"Уровень RMS · dBu");
+    state.setText(reading==null?"Нет свежих показаний":preview?"Тестовый сигнал · RMS, dBu":"Уровень RMS · dBu");
     for(int i=0;i<bars.length;i++)bars[i].update(reading,i);
    });
   }catch(IOException error){
@@ -362,7 +376,7 @@ public class MainActivity extends Activity {
   }
  }
 
- private void attachMeters(android.app.Dialog screen,InetAddress target,MeterUpdates updates){
+ private void attachMeters(android.app.Dialog screen,DeviceTarget target,MeterUpdates updates){
   if(monitor!=null)monitor.stop();
   MeterMonitor active=new MeterMonitor(target,updates);
   monitor=active;
@@ -374,14 +388,14 @@ public class MainActivity extends Activity {
 
  private final class MeterMonitor {
   private final ScheduledFuture<?> ticks;
-  private final InetAddress target;
+  private final DeviceTarget target;
   private final MeterUpdates updates;
   private Protocol.MeterSession session;
   private long nextAttempt;
   private volatile boolean paused,stopped;
   private boolean unavailable;
 
-  MeterMonitor(InetAddress target,MeterUpdates updates){
+  MeterMonitor(DeviceTarget target,MeterUpdates updates){
    this.target=target;this.updates=updates;
    ticks=deviceWorker.scheduleWithFixedDelay(this::poll,0,350,TimeUnit.MILLISECONDS);
   }
@@ -389,7 +403,7 @@ public class MainActivity extends Activity {
   private void poll(){
    if(paused||stopped||android.os.SystemClock.elapsedRealtime()<nextAttempt)return;
    try{
-    if(session==null)session=new Protocol.MeterSession(connection(target,true));
+    if(session==null)session=new Protocol.MeterSession(target.connect(true));
     Protocol.MeterReading reading=session.poll();
     unavailable=false;
     publish(reading);
@@ -438,7 +452,7 @@ public class MainActivity extends Activity {
   }
  }
 
- private void writeOutput(ChannelPanel panel,InetAddress target,ChannelPanel.Operation operation){
+ private void writeOutput(ChannelPanel panel,DeviceTarget target,ChannelPanel.Operation operation){
   if(channelWrite)return;
   channelWrite=true;
   setPresetControls(false);
@@ -446,7 +460,7 @@ public class MainActivity extends Activity {
   MeterMonitor active=monitor;
   Runnable work=()->{
    try{
-    byte[] result=operation.write(connection(target),this::line);
+    byte[] result=operation.write(target.connect(false),this::line);
     runOnUiThread(()->{
      if(closing)return;
      try{
@@ -478,7 +492,7 @@ public class MainActivity extends Activity {
  private void channelError(ChannelPanel panel,Exception error){
   settings=null;
   setPresetControls(false);
-  read.setEnabled(true);
+  allowSessionChoice();
   status.setText("Запись не подтверждена · считай настройки заново");
   panel.showFailure(error.getMessage());
  }
@@ -491,7 +505,7 @@ public class MainActivity extends Activity {
    String name=presetNames[i];
    slots[i]=(i+1)+" · "+(name==null||name.isEmpty()?"Без имени":name)+(i+1==active?" · Активен":"");
   }
-  new android.app.AlertDialog.Builder(this).setTitle("Пресеты процессора")
+  new android.app.AlertDialog.Builder(this).setTitle(demo==null?"Пресеты процессора":"Пресеты · Демо")
    .setItems(slots,(dialog,index)->{
     int slot=index+1;
     java.util.List<String> labels=new java.util.ArrayList<>();
@@ -543,23 +557,24 @@ public class MainActivity extends Activity {
 
  private void restoreArchive(byte[][] slots){
   byte[] displayed=settings;
-  InetAddress target=settingsTarget;
+  DeviceTarget target=settingsTarget;
   String[] names=presetNames;
   if(displayed==null||target==null||names==null)return;
+  File backups=backupFolder(demo!=null);
   setPresetControls(false);
   status.setText("Восстановление пресетов…");
   deviceWorker.execute(()->{
    java.util.List<Integer> confirmed=new java.util.ArrayList<>();
    int current=0;
    try{
-    Protocol.Connect connect=connection(target);
+    Protocol.Connect connect=target.connect(false);
     int active=Protocol.activeSlot(displayed);
     for(int slot=2;slot<=slots.length;slot++){
      if(slot==active)continue;
      final int progress=slot;
      current=slot;
      runOnUiThread(()->{if(!closing)status.setText("Проверка и запись слота "+progress+"…");});
-     Protocol.restorePreset(connect,displayed,slot,names[slot-1],slots[slot-1],getFilesDir(),this::line);
+     Protocol.restorePreset(connect,displayed,slot,names[slot-1],slots[slot-1],backups,this::line);
      confirmed.add(slot);
     }
     String[] updated=Protocol.presets(connect,this::line);
@@ -575,7 +590,7 @@ public class MainActivity extends Activity {
     runOnUiThread(()->{
      if(closing)return;
      settings=null;presetNames=null;
-     setPresetControls(false);read.setEnabled(true);
+     setPresetControls(false);allowSessionChoice();
      status.setText("Импорт прерван при проверке слота "+failed+". Подтверждены: "+(confirmed.isEmpty()?"нет":confirmed));
     });
    }
@@ -621,22 +636,23 @@ public class MainActivity extends Activity {
 
  private void restorePreset(int slot,byte[] preset){
   byte[] displayed=settings;
-  InetAddress target=settingsTarget;
+  DeviceTarget target=settingsTarget;
   if(displayed==null||target==null||presetNames==null)return;
+  File backups=backupFolder(demo!=null);
   String previousName=slot==0?null:presetNames[slot-1];
   setPresetControls(false);
   status.setText(slot==0?"Применение активных настроек…":"Запись пресета "+slot+"…");
   deviceWorker.execute(()->{
    try{
-    Protocol.Connect connect=connection(target);
-    byte[] active=slot==0?Protocol.restoreActivePreset(connect,displayed,preset,getFilesDir(),this::line):displayed;
-    if(slot!=0)Protocol.restorePreset(connect,displayed,slot,previousName,preset,getFilesDir(),this::line);
+    Protocol.Connect connect=target.connect(false);
+    byte[] active=slot==0?Protocol.restoreActivePreset(connect,displayed,preset,backups,this::line):displayed;
+    if(slot!=0)Protocol.restorePreset(connect,displayed,slot,previousName,preset,backups,this::line);
     String[] updated=Protocol.presets(connect,this::line);
     runOnUiThread(()->{
      if(closing)return;
      presetNames=updated;
-     setPresetControls(true);
      settings=active;
+     setPresetControls(true);
      status.setText(slot==0?"Активные настройки проверены чтением":"Слот "+slot+" записан и проверен чтением");
     });
    }catch(IOException|IllegalArgumentException error){
@@ -644,7 +660,7 @@ public class MainActivity extends Activity {
     runOnUiThread(()->{
      if(closing)return;
      settings=null;presetNames=null;
-     setPresetControls(false);read.setEnabled(true);
+     setPresetControls(false);allowSessionChoice();
      status.setText("Запись слота не подтверждена. Считай настройки заново.");
     });
    }
@@ -652,7 +668,7 @@ public class MainActivity extends Activity {
  }
 
  private void showPresetBackups(){
-  File[] files=getFilesDir().listFiles((dir,name)->(name.startsWith("KonturA8-slot-")||name.startsWith("KonturA8-active-"))&&name.endsWith(".asw"));
+  File[] files=backupFolder(demo!=null).listFiles((dir,name)->(name.startsWith("KonturA8-slot-")||name.startsWith("KonturA8-active-"))&&name.endsWith(".asw"));
   if(files==null||files.length==0){
    Toast.makeText(this,"Резервные копии пока отсутствуют",Toast.LENGTH_SHORT).show();
    return;
@@ -663,8 +679,9 @@ public class MainActivity extends Activity {
   new android.app.AlertDialog.Builder(this).setTitle("Экспорт резервной копии")
    .setItems(labels,(dialog,index)->{
     backupToSave=labels[index];
+    demoFileToSave=demo!=null;
     startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-     .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,backupToSave),SAVE_PRESET_BACKUP);
+     .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,demoFileToSave?"Demo-"+backupToSave:backupToSave),SAVE_PRESET_BACKUP);
    }).setNegativeButton("Закрыть",null).show();
  }
 
@@ -690,13 +707,13 @@ public class MainActivity extends Activity {
 
  private void changePresetName(int slot,String name){
   byte[] displayed=settings;
-  InetAddress target=settingsTarget;
+  DeviceTarget target=settingsTarget;
   String[] names=presetNames;
   setPresetControls(false);
   status.setText("Переименование пресета…");
   deviceWorker.execute(()->{
    try{
-    String[] updated=Protocol.renamePreset(connection(target),displayed,names,slot,name,this::line);
+    String[] updated=Protocol.renamePreset(target.connect(false),displayed,names,slot,name,this::line);
     runOnUiThread(()->{
      if(closing)return;
      presetNames=updated;
@@ -708,7 +725,7 @@ public class MainActivity extends Activity {
     runOnUiThread(()->{
      if(closing)return;
      settings=null;presetNames=null;
-     setPresetControls(false);read.setEnabled(true);
+     setPresetControls(false);allowSessionChoice();
      status.setText("Название пресета не подтверждено. Считай настройки заново.");
     });
    }
@@ -717,25 +734,25 @@ public class MainActivity extends Activity {
 
  private void exportPresets(){
   byte[] displayed=settings;
-  InetAddress target=settingsTarget;
+  DeviceTarget target=settingsTarget;
   setPresetControls(false);
   status.setText("Чтение 10 пресетов…");
   deviceWorker.execute(()->{
    try{
-    byte[] archive=Protocol.exportPresets(connection(target),displayed,this::line);
+    byte[] archive=Protocol.exportPresets(target.connect(false),displayed,this::line);
     runOnUiThread(()->{
      if(closing)return;
      kapaToSave=archive;
      status.setText("Выбери файл для сохранения KAPA");
      startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-      .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,"KonturA8.kapa"),SAVE_KAPA);
+      .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,demo==null?"KonturA8.kapa":"KonturA8_Demo.kapa"),SAVE_KAPA);
     });
    }catch(IOException error){
     line("Экспорт KAPA: "+error.getMessage());
     runOnUiThread(()->{
      if(closing)return;
      settings=null;presetNames=null;
-     setPresetControls(false);read.setEnabled(true);
+     setPresetControls(false);allowSessionChoice();
      status.setText("Экспорт пресетов прерван. Считай настройки заново.");
     });
    }
@@ -743,36 +760,36 @@ public class MainActivity extends Activity {
  }
 
  private void setPresetControls(boolean enabled){
-  read.setEnabled(enabled);showSettings.setEnabled(enabled);showLevels.setEnabled(enabled);
+  read.setEnabled(enabled);demoMode.setEnabled(enabled);showSettings.setEnabled(enabled);showLevels.setEnabled(enabled);
   showPresets.setEnabled(enabled&&presetNames!=null);save.setEnabled(enabled);compareFile.setEnabled(enabled);
   refreshHome();
  }
 
+ private void allowSessionChoice(){read.setEnabled(true);demoMode.setEnabled(true);}
+
+ private File backupFolder(boolean preview){return preview?getDir("konturDemo",MODE_PRIVATE):getFilesDir();}
+
  private void switchPreset(int slot){
   byte[] displayed=settings;
-  InetAddress target=settingsTarget;
+  DeviceTarget target=settingsTarget;
   if(displayed==null||target==null)return;
-  read.setEnabled(false);showSettings.setEnabled(false);showLevels.setEnabled(false);
-  showPresets.setEnabled(false);save.setEnabled(false);compareFile.setEnabled(false);
+  setPresetControls(false);
   status.setText("Переключение пресета…");
   deviceWorker.execute(()->{
    try{
-    byte[] result=Protocol.switchPreset(connection(target),displayed,slot,this::line);
+    byte[] result=Protocol.switchPreset(target.connect(false),displayed,slot,this::line);
     runOnUiThread(()->{
      if(closing)return;
      settings=result;
-     read.setEnabled(true);showSettings.setEnabled(true);showLevels.setEnabled(true);
-     showPresets.setEnabled(true);save.setEnabled(true);compareFile.setEnabled(true);
      status.setText("Активен пресет "+slot);
-     refreshHome();
+     setPresetControls(true);
     });
    }catch(IOException error){
     line("Пресет: "+error.getMessage());
     runOnUiThread(()->{
      if(closing)return;
      settings=null;
-     refreshHome();
-     read.setEnabled(true);
+     setPresetControls(false);allowSessionChoice();
      status.setText("Переключение не подтверждено. Считай настройки заново.");
     });
    }
@@ -812,12 +829,75 @@ public class MainActivity extends Activity {
      catch(IOException e){if(!meters)line("TCP: соединение не установлено: "+e.getClass().getSimpleName()+": "+e.getMessage());try{s.close();}catch(IOException ignored){}throw e;}
     };
  }
+
+ private void enterDemo(){
+  demo=new DemoDevice();
+  DemoDevice local=demo;
+  settingsTarget=meters->local::open;
+  settings=null;
+  presetNames=null;
+  original.setEnabled(false);
+  clearJournal();
+  line("Демо-режим: сетевые этапы в журнале имитируются локально");
+  loadDemo();
+ }
+
+ private void loadDemo(){
+  DeviceTarget target=settingsTarget;
+  setPresetControls(false);
+  status.setText("Загружаем тестовые каналы…");
+  deviceWorker.execute(()->{
+   try{
+    Protocol.Connect connect=target.connect(false);
+    byte[] result=Protocol.download(connect,null);
+    String[] names=Protocol.presets(connect);
+    File folder=backupFolder(true);
+    boolean canExportOriginal=false;
+    try{
+     if(!new File(folder,"original.bin").exists())Backup.preserve(folder,result,result);
+     Backup.load(folder);
+     canExportOriginal=true;
+    }catch(IOException error){line("Исходный снимок демо: "+error.getMessage());}
+    boolean originalAvailable=canExportOriginal;
+    runOnUiThread(()->{
+     if(closing)return;
+     settings=result;
+     presetNames=names;
+     original.setEnabled(originalAvailable);
+     status.setText("Можно пробовать настройки и следить за уровнем тестового сигнала.");
+     setPresetControls(true);
+    });
+   }catch(IOException error){
+    line("Чтение демо: "+error.getMessage());
+    runOnUiThread(()->{
+     if(closing)return;
+     status.setText("Не удалось загрузить тестовые каналы.");
+     allowSessionChoice();
+    });
+   }
+  });
+ }
+
+ private void exitDemo(){
+  demo=null;
+  settingsTarget=null;
+  settings=null;
+  presetNames=null;
+  clearJournal();
+  original.setEnabled(false);
+  try{Backup.load(getFilesDir());original.setEnabled(true);}catch(IOException ignored){}
+  status.setText("Телефон и процессор должны быть в одной Wi‑Fi сети.");
+  setPresetControls(false);
+  allowSessionChoice();
+ }
+
  private void start(){
   String host=ip;
   final InetAddress target;
   try{target=Ipv4Address.parse(host);}catch(IOException invalid){status.setText(invalid.getMessage());return;}
   getPreferences(MODE_PRIVATE).edit().putString("address",host).apply();
-  read.setEnabled(false);save.setEnabled(false);compareFile.setEnabled(false);showSettings.setEnabled(false);showLevels.setEnabled(false);showPresets.setEnabled(false);settings=null;presetNames=null;clearJournal();refreshHome();connecting.setVisibility(View.VISIBLE);status.setText("Подключаемся к A8…");
+  settings=null;presetNames=null;settingsTarget=null;clearJournal();setPresetControls(false);
+  connecting.setVisibility(View.VISIBLE);status.setText("Подключаемся к A8…");
   deviceWorker.execute(()->{
    boolean presetsAvailable=false;
    String[] names=null;
@@ -853,13 +933,13 @@ public class MainActivity extends Activity {
     catch(IOException unknown){line("Декодирование части настроек недоступно: "+unknown.getMessage());}
     final boolean presetResult=presetsAvailable;
     final String[] presetResultNames=names;
-    runOnUiThread(()->{if(closing)return;settings=result;settingsTarget=target;presetNames=presetResultNames;connecting.setVisibility(View.GONE);status.setText(presetResult?"Настройки считаны. Можно менять звук.":"Каналы доступны. Список пресетов не считан.");save.setEnabled(true);original.setEnabled(true);compareFile.setEnabled(true);showSettings.setEnabled(true);showLevels.setEnabled(true);showPresets.setEnabled(presetResult);read.setEnabled(true);refreshHome();});
+    runOnUiThread(()->{if(closing)return;settings=result;settingsTarget=meters->connection(target,meters);presetNames=presetResultNames;connecting.setVisibility(View.GONE);status.setText(presetResult?"Настройки считаны. Можно менять звук.":"Каналы доступны. Список пресетов не считан.");original.setEnabled(true);setPresetControls(true);});
     line("========== ИТОГ: ЧТЕНИЕ НАСТРОЕК УСПЕШНО ==========");
    }catch(Exception e){
     String message=e.getClass().getSimpleName()+": "+(e.getMessage()==null?"без дополнительной информации":e.getMessage());
     line("========== ИТОГ: НАСТРОЙКИ НЕДОСТУПНЫ ==========");
     line(message);
-    runOnUiThread(()->{if(!closing){connecting.setVisibility(View.GONE);status.setText("Настройки недоступны: "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()));read.setEnabled(true);}});
+    runOnUiThread(()->{if(!closing){connecting.setVisibility(View.GONE);status.setText("Настройки недоступны: "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()));allowSessionChoice();}});
    }
   });
  }
@@ -880,7 +960,7 @@ public class MainActivity extends Activity {
    String backup=backupToSave;
    backupToSave=null;
    if(result==RESULT_OK&&data!=null&&backup!=null){
-    try(InputStream input=openFileInput(backup);OutputStream out=getContentResolver().openOutputStream(data.getData())){
+    try(InputStream input=new FileInputStream(new File(backupFolder(demoFileToSave),backup));OutputStream out=getContentResolver().openOutputStream(data.getData())){
      if(out==null)throw new IOException("Нет файла");
      byte[] buffer=new byte[4096];
      for(int n;(n=input.read(buffer))!=-1;)out.write(buffer,0,n);
@@ -905,7 +985,7 @@ public class MainActivity extends Activity {
     }
    }else status.setText("Сохранение KAPA отменено");
    setPresetControls(settings!=null);
-   read.setEnabled(true);
+   allowSessionChoice();
    return;
   }
   if(request==OPEN_BIN&&result==RESULT_OK&&data!=null&&data.getData()!=null){
@@ -931,7 +1011,7 @@ public class MainActivity extends Activity {
     }catch(IOException error){line("Ошибка экспорта журнала: "+error.getMessage());}
    }
   }
-  if(request==ORIGINAL&&result==RESULT_OK&&data!=null){try{byte[] initial=Backup.load(getFilesDir());try(OutputStream out=getContentResolver().openOutputStream(data.getData())){if(out==null)throw new IOException("Нет файла");Backup.export(out,initial);}Toast.makeText(this,"Исходный ZIP сохранён",Toast.LENGTH_LONG).show();}catch(Exception e){line(e.toString());}}
+  if(request==ORIGINAL&&result==RESULT_OK&&data!=null){try{byte[] initial=Backup.load(backupFolder(demoFileToSave));try(OutputStream out=getContentResolver().openOutputStream(data.getData())){if(out==null)throw new IOException("Нет файла");Backup.export(out,initial);}Toast.makeText(this,"Исходный ZIP сохранён",Toast.LENGTH_LONG).show();}catch(Exception e){line(e.toString());}}
   if(request==COMPARE&&result==RESULT_OK&&data!=null){
    if(settings==null){Toast.makeText(this,"Сначала считай настройки процессора",Toast.LENGTH_LONG).show();return;}
    try(InputStream in=getContentResolver().openInputStream(data.getData());ByteArrayOutputStream out=new ByteArrayOutputStream()){

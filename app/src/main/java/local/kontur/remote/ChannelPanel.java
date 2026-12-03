@@ -513,7 +513,7 @@ final class ChannelPanel extends LinearLayout {
  private void write(Operation operation){
   if(busy||stale||apply==null)return;
   setBusy(true);
-  showFeedback("Запись · ожидаем подтверждение A8…");
+  showFeedback("Сохраняем изменение…");
   apply.write(this,operation);
  }
 
@@ -545,7 +545,7 @@ final class ChannelPanel extends LinearLayout {
   snapshot=actual;
   setBusy(false);
   showChannel();
-  showFeedback("Изменение проверено чтением с A8");
+  showFeedback("Изменение сохранено и проверено");
  }
 
  void showFailure(String message){
