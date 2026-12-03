@@ -8,15 +8,12 @@ import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.RippleDrawable;
-import android.graphics.drawable.StateListDrawable;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
@@ -40,10 +37,7 @@ final class ChannelPanel extends LinearLayout {
   Page(String label){this.label=label;}
  }
 
- private static final int PAPER=0xffedf2f7, WHITE=0xffffffff, INK=0xff101f36, MUTED=0xff4b6076;
- private static final int BLUE=0xff0055c4, SKY=0xff007fea, LINE=0xffcbd6e3, SELECTED=0xffdceeff;
- private static final int RED=0xffa4283b, PINK=0xfffde8ec, DISABLED=0xffe6ebf0;
- private static final long UNITY=1<<24;
+ private final FriendlyUi.Colors colors;
  private final Apply apply;
  private final Runnable close;
  private final boolean demo;
@@ -54,6 +48,9 @@ final class ChannelPanel extends LinearLayout {
  private final ScrollView scroll;
  private final Button inputs,outputs,save;
  private final Meter[] meters=new Meter[18];
+ private final MuteButton[] mutes=new MuteButton[18];
+ private final TextView[] channelNames=new TextView[18];
+ private Button digitalSource;
  private final int[] listPositions=new int[2];
  private byte[] snapshot;
  private Snapshot.Channel[] channels;
@@ -65,10 +62,11 @@ final class ChannelPanel extends LinearLayout {
 
  ChannelPanel(Context context,byte[] snapshot,Snapshot.Channel[] channels,Apply apply,Runnable close,boolean demo,String title){
   super(context);
+  colors=FriendlyUi.colors(context);
   this.snapshot=snapshot;this.channels=channels;this.apply=apply;this.close=close;this.demo=demo;
   listTitle=apply==null?title:Page.CHANNELS.label;
   setOrientation(VERTICAL);
-  setBackgroundColor(PAPER);
+  setBackgroundColor(colors.paper);
   setFocusableInTouchMode(true);
   LinearLayout header=row();
   header.setPadding(dp(12),dp(8),dp(12),dp(8));
@@ -78,10 +76,10 @@ final class ChannelPanel extends LinearLayout {
   header.addView(back,new LayoutParams(dp(48),dp(48)));
   LinearLayout heading=column();
   heading.setGravity(Gravity.CENTER);
-  this.title=label("",24,INK,true);
+  this.title=label("",24,colors.ink,true);
   this.title.setGravity(Gravity.CENTER);
   heading.addView(this.title);
-  subtitle=label("",13,MUTED,true);
+  subtitle=label("",13,colors.muted,true);
   subtitle.setGravity(Gravity.CENTER);
   heading.addView(subtitle);
   header.addView(heading,new LayoutParams(0,-2,1));
@@ -94,7 +92,7 @@ final class ChannelPanel extends LinearLayout {
   inputs.setOnClickListener(v->selectGroup(0));outputs.setOnClickListener(v->selectGroup(1));
   addView(groups);
 
-  feedback=label("",13,BLUE,false);
+  feedback=label("",13,colors.accent,false);
   feedback.setPadding(dp(14),dp(4),dp(14),dp(4));
   feedback.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
   feedback.setVisibility(GONE);addView(feedback);
@@ -148,7 +146,7 @@ final class ChannelPanel extends LinearLayout {
   subtitle.setVisibility(subtitle.length()==0?GONE:VISIBLE);
   groups.setVisibility(list?VISIBLE:GONE);
   body.removeAllViews();
-  java.util.Arrays.fill(meters,null);
+  java.util.Arrays.fill(meters,null);java.util.Arrays.fill(mutes,null);java.util.Arrays.fill(channelNames,null);digitalSource=null;
   commit=null;
   switch(page){
    case CHANNELS:showChannels();break;
@@ -157,6 +155,7 @@ final class ChannelPanel extends LinearLayout {
    case COMPRESSOR:showCompressor();break;
   }
   save.setVisibility(!list&&apply!=null?VISIBLE:GONE);
+  save.setText("Применить");
   save.setEnabled(commit!=null&&!busy&&!stale);
   scroll.post(()->scroll.scrollTo(0,position));
  }
@@ -167,27 +166,25 @@ final class ChannelPanel extends LinearLayout {
   int end=group==0?8:channels.length;
   for(int channel=group==0?0:8;channel<end;channel++){
    final int c=channel;
-   boolean muted=channels[c].isMuted();
    LinearLayout card=card(body);
    LinearLayout top=row();card.addView(top);
-   TextView badge=label(channelLabel(c),12,BLUE,true);
+   TextView badge=label(channelLabel(c),12,colors.accent,true);
    badge.setPadding(dp(7),dp(7),dp(7),dp(7));
-   badge.setBackground(FriendlyUi.surface(getContext(),SELECTED,7,0xffbfd8f6));
+   badge.setBackground(FriendlyUi.surface(getContext(),colors.tint,7,colors.line));
    top.addView(badge);
-   TextView name=label(name(c)+(editable()?"  ✎":""),16,INK,true);
+   TextView name=label(name(c)+(editable()?"  ✎":""),16,colors.ink,true);
+   channelNames[c]=name;
    name.setPadding(dp(9),0,dp(5),0);name.setMaxLines(2);
    top.addView(name,new LayoutParams(0,-2,1));
    if(editable()){
-    name.setContentDescription("Переименовать "+channelLabel(c)+", "+name(c));
     name.setOnClickListener(v->rename(c));
     badge.setOnClickListener(v->rename(c));
    }
-   Button mute=new MuteButton(getContext(),muted);
-   mute.setStateListAnimator(null);style(mute,!muted);
-   if(muted)paintButton(mute,PINK,PINK,RED,0xffefb8c2);
-   mute.setContentDescription(channelLabel(c)+(muted?". Звук выключен. Включить звук":". Звук включён. Отключить звук"));
-   mute.setEnabled(editable());
-   mute.setOnClickListener(v->{byte[] before=snapshot;write((conn,log)->Protocol.setVerifiedMute(conn,before,c,muted?1:0,log));});
+   MuteButton mute=new MuteButton(getContext());mutes[c]=mute;
+   mute.setOnClickListener(v->{
+    byte[] before=snapshot;int value=channels[c].isMuted()?1:0;
+    write((conn,log)->Protocol.setVerifiedMute(conn,before,c,value,log));
+   });
    top.addView(mute,new LayoutParams(dp(45),dp(42)));
 
    Meter meter=new Meter(getContext());
@@ -201,17 +198,38 @@ final class ChannelPanel extends LinearLayout {
   }
   if(group==0){
    LinearLayout row=row();card(body).addView(row);
-   row.addView(label("Источник входов 5–6",14,INK,true),new LayoutParams(0,-2,1));
+   row.addView(label("Источник входов 5–6",14,colors.ink,true),new LayoutParams(0,-2,1));
+   digitalSource=button("",true);row.addView(digitalSource,new LayoutParams(-2,dp(44)));
+   digitalSource.setOnClickListener(v->chooseSource());
+  }
+  updateChannelRows();
+ }
+
+ private void updateChannelRows(){
+  for(int c=0;c<mutes.length;c++){
+   if(mutes[c]==null)continue;
+   TextView label=channelNames[c];
+   String newName=name(c)+(editable()?"  ✎":"");
+   if(!newName.contentEquals(label.getText()))label.setText(newName);
+   label.setContentDescription(editable()?"Переименовать "+channelLabel(c)+", "+name(c):name(c));
+   mutes[c].bind(channelLabel(c),channels[c].isMuted(),editable());
+  }
+  if(digitalSource!=null){
    int source=Protocol.digitalInput(snapshot);
-   Button select=button(source<0?"—":source==0?"Оптический ▾":"Коаксиальный ▾",true);
-   select.setEnabled(editable()&&source>=0);
-   row.addView(select,new LayoutParams(-2,dp(44)));
-   select.setOnClickListener(v->new AlertDialog.Builder(getContext()).setTitle("Источник входов 5–6")
+   String value=source<0?"—":source==0?"Оптический ▾":"Коаксиальный ▾";
+   if(!value.contentEquals(digitalSource.getText()))digitalSource.setText(value);
+   if(digitalSource.isEnabled()!=(editable()&&source>=0))digitalSource.setEnabled(editable()&&source>=0);
+  }
+ }
+
+ private void chooseSource(){
+  int source=Protocol.digitalInput(snapshot);
+  if(!editable()||source<0)return;
+  new AlertDialog.Builder(getContext()).setTitle("Источник входов 5–6")
     .setSingleChoiceItems(new String[]{"Оптический","Коаксиальный"},source,(d,which)->{
      d.dismiss();if(which==source)return;
      byte[] before=snapshot;write((conn,log)->Protocol.setVerifiedDigitalInput(conn,before,which==1,log));
-    }).setNegativeButton("Отмена",null).show());
-  }
+    }).setNegativeButton("Отмена",null).show();
  }
 
  private void rename(int channel){
@@ -242,23 +260,30 @@ final class ChannelPanel extends LinearLayout {
    final int i=input;
    enabled[i]=levels[i]!=0;
    LinearLayout card=card(body),top=row();card.addView(top);
-   TextView number=label(Integer.toString(i+1),15,BLUE,true);
+   TextView number=label(Integer.toString(i+1),15,colors.accent,true);
    number.setGravity(Gravity.CENTER);
-   number.setBackground(FriendlyUi.surface(getContext(),SELECTED,7,0xffbfd8f6));
+   number.setBackground(FriendlyUi.surface(getContext(),colors.tint,7,colors.line));
    top.addView(number,new LayoutParams(dp(36),dp(33)));
-   TextView name=label(name(i),14,INK,true);name.setPadding(dp(8),0,dp(4),0);
+   TextView name=label(name(i),14,colors.ink,true);name.setPadding(dp(8),0,dp(4),0);
    top.addView(name,new LayoutParams(0,-2,1));
    Button toggle=button(enabled[i]?"Вкл":"Выкл",enabled[i]);
-   toggle.setEnabled(editable());top.addView(toggle,new LayoutParams(dp(61),dp(39)));
+   toggle.setEnabled(editable());
    double db=enabled[i]?round(Snapshot.db(levels[i]),0.25):0;
    remembered[i]=format(db,2);
-   faders[i]=new Numeric(card,"дБ",enabled[i]?db:Double.NaN,-80,0,0.25,2,true,editable(),()->{
-    enabled[i]=true;toggle.setText("Вкл");style(toggle,true);changed();
+   faders[i]=new Numeric(card,"",enabled[i]?db:Double.NaN,Protocol.MIXER_MIN_DB,0,0.25,2,true,editable(),()->{
+    if(!enabled[i]){enabled[i]=true;toggle.setText("Вкл");style(toggle,true);}
+    changed();
    });
+   faders[i].field.setContentDescription(channelLabel(i)+" · уровень маршрута, дБ");
+   TextView unit=label("дБ",13,colors.muted,false);
+   unit.setPadding(0,0,dp(6),0);
+   faders[i].line.addView(unit,2);
+   LayoutParams toggleSize=new LayoutParams(dp(60),dp(40));toggleSize.setMarginStart(dp(6));
+   faders[i].line.addView(toggle,toggleSize);
    LinearLayout scale=row();scale.setPadding(dp(13),0,dp(13),0);card.addView(scale);
-   for(int tick=-80;tick<=0;tick+=20){
-    TextView mark=label(Integer.toString(tick),10,MUTED,false);
-    mark.setGravity(tick==-80?Gravity.START:tick==0?Gravity.END:Gravity.CENTER);
+   for(int tick=(int)Protocol.MIXER_MIN_DB;tick<=0;tick+=10){
+    TextView mark=label(Integer.toString(tick),10,colors.muted,false);
+    mark.setGravity(tick==Protocol.MIXER_MIN_DB?Gravity.START:tick==0?Gravity.END:Gravity.CENTER);
     scale.addView(mark,new LayoutParams(0,-2,1));
    }
    toggle.setOnClickListener(v->{
@@ -289,9 +314,8 @@ final class ChannelPanel extends LinearLayout {
   boolean editable=editable();
   LinearLayout graphCard=card(body);
   Graph plot=new Graph(getContext(),false);
-  plot.channel=selected;
+  plot.channel=selected;plot.gainDb=selected.gainDb;
   graphCard.addView(plot,new LayoutParams(-1,dp(190)));
-  graphCard.setVisibility(selected.eqBands.length>0||Snapshot.hasCrossover(selected)?VISIBLE:GONE);
   Filter[] filters=new Filter[2];
   Runnable refresh=()->{
    changed();
@@ -301,7 +325,7 @@ final class ChannelPanel extends LinearLayout {
   };
   if(OutputControl.supported(channel)){
    LinearLayout crossover=card(body);
-   crossover.addView(label("Кроссовер",16,INK,true));
+   crossover.addView(label("Кроссовер",16,colors.ink,true));
    LinearLayout pair=row();crossover.addView(pair);
    for(int i=0;i<2;i++){
     boolean hp=i==0;
@@ -311,35 +335,48 @@ final class ChannelPanel extends LinearLayout {
    }
   }
   LinearLayout gainDelay=card(body);
-  Numeric gain=new Numeric(gainDelay,"Усиление, дБ",round(selected.gainDb,0.01),-80,12,0.25,2,false,editable,refresh);
-  Numeric delay=selected.hasDelay?new Numeric(gainDelay,"Задержка, мс",round(selected.delayRaw/96.0,0.001),0,100,1/96.0,3,false,editable,refresh):null;
+  Numeric gain=new Numeric(gainDelay,"Усиление, дБ",round(selected.gainDb,0.01),-40,15,0.25,2,false,editable,refresh);
+  Button reset=null;
   if(channel<16){
-   Button polarity=button(selected.inverted?"Полярность −":"Полярность +",selected.inverted);
-   polarity.setTag(selected.inverted);polarity.setEnabled(editable);gainDelay.addView(polarity);
-   polarity.setOnClickListener(v->{boolean next=!(boolean)polarity.getTag();polarity.setTag(next);polarity.setText(next?"Полярность −":"Полярность +");style(polarity,next);changed();});
-   buildEqualizer(selected,plot,filters,refresh,gain,delay,polarity);
-  }else{
-   buildEqualizer(selected,plot,filters,refresh,gain,delay,null);
+   reset=button("Сбросить фильтры канала",false);
+   gainDelay.addView(reset,new LayoutParams(-1,dp(44)));
   }
+  Numeric delay=selected.hasDelay?new Numeric(gainDelay,"Задержка, мс",round(selected.delayRaw/96.0,0.001),0,10.208,1/96.0,3,false,editable,refresh):null;
+  Button polarity=null;
+  if(channel<16){
+   Button toggle=button(selected.inverted?"Полярность −":"Полярность +",!selected.inverted);
+   toggle.setTag(selected.inverted);toggle.setEnabled(editable);gainDelay.addView(toggle);
+   toggle.setOnClickListener(v->{
+    if(!editable())return;
+    boolean next=!(boolean)toggle.getTag();toggle.setTag(next);toggle.setText(next?"Полярность −":"Полярность +");style(toggle,!next);changed();
+   });
+   polarity=toggle;
+  }
+  buildEqualizer(selected,plot,filters,refresh,gain,delay,polarity,reset);
  }
 
- private void buildEqualizer(Snapshot.Channel selected,Graph plot,Filter[] filters,Runnable refresh,Numeric gain,Numeric delay,Button polarity){
+ private void buildEqualizer(Snapshot.Channel selected,Graph plot,Filter[] filters,Runnable refresh,Numeric gain,Numeric delay,Button polarity,Button reset){
   int channel=index;
   Snapshot.EqBand[] bands=selected.eqBands;
   BandDraft[] drafts=new BandDraft[bands.length];
   for(int i=0;i<bands.length;i++)drafts[i]=new BandDraft(bands[i]);
   Numeric[] values=new Numeric[3];
+  Runnable updateSelection=()->{};
   if(bands.length>0){
    LinearLayout eq=card(body);
-   eq.addView(label("Эквалайзер · "+bands.length+" полос",16,INK,true));
+   eq.addView(label("Эквалайзер · "+bands.length+" полос",16,colors.ink,true));
    HorizontalScrollView strip=new HorizontalScrollView(getContext());
    strip.setHorizontalScrollBarEnabled(true);strip.setContentDescription("Полосы эквалайзера. Листай вправо");
    LinearLayout keys=row();strip.addView(keys);eq.addView(strip);
    strip.setOnScrollChangeListener((v,x,y,oldX,oldY)->bandScrollX=x);
    int remembered=bandScrollX;strip.post(()->strip.scrollTo(remembered,0));
-   Button bypass=button("",true);eq.addView(bypass,new LayoutParams(-1,dp(45)));
+   LinearLayout bandActions=row();eq.addView(bandActions);
+   Button type=action(bandActions,"",false,1),bypass=action(bandActions,"",true,1.35f);
+   TextView phase=label("All-Pass меняет фазу, сохраняя уровень сигнала.",12,colors.muted,false);
+   eq.addView(phase);
    String[] names={"Частота, Гц","Добротность Q","Усиление, дБ"};
-   double[] lows={20,0.1,-9},highs={20000,72.134,5},steps={10,0.1,0.25};
+   double[] lows={PeqPreview.MIN_HZ,PeqPreview.MIN_Q,PeqPreview.MIN_GAIN};
+   double[] highs={PeqPreview.MAX_HZ,PeqPreview.MAX_Q,PeqPreview.MAX_GAIN},steps={1,0.1,0.25};
    for(int f=0;f<3;f++)values[f]=new Numeric(eq,names[f],0,lows[f],highs[f],steps[f],f==0?1:f==1?3:2,false,false,()->{
     drafts[bandIndex].read(values);refresh.run();
    });
@@ -347,29 +384,56 @@ final class ChannelPanel extends LinearLayout {
    Runnable bindBand=()->{
     BandDraft draft=drafts[bandIndex];
     boolean allowed=editable()&&Snapshot.supportsLivePeq(channel,bands[bandIndex]);
-    for(int f=0;f<3;f++){values[f].setText(draft.fields[f]);values[f].allow(allowed);}
+    for(int f=0;f<3;f++)values[f].setText(draft.fields[f]);
+    values[0].allow(allowed);values[1].allow(allowed&&draft.type.usesQuality());values[2].allow(allowed&&draft.type.usesGain());
     for(int b=0;b<selectors.size();b++)style(selectors.get(b),b==bandIndex);
-    bypass.setText(!allowed&&apply!=null?"Режим полосы: просмотр":draft.bypassed?"Bypass · выключена":"Полоса включена");
+    type.setText(draft.type==null?"Тип неизвестен":"Тип: "+draft.type.label+" ▾");type.setEnabled(allowed);
+    phase.setVisibility(draft.type!=null&&!draft.type.usesGain()?VISIBLE:GONE);
+    bypass.setText(draft.bypassed?"Полоса выключена":"Полоса включена");
     style(bypass,!draft.bypassed);bypass.setEnabled(allowed);
     plot.selected=bandIndex;plot.invalidate();
    };
-   bypass.setOnClickListener(v->{drafts[bandIndex].bypassed=!drafts[bandIndex].bypassed;bindBand.run();refresh.run();});
+   bypass.setOnClickListener(v->{if(editable()){drafts[bandIndex].bypassed=!drafts[bandIndex].bypassed;bindBand.run();refresh.run();}});
+   PeqPreview.Type[] types=PeqPreview.Type.values();
+   String[] labels=new String[types.length];
+   for(int t=0;t<types.length;t++)labels[t]=types[t].label;
+   type.setOnClickListener(v->{
+    if(!editable())return;
+    BandDraft draft=drafts[bandIndex];
+    new AlertDialog.Builder(getContext()).setTitle("Тип полосы "+(bandIndex+1))
+     .setSingleChoiceItems(labels,draft.type.ordinal(),(dialog,choice)->{
+      dialog.dismiss();draft.type=types[choice];bindBand.run();refresh.run();
+     }).setNegativeButton("Отмена",null).show();
+   });
    for(int b=0;b<bands.length;b++){
     final int number=b;
     Button key=button(Integer.toString(b+1),false);key.setContentDescription("Полоса "+(b+1)+" из "+bands.length);
     LayoutParams lp=new LayoutParams(dp(45),dp(46));lp.setMarginEnd(dp(4));keys.addView(key,lp);selectors.add(key);
-    key.setOnClickListener(v->{bandIndex=number;bindBand.run();});
+    key.setOnClickListener(v->{if(!busy){bandIndex=number;bindBand.run();}});
    }
    if(bandIndex>=bands.length)bandIndex=0;
    bindBand.run();
+   updateSelection=bindBand;
+  }
+  if(reset!=null){
+   Runnable bindBand=updateSelection;
+   reset.setEnabled(editable()&&(bands.length>0||filters[0]!=null));
+   reset.setOnClickListener(v->{
+    if(!editable())return;
+    for(int i=0;i<drafts.length;i++)if(Snapshot.supportsLivePeq(channel,bands[i]))drafts[i].reset();
+    for(Filter filter:filters)if(filter!=null)filter.reset();
+    bindBand.run();refresh.run();showFeedback("Фильтры этого канала сброшены в черновике. Нажми «Применить».");
+   });
   }
   plot.refresh=()->{
+   try{plot.gainDb=gain.wasEdited()?gain.value():selected.gainDb;}
+   catch(IllegalArgumentException ignored){}
    try{
     byte[] preview=snapshot;
     for(int i=0;i<drafts.length;i++){
      BandDraft draft=drafts[i];
      if(draft.changedFrom(bands[i])&&Snapshot.supportsLivePeq(channel,bands[i]))
-      preview=Snapshot.editPeqPreview(preview,channel,i+1,draft.value(0),draft.value(1),draft.value(2),draft.bypassed);
+      preview=Snapshot.editPeqPreview(preview,channel,i+1,draft.value(0),draft.value(1),draft.value(2),draft.type,draft.bypassed);
     }
     for(Filter filter:filters){
      if(filter==null||!filter.changed())continue;
@@ -381,14 +445,15 @@ final class ChannelPanel extends LinearLayout {
   };
   commit=()->validated(()->{
    List<Edit> changes=new ArrayList<>();
+   List<Protocol.PeqEdit> eqEdits=new ArrayList<>();
    for(int i=0;i<drafts.length;i++){
     Snapshot.EqBand before=bands[i];BandDraft draft=drafts[i];
     if(!Snapshot.supportsLivePeq(channel,before)||!draft.changedFrom(before))continue;
-    double hz=draft.value(0),q=draft.value(1),db=draft.value(2);
-    PeqPreview.coefficients(hz,q,db);
-    boolean bypass=draft.bypassed;
-    changes.add((conn,base,log)->Protocol.setVerifiedPeq(conn,base,channel,before.number,hz,q,db,bypass,log));
+    Protocol.PeqEdit edit=new Protocol.PeqEdit(before.number,draft.value(0),draft.value(1),draft.value(2),draft.type,draft.bypassed);
+    edit.packet(channel);
+    eqEdits.add(edit);
    }
+   if(!eqEdits.isEmpty())changes.add((conn,base,log)->Protocol.setVerifiedPeqBands(conn,base,channel,eqEdits,log));
    for(Filter filter:filters)if(filter!=null)filter.append(changes,channel);
    if(gain.wasEdited()){
     double db=gain.value();
@@ -457,6 +522,7 @@ final class ChannelPanel extends LinearLayout {
  private final class Filter {
   private final Numeric hz;
   private final boolean hp,available,originalEnabled;
+  private final Button toggle,kind;
   private final int originalType;
   private int type;
   private boolean on;
@@ -470,18 +536,25 @@ final class ChannelPanel extends LinearLayout {
    int family=OutputControl.filterFamily(snapshot,channel,hp),order=OutputControl.filterOrder(snapshot,channel,hp);
    type=originalType=!available?-1:family==OutputControl.LINKWITZ?3+order/2:family==OutputControl.BESSEL?6+order:order-1;
    on=originalEnabled=OutputControl.filterEnabled(snapshot,channel,hp);
-   cell.addView(label(hp?"ФВЧ":"ФНЧ",14,INK,true));
-   Button kind=button(available?types[type]+" ▾":"Другой тип",false);
+   cell.addView(label(hp?"ФВЧ":"ФНЧ",14,colors.ink,true));
+   kind=button(available?types[type]+" ▾":"Другой тип",false);
    kind.setTextSize(12);kind.setEnabled(editable);cell.addView(kind);
    kind.setOnClickListener(v->new AlertDialog.Builder(getContext()).setTitle(hp?"Тип ФВЧ":"Тип ФНЧ")
     .setSingleChoiceItems(types,type,(d,w)->{type=w;kind.setText(types[type]+" ▾");d.dismiss();refresh.run();})
     .setNegativeButton("Отмена",null).show());
    double original=hp?channels[channel].filterFrequencyAHz:channels[channel].filterFrequencyBHz;
-   cell.addView(label("Частота, Гц",12,MUTED,false));
-   hz=new Numeric(cell,"",original,10,20000,10,1,false,editable,refresh);
+   cell.addView(label("Частота, Гц",12,colors.muted,false));
+   hz=new Numeric(cell,"",original,PeqPreview.MIN_HZ,PeqPreview.MAX_HZ,1,1,false,editable,refresh);
    hz.field.setContentDescription((hp?"ФВЧ":"ФНЧ")+" · частота, Гц");
-   Button toggle=button(on?"Включён":"Bypass",on);toggle.setEnabled(editable);cell.addView(toggle);
-   toggle.setOnClickListener(v->{on=!on;toggle.setText(on?"Включён":"Bypass");style(toggle,on);refresh.run();});
+   toggle=button("",on);refreshToggle();toggle.setEnabled(editable);cell.addView(toggle);
+   toggle.setOnClickListener(v->{if(editable()){on=!on;refreshToggle();refresh.run();}});
+  }
+
+  private void refreshToggle(){toggle.setText(on?"Срез включён":"Срез выключен");style(toggle,on);}
+  void reset(){
+   if(!available)return;
+   type=originalType;kind.setText(types[type]+" ▾");hz.setText(hz.initial);
+   on=false;refreshToggle();
   }
 
   boolean changed(){return available&&(type!=originalType||on!=originalEnabled||hz.wasEdited());}
@@ -502,18 +575,28 @@ final class ChannelPanel extends LinearLayout {
   private final String[] initial;
   private final double[] original;
   boolean bypassed;
+  PeqPreview.Type type;
+  private boolean reset;
   BandDraft(Snapshot.EqBand band){
    original=new double[]{band.frequencyHz,band.q,band.gainDb};
    initial=new String[]{format(original[0],1),format(original[1],3),format(original[2],2)};
-   fields=initial.clone();bypassed=band.bypassed;
+   fields=initial.clone();bypassed=band.bypassed;type=band.type;
   }
   void read(Numeric[] values){for(int i=0;i<values.length;i++)fields[i]=values[i].field.getText().toString();}
-  boolean changedFrom(Snapshot.EqBand band){return bypassed!=band.bypassed||!java.util.Arrays.equals(fields,initial);}
-  double value(int index){return initial[index].equals(fields[index])?original[index]:parse(fields[index]);}
+  boolean changedFrom(Snapshot.EqBand band){return reset||bypassed!=band.bypassed||type!=band.type||!java.util.Arrays.equals(fields,initial);}
+  double value(int index){
+   if(!reset&&(initial[index].equals(fields[index])||index==1&&!type.usesQuality()||index==2&&!type.usesGain()))return original[index];
+   return parse(fields[index]);
+  }
+  void reset(){
+   fields[0]=format(1000,1);fields[1]=format(4.362,3);fields[2]=format(0,2);
+   bypassed=false;type=PeqPreview.Type.PEQ;reset=true;
+  }
  }
 
  private final class Numeric {
   final EditText field;
+  final LinearLayout line;
   final Button minus,plus;
   final SeekBar slider;
   final String label,initial;
@@ -522,8 +605,8 @@ final class ChannelPanel extends LinearLayout {
   boolean binding;
   Numeric(LinearLayout parent,String label,double value,double min,double max,double step,int decimals,boolean slider,boolean allowed,Runnable changed){
    this.label=label;this.min=min;this.max=max;this.step=step;this.decimals=decimals;
-   LinearLayout line=row();parent.addView(line,new LayoutParams(-1,-2));
-   TextView title=label(label,13,INK,true);title.setPadding(0,dp(3),dp(4),dp(3));
+   line=row();parent.addView(line,new LayoutParams(-1,-2));
+   TextView title=label(label,13,colors.ink,true);title.setPadding(0,dp(3),dp(4),dp(3));
    if(!label.isEmpty())line.addView(title,new LayoutParams(0,-2,1));
    minus=button("−",true);minus.setContentDescription("Уменьшить: "+label);
    plus=button("+",true);plus.setContentDescription("Увеличить: "+label);
@@ -539,7 +622,7 @@ final class ChannelPanel extends LinearLayout {
    this.slider=slider?new SeekBar(getContext()):null;
    if(slider){
     this.slider.setMax((int)Math.min(10000,Math.round((max-min)/step)));
-    this.slider.setProgressTintList(ColorStateList.valueOf(SKY));this.slider.setThumbTintList(ColorStateList.valueOf(BLUE));
+    this.slider.setProgressTintList(ColorStateList.valueOf(FriendlyUi.SKY));this.slider.setThumbTintList(ColorStateList.valueOf(colors.accent));
     this.slider.setContentDescription(label);parent.addView(this.slider,new LayoutParams(-1,dp(29)));
     syncSlider(value);
     this.slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
@@ -592,34 +675,31 @@ final class ChannelPanel extends LinearLayout {
   android.view.inputmethod.InputMethodManager keyboard=(android.view.inputmethod.InputMethodManager)getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
   if(keyboard!=null)keyboard.hideSoftInputFromWindow(getWindowToken(),0);
   requestFocus();
-  busy=true;save.setEnabled(false);back.setEnabled(false);
-  inputs.setEnabled(false);outputs.setEnabled(false);disableControls(body);
-  showFeedback("Применяем…");apply.write(this,operation);
+  busy=true;
+  if(page!=Page.CHANNELS)save.setText("Применяем…");
+  apply.write(this,operation);
  }
 
- private void disableControls(ViewGroup parent){
-  for(int i=0;i<parent.getChildCount();i++){
-   View child=parent.getChildAt(i);
-   if(child instanceof ViewGroup)disableControls((ViewGroup)child);
-   else if(child.isClickable()||child instanceof EditText||child instanceof SeekBar)child.setEnabled(false);
-  }
- }
+ @Override public boolean onInterceptTouchEvent(MotionEvent event){return busy&&page!=Page.CHANNELS||super.onInterceptTouchEvent(event);}
+ @Override public boolean onTouchEvent(MotionEvent event){return busy||super.onTouchEvent(event);}
 
  void showResult(byte[] actual)throws IOException{
   channels=Snapshot.channels(actual);snapshot=actual;
-  busy=false;stale=false;dirty=false;back.setEnabled(true);inputs.setEnabled(true);outputs.setEnabled(true);
+  busy=false;stale=false;dirty=false;
+  if(page==Page.CHANNELS){updateChannelRows();return;}
   render(scroll.getScrollY());showFeedback("Изменения применены");
  }
 
  void showFailure(String message){
-  stale=true;busy=false;back.setEnabled(true);inputs.setEnabled(true);outputs.setEnabled(true);
-  render(scroll.getScrollY());showFeedback((message==null?"Запись не подтверждена":message)+". Обнови настройки на главном экране.");
+  stale=true;busy=false;
+  if(page==Page.CHANNELS)updateChannelRows();else render(scroll.getScrollY());
+  showFeedback((message==null?"Запись не подтверждена":message)+". Обнови настройки на главном экране.");
  }
 
  void showReading(Protocol.MeterReading reading){sample=reading;for(int i=0;i<meters.length;i++)if(meters[i]!=null)meters[i].show(reading,i);}
 
- private void showFeedback(String value){feedback.setText(value);feedback.setTextColor(stale?RED:BLUE);feedback.setVisibility(value.isEmpty()?GONE:VISIBLE);}
- private void notice(String notice){card(body).addView(label(notice,14,MUTED,false));}
+ private void showFeedback(String value){feedback.setText(value);feedback.setTextColor(stale?colors.red:colors.accent);feedback.setVisibility(value.isEmpty()?GONE:VISIBLE);}
+ private void notice(String notice){card(body).addView(label(notice,14,colors.muted,false));}
  private String channelLabel(int channel){return channel<8?"Вход "+(channel+1):"Выход "+(channel-7);}
  private String name(int channel){return channels[channel].name.isEmpty()?channelLabel(channel):channels[channel].name;}
  private int dp(int value){return FriendlyUi.dp(getContext(),value);}
@@ -627,7 +707,7 @@ final class ChannelPanel extends LinearLayout {
  private LinearLayout row(){LinearLayout row=new LinearLayout(getContext());row.setGravity(Gravity.CENTER_VERTICAL);return row;}
  private LinearLayout card(LinearLayout parent){
   LinearLayout card=column();card.setPadding(dp(9),dp(8),dp(9),dp(8));
-  card.setBackground(gradient(WHITE,0xffedf2f7,11,LINE));
+  card.setBackground(FriendlyUi.gradient(getContext(),colors.surface,colors.cardEnd,11,colors.line));
   LayoutParams lp=new LayoutParams(-1,-2);lp.bottomMargin=dp(7);parent.addView(card,lp);return card;
  }
  private TextView label(String value,int size,int color,boolean bold){
@@ -635,8 +715,8 @@ final class ChannelPanel extends LinearLayout {
   if(bold)text.setTypeface(Typeface.create("sans-serif",Typeface.BOLD));return text;
  }
  private EditText input(String description){
-  EditText view=new EditText(getContext());view.setSingleLine(true);view.setTextColor(INK);view.setSelectAllOnFocus(true);
-  view.setContentDescription(description);view.setBackground(FriendlyUi.surface(getContext(),WHITE,6,LINE));
+  EditText view=new EditText(getContext());view.setSingleLine(true);view.setTextColor(colors.ink);view.setSelectAllOnFocus(true);
+  view.setContentDescription(description);view.setBackground(FriendlyUi.surface(getContext(),colors.surface,6,colors.line));
   view.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL|InputType.TYPE_NUMBER_FLAG_SIGNED);return view;
  }
  private Button action(LinearLayout parent,String text,boolean prominent,float weight){
@@ -647,18 +727,7 @@ final class ChannelPanel extends LinearLayout {
   Button button=FriendlyUi.button(getContext(),text,primary);button.setTextSize(13);
   button.setPadding(dp(3),dp(2),dp(3),dp(2));button.setMinHeight(0);style(button,primary);return button;
  }
- private void style(Button button,boolean primary){paintButton(button,primary?SKY:WHITE,primary?BLUE:0xffe6ebf1,primary?WHITE:INK,primary?BLUE:LINE);}
- private void paintButton(Button button,int top,int bottom,int text,int border){
-  StateListDrawable background=new StateListDrawable();
-  background.addState(new int[]{-android.R.attr.state_enabled},gradient(DISABLED,DISABLED,8,LINE));
-  background.addState(new int[0],gradient(top,bottom,8,border));
-  button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x350045ab),background,null));
-  button.setTextColor(new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[0]},new int[]{MUTED,text}));
- }
- private GradientDrawable gradient(int start,int end,int radius,int border){
-  GradientDrawable shape=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{start,end});
-  shape.setCornerRadius(dp(radius));shape.setStroke(dp(1),border);return shape;
- }
+ private void style(Button button,boolean primary){FriendlyUi.styleButton(button,primary);}
  private static double parse(String text){
   try{double value=Double.parseDouble(text.trim().replace(',','.'));if(Double.isFinite(value))return value;}
   catch(NumberFormatException ignored){}
@@ -668,14 +737,25 @@ final class ChannelPanel extends LinearLayout {
  private static double round(double value,double step){return Double.isFinite(value)?Math.round(value/step)*step:value;}
 
  private static final class MuteButton extends Button {
+  private final FriendlyUi.Colors colors;
   private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
-  private final boolean muted;
-  MuteButton(Context context,boolean muted){super(context);this.muted=muted;}
+  private boolean muted,initialized;
+  MuteButton(Context context){super(context);colors=FriendlyUi.colors(context);setStateListAnimator(null);}
+  void bind(String name,boolean next,boolean enabled){
+   if(!initialized||muted!=next){
+    initialized=true;muted=next;
+    if(muted)FriendlyUi.paintButton(this,colors.rose,colors.rose,colors.red,colors.line);
+    else FriendlyUi.styleButton(this,true);
+    invalidate();
+   }
+   if(isEnabled()!=enabled)setEnabled(enabled);
+   setContentDescription(name+(muted?". Звук выключен. Включить звук":". Звук включён. Отключить звук"));
+  }
   @Override protected void onDraw(Canvas canvas){
    super.onDraw(canvas);
    float scale=getResources().getDisplayMetrics().density;
    canvas.save();canvas.translate(getWidth()/2f-12*scale,getHeight()/2f-12*scale);canvas.scale(scale,scale);
-   paint.setColor(!isEnabled()?MUTED:muted?RED:WHITE);
+   paint.setColor(!isEnabled()?colors.muted:muted?colors.red:FriendlyUi.WHITE);
    paint.setStyle(Paint.Style.FILL);
    Path speaker=new Path();speaker.moveTo(2,9);speaker.lineTo(6,9);speaker.lineTo(11,5);speaker.lineTo(11,19);
    speaker.lineTo(6,15);speaker.lineTo(2,15);speaker.close();canvas.drawPath(speaker,paint);
@@ -687,10 +767,11 @@ final class ChannelPanel extends LinearLayout {
  }
 
  private static final class Meter extends View {
+  private final FriendlyUi.Colors colors;
   private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
   private final float scale;
   private double db=Double.NaN;
-  Meter(Context context){super(context);scale=context.getResources().getDisplayMetrics().density;setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);}
+  Meter(Context context){super(context);colors=FriendlyUi.colors(context);scale=context.getResources().getDisplayMetrics().density;setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);}
   void show(Protocol.MeterReading sample,int index){db=sample==null?Double.NaN:sample.levels[index];invalidate();}
   @Override protected void onDraw(Canvas canvas){
    super.onDraw(canvas);
@@ -699,26 +780,28 @@ final class ChannelPanel extends LinearLayout {
    if(right<=0)return;
    int lit=Double.isFinite(db)?(int)Math.round(count*Math.max(0,Math.min(1,(db+60)/84))):0;
    for(int i=0;i<count;i++){
-    paint.setColor(i<lit?(i>24?0xffef9852:SKY):0xffd4dee8);
+    paint.setColor(i<lit?(i>24?0xffef9852:FriendlyUi.SKY):colors.track);
     canvas.drawRoundRect(i*segment,y-3.5f*scale,(i+1)*segment-gap,y+3.5f*scale,1.5f*scale,1.5f*scale,paint);
    }
-   paint.setColor(MUTED);paint.setTextSize(11*scale);paint.setTextAlign(Paint.Align.RIGHT);
+   paint.setColor(colors.muted);paint.setTextSize(11*scale);paint.setTextAlign(Paint.Align.RIGHT);
    String value=Double.isNaN(db)?"—":Double.isFinite(db)?format(db,1)+" dBu":"−∞ dBu";
    canvas.drawText(value,getWidth(),y+4*scale,paint);
   }
  }
 
  private static final class Graph extends View {
+  private final FriendlyUi.Colors colors;
   private final boolean dynamics;
   private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
   private final float scale;
   Snapshot.Channel channel;
+  double gainDb;
   Protocol.CompressorSettings compressor;
   Runnable refresh;
   int selected;
 
   Graph(Context context,boolean dynamics){
-   super(context);this.dynamics=dynamics;scale=context.getResources().getDisplayMetrics().density;
+   super(context);colors=FriendlyUi.colors(context);this.dynamics=dynamics;scale=context.getResources().getDisplayMetrics().density;
    setContentDescription(dynamics?"Кривая компрессии: вход и выход":"Амплитудно-частотная характеристика");
   }
 
@@ -726,28 +809,29 @@ final class ChannelPanel extends LinearLayout {
    super.onDraw(canvas);
    float left=31*scale,right=getWidth()-18*scale,top=24*scale,bottom=getHeight()-28*scale;
    if(right<=left||bottom<=top)return;
-   canvas.drawColor(0xfff8fbff);
-   paint.setTextSize(10*scale);paint.setColor(INK);
+   canvas.drawColor(colors.graph);
+   paint.setTextSize(10*scale);paint.setColor(colors.ink);
    canvas.drawText(dynamics?"Выход, дБ":"АЧХ · дБ",left,15*scale,paint);
-   double high=dynamics?0:12;
+   double high=dynamics?0:24;
    for(int db=(int)high;db>=-60;db-=dynamics?10:12){
-    float y=y(db,high,top,bottom);paint.setColor(LINE);canvas.drawLine(left,y,right,y,paint);
-    paint.setColor(MUTED);canvas.drawText(Integer.toString(db),1*scale,y+3*scale,paint);
+    float y=y(db,high,top,bottom);paint.setColor(colors.line);canvas.drawLine(left,y,right,y,paint);
+    paint.setColor(colors.muted);canvas.drawText(Integer.toString(db),1*scale,y+3*scale,paint);
    }
-   double[] ticks=dynamics?new double[]{-60,-50,-40,-30,-20,-10,0}:new double[]{10,30,100,300,1000,3000,10000,24000};
+   double[] ticks=dynamics?new double[]{-60,-50,-40,-30,-20,-10,0}:new double[]{5,20,100,500,2000,10000,22000};
    for(double tick:ticks){
-    float x=left+(right-left)*(float)(dynamics?(tick+60)/60:Math.log(tick/10)/Math.log(2400));
-    paint.setColor(LINE);canvas.drawLine(x,top,x,bottom,paint);
+    float x=left+(right-left)*(float)(dynamics?(tick+60)/60:Math.log(tick/PeqPreview.MIN_HZ)/Math.log(PeqPreview.MAX_HZ/PeqPreview.MIN_HZ));
+    paint.setColor(colors.line);canvas.drawLine(x,top,x,bottom,paint);
     String label=tick>=1000?(int)(tick/1000)+"k":Integer.toString((int)tick);
-    paint.setColor(MUTED);canvas.drawText(label,x-paint.measureText(label)/2,bottom+13*scale,paint);
+    paint.setColor(colors.muted);canvas.drawText(label,x-paint.measureText(label)/2,bottom+13*scale,paint);
    }
    if(dynamics&&compressor==null||!dynamics&&channel==null)return;
    Path curve=new Path();
    boolean valid=false;
    for(int p=0;p<=180;p++){
     double fraction=p/180.0;
-    double db=dynamics?compOutput(-60+60*fraction,compressor):Snapshot.responseDb(channel,10*Math.pow(2400,fraction),true);
-    if(!Double.isFinite(db))continue;
+    double frequency=PeqPreview.MIN_HZ*Math.pow(PeqPreview.MAX_HZ/PeqPreview.MIN_HZ,fraction);
+    double db=dynamics?compOutput(-60+60*fraction,compressor):Snapshot.channelResponseDb(channel,frequency,gainDb);
+    if(Double.isNaN(db))continue;
     float x=left+(right-left)*(float)fraction,y=y(db,high,top,bottom);
     if(valid)curve.lineTo(x,y);else curve.moveTo(x,y);
     valid=true;
@@ -755,15 +839,15 @@ final class ChannelPanel extends LinearLayout {
    if(!valid)return;
    Path fill=new Path(curve);fill.lineTo(right,bottom);fill.lineTo(left,bottom);fill.close();
    paint.setColor(0x4d339bee);canvas.drawPath(fill,paint);
-   paint.setColor(BLUE);paint.setStrokeWidth(2.5f*scale);paint.setStyle(Paint.Style.STROKE);
+   paint.setColor(colors.accent);paint.setStrokeWidth(2.5f*scale);paint.setStyle(Paint.Style.STROKE);
    if(!dynamics&&Snapshot.hasUnresolvedPeqFlags(channel))paint.setPathEffect(new DashPathEffect(new float[]{5*scale,3*scale},0));
    canvas.drawPath(curve,paint);paint.setPathEffect(null);
    paint.setStyle(Paint.Style.FILL);paint.setStrokeWidth(0);
    if(!dynamics&&selected<channel.eqBands.length){
     Snapshot.EqBand eq=channel.eqBands[selected];
-    if(Snapshot.plotsBand(eq)&&eq.frequencyHz>=10&&eq.frequencyHz<=24000){
-     float x=left+(right-left)*(float)(Math.log(eq.frequencyHz/10)/Math.log(2400));
-     canvas.drawCircle(x,y(eq.gainDb,high,top,bottom),4*scale,paint);
+    if(Snapshot.plotsBand(eq)&&eq.frequencyHz>=PeqPreview.MIN_HZ&&eq.frequencyHz<=PeqPreview.MAX_HZ){
+     float x=left+(right-left)*(float)(Math.log(eq.frequencyHz/PeqPreview.MIN_HZ)/Math.log(PeqPreview.MAX_HZ/PeqPreview.MIN_HZ));
+     canvas.drawCircle(x,y(Snapshot.channelResponseDb(channel,eq.frequencyHz,gainDb),high,top,bottom),4*scale,paint);
     }
    }
   }

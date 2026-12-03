@@ -269,27 +269,57 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
  }
 
  static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int number,double hz,double q,double db,boolean bypass,Log logger)throws IOException{
-  if(channel<0||channel>=16||number<1||number>(channel<8?10:15))throw new IllegalArgumentException("Для этой полосы запись недоступна");
-  int flag=bypass?1:0;
-  byte[] request=channel<8?PeqPreview.inputPayload(channel,number,hz,q,db,flag)
-   :PeqPreview.payload(channel-7,number,hz,q,db,flag,0);
-  byte[] before,expected;
+  return setVerifiedPeqBands(connect,displayed,channel,Collections.singletonList(new PeqEdit(number,hz,q,db,PeqPreview.Type.PEQ,bypass)),logger);
+ }
+
+ static final class PeqEdit {
+  final int band;
+  final double hz,q,db;
+  final PeqPreview.Type type;
+  final boolean bypass;
+  PeqEdit(int band,double hz,double q,double db,PeqPreview.Type type,boolean bypass){
+   this.band=band;this.hz=hz;this.q=q;this.db=db;this.type=type;this.bypass=bypass;
+  }
+  byte[] packet(int channel){return PeqPreview.bandPayload(channel,band,hz,q,db,type,bypass);}
+ }
+
+ static byte[] setVerifiedPeqBands(Connect connect,byte[] displayed,int channel,List<PeqEdit> edits,Log logger)throws IOException{
+  if(channel<0||channel>=16)throw new IllegalArgumentException("Для этого канала запись EQ недоступна");
+  if(edits.isEmpty())return displayed;
+  byte[][] packets=new byte[channel<8?10:15][];
+  for(PeqEdit edit:edits){
+   byte[] packet=edit.packet(channel);
+   if(packets[edit.band-1]!=null)throw new IllegalArgumentException("Полоса EQ повторяется");
+   packets[edit.band-1]=packet;
+  }
+  byte[] expected;
   try(WriteSession session=openWriteSession(connect,logger)){
-   before=session.snapshot;
-   if(before[0]!=displayed[0]||before[1]!=displayed[1]||!Snapshot.samePeqBand(before,displayed,channel,number))throw new IOException("Слот или полоса изменились. Считай настройки снова.");
+   byte[] before=session.snapshot;
+   requireSameSlot(displayed,before);
    Snapshot.EqBand[] bands=Snapshot.channels(before)[channel].eqBands;
-   if(number>bands.length||!Snapshot.supportsLivePeq(channel,bands[number-1]))throw new IOException("Режим полосы пока не поддерживается");
-   expected=Snapshot.editPeqPreview(before,channel,number,hz,q,db,bypass);
-   log(logger,String.format(Locale.ROOT,"PEQ %s%d · полоса %d · %.2f Гц, Q %.3f, %+.2f дБ",channel<8?"IN":"OUT",channel<8?channel+1:channel-7,number,hz,q,db));
-   if(Snapshot.samePeqBand(before,expected,channel,number)){log(logger,"PEQ: параметры уже установлены");return before;}
-   send(session.output,PeqPreview.header());byte[] ready=readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность к записи PEQ");
-   if(ready[0]!=1)throw new IOException("A8 не готов к записи PEQ: "+hex(ready));send(session.output,request);
-   try{byte[] ack=readFor(session.input,session.socket,1,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ на запись PEQ");log(logger,"PEQ: ответ "+hex(ack));}
-   catch(IOException error){log(logger,"PEQ: ответ недоступен, проверяем чтением");}
+   expected=before.clone();
+   for(int i=0;i<packets.length;i++){
+    if(packets[i]==null)continue;
+    if(i>=bands.length||!Snapshot.supportsLivePeq(channel,bands[i]))throw new IOException("Тип полосы "+(i+1)+" не распознан");
+    if(!Snapshot.samePeqBand(before,displayed,channel,i+1))throw new IOException("Полоса "+(i+1)+" изменилась. Обнови настройки.");
+    PeqPreview.applyPacket(expected,packets[i]);
+    if(Snapshot.samePeqBand(before,expected,channel,i+1))packets[i]=null;
+   }
+   if(Arrays.equals(expected,before))return before;
+   for(byte[] packet:packets){
+    if(packet==null)continue;
+    send(session.output,PeqPreview.header());
+    byte[] ready=readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность к записи EQ");
+    if(ready[0]!=1)throw new IOException("A8 не готов к записи EQ: "+hex(ready));
+    send(session.output,packet);
+    try{log(logger,"EQ: ответ "+hex(readFor(session.input,session.socket,1,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ на запись EQ")));}
+    catch(IOException error){log(logger,"EQ: ответ недоступен, проверяем чтением");}
+   }
   }
   byte[] after=download(connect,logger);
-  if(before[0]!=after[0]||before[1]!=after[1]||!Snapshot.samePeqBand(expected,after,channel,number))throw new IOException("Повторное чтение не подтвердило запись PEQ");
-  requireOnlyRange(before,after,Snapshot.peqOffset(channel,number),48,"PEQ");log(logger,"PEQ: изменение подтверждено повторным чтением");return after;
+  if(!Arrays.equals(expected,after))throw new IOException("Повторное чтение не подтвердило настройки EQ");
+  log(logger,"EQ: изменения подтверждены повторным чтением");
+  return after;
  }
 
  static byte[] switchPreset(Connect connect,byte[] displayed,int slot,Log logger)throws IOException{
@@ -516,11 +546,14 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   return setMixerLevels(connect,displayed,8,desired,logger);
  }
 
+ static final double MIXER_MIN_DB=-40;
+
  static byte[] setMixerLevels(Connect connect,byte[] displayed,int output,long[] desired,Log logger)throws IOException{
   long[] previous=Snapshot.mixerLevels(displayed,output);
   if(previous.length!=8||desired.length!=8)throw new IOException("Формат матрицы микширования не распознан");
-  for(int i=0;i<desired.length;i++)if(previous[i]!=desired[i]&&(desired[i]<0||desired[i]>0x01000000L))
-   throw new IllegalArgumentException("Уровень маршрута не может быть выше 0 дБ");
+  long minLevel=Snapshot.encode(MIXER_MIN_DB);
+  for(int i=0;i<desired.length;i++)if(previous[i]!=desired[i]&&desired[i]!=0&&(desired[i]<minLevel||desired[i]>0x01000000L))
+   throw new IllegalArgumentException("Уровень маршрута: −40…0 дБ");
   byte[] before;
   try(WriteSession session=openWriteSession(connect,logger)){
    before=session.snapshot;
@@ -832,14 +865,14 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
  }
 
  static byte[] setChannelDelay(Connect connect,byte[] displayed,int channel,int samples,Log logger)throws IOException{
-  if(channel<0||channel>=16||samples<0||samples>9600)throw new IllegalArgumentException("Задержка: 0–100 мс");
+  if(channel<0||channel>=16||samples<0||samples>980)throw new IllegalArgumentException("Задержка: 0–10,208 мс");
   int address=Snapshot.channels(displayed)[channel].delayAddress;
   byte[] request=scalarPacket(channel,Snapshot.gainOffset(channel)+12,address,4,samples,0x0a);
   return setVerifiedScalar(connect,displayed,channel,Snapshot.Scalar.DELAY,samples,request,logger);
  }
 
  static byte[] setChannelGain(Connect connect,byte[] displayed,int channel,double db,Log logger)throws IOException{
-  if(channel<0||channel>=18||!Double.isFinite(db)||db< -80||db>12)throw new IllegalArgumentException("Усиление: −80…+12 дБ");
+  if(channel<0||channel>=18||!Double.isFinite(db)||db< -40||db>15)throw new IllegalArgumentException("Усиление: −40…+15 дБ");
   long raw=Snapshot.encode(db);
   if(db==3.0)raw=IN1_GAIN_300;
   byte[] request=scalarPacket(channel,Snapshot.gainOffset(channel)+2,Snapshot.gainAddress(channel),0x10,raw,0x0a);

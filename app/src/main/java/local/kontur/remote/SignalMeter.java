@@ -16,15 +16,16 @@ final class SignalMeter extends LinearLayout {
 
  SignalMeter(Context context,String name,boolean hasCompression){
   super(context);
+  FriendlyUi.Colors colors=FriendlyUi.colors(context);
   setOrientation(VERTICAL);
   setPadding(0,dp(9),0,dp(7));
   LinearLayout title=new LinearLayout(context);
   title.setGravity(Gravity.CENTER_VERTICAL);
-  TextView label=text(name,14,INK);
+  TextView label=text(name,14,colors.ink);
   label.setSingleLine(true);
   label.setEllipsize(android.text.TextUtils.TruncateAt.END);
   title.addView(label,new LayoutParams(0,-2,1));
-  value=text("—",13,TEAL);
+  value=text("—",13,colors.accent);
   value.setGravity(Gravity.END);
   title.addView(value,new LayoutParams(dp(93),-2));
   addView(title);
@@ -33,7 +34,7 @@ final class SignalMeter extends LinearLayout {
   size.topMargin=dp(5);
   addView(bar,size);
   if(hasCompression){
-   reduction=text("",11,MUTED);
+   reduction=text("",11,colors.muted);
    setCompressionText(null,0);
    addView(reduction);
   }else reduction=null;
@@ -64,8 +65,9 @@ final class SignalMeter extends LinearLayout {
   private static final int SEGMENTS=32;
   private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
   private int filled;
+  private final int empty;
 
-  Bar(Context context){super(context);}
+  Bar(Context context){super(context);empty=FriendlyUi.colors(context).track;}
   void setLevel(double level){
    int next=Double.isNaN(level)?0:(int)Math.ceil(SEGMENTS*Math.max(0,Math.min(1,(level+45)/63)));
    if(filled!=next){filled=next;invalidate();}
@@ -75,7 +77,7 @@ final class SignalMeter extends LinearLayout {
    float step=getWidth()/(float)SEGMENTS;
    float gap=Math.min(step*0.25f,2*getResources().getDisplayMetrics().density);
    for(int i=0;i<SEGMENTS;i++){
-    paint.setColor(i>=filled?0xffe1ebe4:i>=28?0xffad4147:i>=23?0xffb87526:0xff298567);
+    paint.setColor(i>=filled?empty:i>=28?0xffe65059:i>=23?0xffefa14f:SKY);
     canvas.drawRoundRect(i*step,0,(i+1)*step-gap,getHeight(),gap,gap,paint);
    }
   }

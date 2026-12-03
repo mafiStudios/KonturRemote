@@ -1,0 +1,135 @@
+"""Exercise the APK on a fresh Android emulator in its offline demo mode."""
+
+import re
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+
+def adb(*args, check=True):
+    return subprocess.run(['adb', *args], check=check, capture_output=True, timeout=30).stdout
+
+
+def hierarchy():
+    adb('shell', 'rm', '-f', '/sdcard/kontur-ui.xml')
+    adb('shell', 'uiautomator', 'dump', '/sdcard/kontur-ui.xml')
+    return ET.fromstring(adb('exec-out', 'cat', '/sdcard/kontur-ui.xml'))
+
+
+def find(value, prop='text', timeout=18):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            for node in hierarchy().iter('node'):
+                if node.get(prop) == value and bounds(node):
+                    return node
+        except (ET.ParseError, subprocess.CalledProcessError):
+            pass
+        time.sleep(0.35)
+    try:
+        visible = [n.get('text') or n.get('content-desc') for n in hierarchy().iter('node')]
+    except (ET.ParseError, subprocess.CalledProcessError):
+        visible = []
+    raise AssertionError(f'Could not find {prop} {value!r}. Visible: {visible}')
+
+
+def bounds(node):
+    match = re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', node.get('bounds', ''))
+    if not match:
+        return None
+    x1, y1, x2, y2 = map(int, match.groups())
+    return ((x1 + x2) // 2, (y1 + y2) // 2) if x1 < x2 and y1 < y2 else None
+
+
+def tap(value, prop='text'):
+    x, y = bounds(find(value, prop))
+    adb('shell', 'input', 'tap', str(x), str(y))
+
+
+def screenshot(directory, name):
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / (name + '.png')).write_bytes(adb('exec-out', 'screencap', '-p'))
+
+
+def run(directory):
+    adb('shell', 'wm', 'size', '864x1728')
+    adb('shell', 'wm', 'density', '384')
+    adb('shell', 'wm', 'dismiss-keyguard', check=False)
+    adb('shell', 'am', 'start', '-W', '-n', 'local.kontur.remote/.MainActivity')
+
+    tap('Ещё')
+    tap('Оформление')
+    tap('Светлое')
+    find('Подключи свой A8')
+    screenshot(directory, '01-home-light')
+    tap('Попробовать демо · без A8')
+    tap('Настроить каналы  ›')
+
+    audible = 'Вход 1. Звук включён. Отключить звук'
+    muted = 'Вход 1. Звук выключен. Включить звук'
+    for _ in range(2):
+        tap(audible, 'content-desc')
+        find(muted, 'content-desc')
+        tab = find('Входы')
+        assert tab.get('selected') == 'true' and tab.get('enabled') == 'true'
+        tap(muted, 'content-desc')
+        find(audible, 'content-desc')
+
+    tap('Настроить')
+    find('Полярность +')
+    tap('Тип: PEQ ▾')
+    tap('Low-shelf')
+    find('Тип: Low-shelf ▾')
+    tap('Полоса включена')
+    find('Полоса выключена')
+    tap('Применить')
+    find('Изменения применены')
+    find('Тип: Low-shelf ▾')
+    find('Полоса выключена')
+    tap('Сбросить фильтры канала')
+    find('Тип: PEQ ▾')
+    find('Полоса включена')
+    tap('Применить')
+    find('Изменения применены')
+    screenshot(directory, '02-equalizer-light')
+
+    tap('Назад', 'content-desc')
+    tap('Выходы')
+    tap('Микшер')
+    level = find('Вход 1 · уровень маршрута, дБ', 'content-desc')
+    unit = find('дБ')
+    increase = find('+')
+    on = find('Вкл')
+    assert bounds(level)[0] < bounds(unit)[0] < bounds(increase)[0] < bounds(on)[0]
+    find('-40')
+    tap('Вкл')
+    tap('Применить')
+    find('Изменения применены')
+    find('Выкл')
+    screenshot(directory, '03-mixer-light')
+
+    tap('Назад', 'content-desc')
+    tap('Компрессор')
+    find('Время атаки, мс')
+    tap('Назад', 'content-desc')
+    tap('Назад', 'content-desc')
+    tap('Ещё')
+    tap('Оформление')
+    tap('Тёмное')
+    find('Демо-режим')
+    screenshot(directory, '04-home-dark')
+    tap('Настроить каналы  ›')
+    find('Входы')
+    screenshot(directory, '05-inputs-dark')
+
+
+if __name__ == '__main__':
+    output = Path(sys.argv[1])
+    try:
+        run(output)
+        print('Android demo smoke passed')
+    except Exception:
+        screenshot(output, 'failure')
+        raise

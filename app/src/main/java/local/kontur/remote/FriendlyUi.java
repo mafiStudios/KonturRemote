@@ -2,6 +2,7 @@ package local.kontur.remote;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -13,10 +14,34 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 final class FriendlyUi {
- static final int PAPER=0xfff5f7f4, WHITE=Color.WHITE, INK=0xff152e28, MUTED=0xff526860;
- static final int TEAL=0xff13624d, TEAL_SOFT=0xffe6f4eb, LINE=0xffdce7df;
- static final int DISABLED=0xffedf1ed, DISABLED_INK=0xff607265;
- static final int ROSE=0xfffae7e5, RED=0xff8a3030;
+ static final int WHITE=Color.WHITE, SKY=0xff0875d8, BLUE=0xff0055c4;
+
+ static final class Colors {
+  final boolean dark;
+  final int paper,surface,cardEnd,ink,muted,accent,line,tint,disabled,red,rose,graph,track;
+  Colors(boolean dark){
+   this.dark=dark;
+   paper=dark?0xff0f1723:0xffedf2f7;
+   surface=dark?0xff1d2b3e:0xffffffff;
+   cardEnd=dark?0xff172335:0xffedf2f7;
+   ink=dark?0xffedf4ff:0xff101f36;
+   muted=dark?0xffb5c5d8:0xff4b6076;
+   accent=dark?0xff83c4ff:BLUE;
+   line=dark?0xff3b506b:0xffcbd6e3;
+   tint=dark?0xff233e60:0xffdceeff;
+   disabled=dark?0xff283748:0xffe6ebf0;
+   red=dark?0xffffa6b0:0xffa4283b;
+   rose=dark?0xff502936:0xfffde8ec;
+   graph=dark?0xff142133:0xfff8fbff;
+   track=dark?0xff344861:0xffd4dee8;
+  }
+ }
+
+ private static final Colors LIGHT=new Colors(false), DARK=new Colors(true);
+
+ static Colors colors(Context context){
+  return (context.getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES?DARK:LIGHT;
+ }
 
  private FriendlyUi(){}
 
@@ -62,18 +87,32 @@ final class FriendlyUi {
   button.setPadding(dp(context,12),dp(context,6),dp(context,12),dp(context,6));
   button.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
   button.setStateListAnimator(null);
-  colorButton(button,primary?TEAL:TEAL_SOFT,primary?WHITE:TEAL,14);
+  styleButton(button,primary);
   return button;
  }
 
- static void colorButton(Button button,int paint,int ink,int radius){
+ static GradientDrawable gradient(Context context,int top,int bottom,int radius,int border){
+  GradientDrawable shape=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{top,bottom});
+  shape.setCornerRadius(dp(context,radius));
+  if(border!=Color.TRANSPARENT)shape.setStroke(dp(context,1),border);
+  return shape;
+ }
+
+ static void styleButton(Button button,boolean primary){
+  Colors colors=colors(button.getContext());
+  paintButton(button,primary?SKY:colors.surface,primary?BLUE:colors.cardEnd,
+   primary?WHITE:colors.ink,primary?BLUE:colors.line);
+ }
+
+ static void paintButton(Button button,int top,int bottom,int ink,int border){
   Context context=button.getContext();
+  Colors colors=colors(context);
   StateListDrawable background=new StateListDrawable();
-  background.addState(new int[]{-android.R.attr.state_enabled},surface(context,DISABLED,radius,Color.TRANSPARENT));
-  background.addState(new int[0],surface(context,paint,radius,Color.TRANSPARENT));
+  background.addState(new int[]{-android.R.attr.state_enabled},surface(context,colors.disabled,8,colors.line));
+  background.addState(new int[0],gradient(context,top,bottom,8,border));
   button.setBackgroundTintList(null);
-  button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x2613624d),background,null));
+  button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x387ebbff),background,null));
   button.setTextColor(new ColorStateList(
-   new int[][]{new int[]{-android.R.attr.state_enabled},new int[0]},new int[]{DISABLED_INK,ink}));
+   new int[][]{new int[]{-android.R.attr.state_enabled},new int[0]},new int[]{colors.muted,ink}));
  }
 }

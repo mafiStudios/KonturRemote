@@ -58,7 +58,7 @@ final class DemoDevice {
      byte[] packet=c<8?PeqPreview.inputPayload(c,k+1,FREQUENCIES[k],1,0)
       :PeqPreview.payload(c-7,k+1,FREQUENCIES[k],1,gain,0,0);
      data.putShort(Snapshot.peqOffset(c,k+1),(short)Snapshot.id(packet,32));
-     applyPeq(snapshot,packet);
+     PeqPreview.applyPacket(snapshot,packet);
     }
    }
    if(c>=8){
@@ -172,11 +172,6 @@ final class DemoDevice {
   throw new IOException("Неизвестный параметр в демо");
  }
 
- private static void applyPeq(byte[] snapshot,byte[] packet){
-  int at=shortLE(packet,4);
-  System.arraycopy(packet,10,snapshot,at+2,20);
-  System.arraycopy(packet,38,snapshot,at+22,26);
- }
 
  private static int shortLE(byte[] data,int at){return Snapshot.u(data,at)|(Snapshot.u(data,at+1)<<8);}
 
@@ -240,7 +235,7 @@ final class DemoDevice {
     case 0x29:writeScalar(frame);return new byte[]{1,frame[6]};
     case 0x70:active[65]=frame[9];return ACK;
     case 0x28:
-     if(selected==60)return write(64,packet->applyPeq(active,packet));
+     if(selected==60)return write(64,packet->PeqPreview.applyPacket(active,packet));
      return write(139,packet->OutputControl.applyFilter(active,packet));
     case 0x21:return write(247,packet->System.arraycopy(packet,7,active,shortLE(packet,4)-1,240));
     case 0x47:return write(38,packet->{

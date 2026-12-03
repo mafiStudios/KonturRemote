@@ -26,17 +26,19 @@ public final class Snapshot {
   public final int number;
   public final double frequencyHz,q,gainDb;
   public final boolean bypassed;
+  public final PeqPreview.Type type;
   private final int[] coefficients;
   private final boolean flagsKnown;
   private EqBand(int number,double frequencyHz,double q,double gainDb,int[] coefficients,int bypass,int type){
    this.number=number;this.frequencyHz=frequencyHz;this.q=q;this.gainDb=gainDb;
    this.coefficients=coefficients;
    bypassed=bypass==1&&isIdentity(coefficients);
-   flagsKnown=type==0&&(bypass==0||bypassed);
+   this.type=PeqPreview.Type.fromCode(type);
+   flagsKnown=this.type!=null&&(bypass==0||bypassed);
   }
   private boolean differsFrom(EqBand other){
    return Double.compare(frequencyHz,other.frequencyHz)!=0
-     ||Double.compare(q,other.q)!=0||Double.compare(gainDb,other.gainDb)!=0||bypassed!=other.bypassed;
+     ||Double.compare(q,other.q)!=0||Double.compare(gainDb,other.gainDb)!=0||bypassed!=other.bypassed||type!=other.type;
   }
   public boolean matchesNeutralPattern(){
    return Math.abs(frequencyHz-1000.0)<0.000001&&Math.abs(q-4.362)<0.000001&&Math.abs(gainDb)<0.000001;
@@ -308,7 +310,7 @@ public final class Snapshot {
  static boolean hasCrossover(Channel channel){return channel.crossover.length>0;}
  static boolean hasHighPass(Channel channel){return channel.highPassActive;}
  static boolean hasLowPass(Channel channel){return channel.lowPassActive;}
- static boolean plotsBand(EqBand band){return band.flagsKnown&&!band.bypassed&&(!isIdentity(band.coefficients)||band.gainDb!=0);}
+ static boolean plotsBand(EqBand band){return band.flagsKnown&&!band.bypassed&&band.type.usesGain()&&!isIdentity(band.coefficients);}
 
  static boolean hasUnresolvedPeqFlags(Channel channel){
   for(EqBand band:channel.eqBands)if(!band.flagsKnown&&!isIdentity(band.coefficients))return true;
@@ -330,6 +332,12 @@ public final class Snapshot {
   if(includeCrossover)
    for(int[] stage:channel.crossover)sum+=stageDb(stage,c1,s1,c2,s2);
   return sum;
+ }
+
+ static double channelResponseDb(Channel channel,double hz,double channelGain){
+  double filters=responseDb(channel,hz,true);
+  if(Double.isNaN(filters)&&channel.eqBands.length==0&&!hasCrossover(channel)&&Double.isFinite(hz)&&hz>0&&hz<PEQ_SAMPLE_RATE/2)filters=0;
+  return filters+channelGain;
  }
 
  private static double stageDb(int[] k,double c1,double s1,double c2,double s2){
@@ -360,18 +368,15 @@ public final class Snapshot {
  }
 
  static byte[] editPeqPreview(byte[] source,int channel,int band,double hz,double q,double db,boolean bypass)throws IOException{
+  return editPeqPreview(source,channel,band,hz,q,db,PeqPreview.Type.PEQ,bypass);
+ }
+
+ static byte[] editPeqPreview(byte[] source,int channel,int band,double hz,double q,double db,PeqPreview.Type type,boolean bypass)throws IOException{
   Channel selected=channels(source)[channel];
   if(band<1||band>selected.eqBands.length||!selected.eqBands[band-1].flagsKnown)
    throw new IOException("Эта полоса пока недоступна для правки");
-  int[] next=PeqPreview.coefficients(hz,q,db);
-  if(bypass)next=new int[]{0,0,16777216,0,0};
-  byte[] result=editDraft(source,channel,band,DraftField.EQ_FREQUENCY,hz);
-  result=editDraft(result,channel,band,DraftField.EQ_Q,q);
-  result=editDraft(result,channel,band,DraftField.EQ_GAIN,db);
-  int offset=OFF[channel]+EQ_RECORD_START+(band-1)*EQ_RECORD_SIZE+2;
-  result[offset+20]=(byte)(bypass?1:0);
-  for(int stage=0;stage<next.length;stage++)
-   for(int octet=0;octet<4;octet++)result[offset+4*stage+octet]=(byte)(next[stage]>>>(24-8*octet));
+  byte[] result=source.clone();
+  PeqPreview.applyPacket(result,PeqPreview.bandPayload(channel,band,hz,q,db,type,bypass));
   return result;
  }
 

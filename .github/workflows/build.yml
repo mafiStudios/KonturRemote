@@ -47,8 +47,29 @@ jobs:
       - name: Build APK
         run: gradle :app:assembleDebug --stacktrace
 
+      - name: Test channel controls on Android
+        timeout-minutes: 12
+        run: |
+          sdk_tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          image="system-images;android-35;default;x86_64"
+          "$sdk_tools/sdkmanager" "emulator" "$image"
+          sudo chmod a+rw /dev/kvm
+          printf 'no\n' | "$sdk_tools/avdmanager" create avd --force --name kontur-smoke --package "$image" --device pixel_2
+          "$ANDROID_HOME/emulator/emulator" -avd kontur-smoke -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 2048 > "$RUNNER_TEMP/kontur-emulator.log" 2>&1 &
+          trap 'adb emu kill || true' EXIT
+          timeout 240 bash -c 'adb wait-for-device; until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done' || { tail -100 "$RUNNER_TEMP/kontur-emulator.log"; exit 1; }
+          adb install app/build/outputs/apk/debug/app-debug.apk
+          python3 tests/android-smoke.py "$RUNNER_TEMP/kontur-ui"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: KonturRemote-0.19-Android-screens
+          path: ${{ runner.temp }}/kontur-ui
+          if-no-files-found: ignore
+
       - uses: actions/upload-artifact@v4
         with:
-          name: KonturRemote-0.18-APK
+          name: KonturRemote-0.19-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

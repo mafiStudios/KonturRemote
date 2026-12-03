@@ -66,6 +66,7 @@ public final class DemoDeviceTest {
   require("Микрофон".equals(channels[0].name)&&"Сабвуфер".equals(channels[8].name),"channel names");
   require(Protocol.digitalInput(current)==1,"digital input");
   newChannelControls(connect,current);
+  revisedEqualizer(connect,Protocol.download(connect,null));
   current=Protocol.download(connect,null);
   require(Arrays.equals(current,Protocol.download(connect,null)),"refresh keeps changes");
   names=Protocol.renamePreset(connect,current,names,3,"Демо 3",null);
@@ -139,5 +140,54 @@ public final class DemoDeviceTest {
   require("0ccb1b040045c6000134d50002".equals(Protocol.hex(Arrays.copyOfRange(timingPackets[1],7,20))),"KADSP release packet body");
   current=Protocol.setCompressorTimes(connect,current,9,times,null);
   require(Arrays.equals(times,Protocol.compressorTimes(current,9)),"write and read all compressor times");
+ }
+
+ private static void revisedEqualizer(Protocol.Connect connect,byte[] before)throws Exception{
+  String[] exact={
+   "e83515f8c6020105600001bda8a5fc7e27fa01c5a11cff05fa2201f8942200000082000000050001408f400000000000401172b020c49ba64014000000000000",
+   "00a0de17c6020105600000fae90ffe05a15c0100e8a0ff047f8301faafd600000082000000050002408f400000000000401172b020c49ba64014000000000000",
+   "f2c0b0b8c6020105600001000000fe06456100fad06aff052f9601f9ba9f00000082000000050003408f400000000000401172b020c49ba64014000000000000",
+   "ffec4265c602010560000000000001000000ff101cd90000000000efe32700000082000000050004408f400000000000401172b020c49ba64014000000000000"
+  };
+  for(int type=1;type<=exact.length;type++)require(exact[type-1].equals(Protocol.hex(
+   PeqPreview.bandPayload(1,1,1000,4.362,5,PeqPreview.Type.fromCode(type),false))),"KADSP alternate band type "+type);
+  require(PeqPreview.coefficients(PeqPreview.Type.ALL_PASS_1,2000,4.362,0)[4]==0x00e0c9ec
+   &&PeqPreview.coefficients(PeqPreview.Type.ALL_PASS_1,20000,4.362,0)[4]==0x0045c1b9
+   &&PeqPreview.coefficients(PeqPreview.Type.ALL_PASS_1,22000,4.362,0)[4]==0x003d4087,"KADSP first-order all-pass pole");
+  require("35c923dbc6020105600000f7464efe0ae9b500fe9e56ff09cb1001f4c5ff00000082000000050002408f4000000000004002e5604189374cc014000000000000".equals(Protocol.hex(
+   PeqPreview.bandPayload(1,1,1000,2.362,-5,PeqPreview.Type.LOW_SHELF,false))),"KADSP shelf cut");
+  require("2f7ee126c6020105600000ea8a3bfe0e885e01097658ff0d0a3201f2826700000082000000050002408f4000000000004002e5604189374c402e000000000000".equals(Protocol.hex(
+   PeqPreview.bandPayload(1,1,1000,2.362,15,PeqPreview.Type.LOW_SHELF,false))),"KADSP shelf at +15 dB");
+
+  java.util.List<Protocol.PeqEdit> batch=Arrays.asList(
+   new Protocol.PeqEdit(1,5,0.182,15,PeqPreview.Type.LOW_SHELF,false),
+   new Protocol.PeqEdit(15,22000,72.134,-40,PeqPreview.Type.HIGH_SHELF,true));
+  byte[] changed=Protocol.setVerifiedPeqBands(connect,before,15,batch,null);
+  Snapshot.Channel selected=Snapshot.channels(changed)[15];
+  require(selected.eqBands[0].frequencyHz==5&&selected.eqBands[0].q==0.182&&selected.eqBands[0].gainDb==15,"minimum PEQ frequency and Q");
+  require(selected.eqBands[14].frequencyHz==22000&&selected.eqBands[14].bypassed&&selected.eqBands[14].type==PeqPreview.Type.HIGH_SHELF,"last band, maximum frequency and bypass");
+  require(!Snapshot.samePeqBand(before,changed,15,1)&&Snapshot.samePeqBand(before,changed,14,1),"edit only selected channel");
+  double lower=Snapshot.channelResponseDb(selected,1000,-10),raised=Snapshot.channelResponseDb(selected,1000,15);
+  require(Math.abs(raised-lower-25)<0.00001,"channel gain shifts response at the same frequency");
+
+  java.util.List<Protocol.PeqEdit> reset=Arrays.asList(
+   new Protocol.PeqEdit(1,1000,4.362,0,PeqPreview.Type.PEQ,false),
+   new Protocol.PeqEdit(15,1000,4.362,0,PeqPreview.Type.PEQ,false));
+  byte[] actual=Protocol.setVerifiedPeqBands(connect,changed,15,reset,null);
+  require(Snapshot.channels(actual)[15].eqBands[14].type==PeqPreview.Type.PEQ,"reset last band");
+  require(Snapshot.samePeqBand(before,actual,14,1),"reset preserves neighboring channels");
+  actual=Protocol.setChannelDelay(connect,actual,15,980,null);
+  require(Snapshot.channels(actual)[15].delayRaw==980,"10.208 ms delay boundary");
+  try{Protocol.setChannelDelay(connect,actual,15,981,null);throw new AssertionError("delay above boundary accepted");}
+  catch(IllegalArgumentException expected){}
+  actual=Protocol.setChannelGain(connect,actual,15,15,null);
+  require(Math.abs(Snapshot.channels(actual)[15].gainDb-15)<0.001,"channel +15 dB");
+  long[] mixer=Snapshot.mixerLevels(actual,15);
+  mixer[0]=Snapshot.encode(-40);
+  actual=Protocol.setMixerLevels(connect,actual,15,mixer,null);
+  require(Snapshot.mixerLevels(actual,15)[0]==mixer[0],"mixer at −40 dB");
+  mixer[0]=Snapshot.encode(-41);
+  try{Protocol.setMixerLevels(connect,actual,15,mixer,null);throw new AssertionError("mixer below −40 accepted");}
+  catch(IllegalArgumentException expected){}
  }
 }

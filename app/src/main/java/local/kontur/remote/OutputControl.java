@@ -68,9 +68,8 @@ final class OutputControl {
 
  static byte[] filter(int channel,boolean highPass,boolean enabled,double hz,int family,int order){
   if(!supportedFilterType(family,order))throw new IllegalArgumentException("Тип среза недоступен");
-  double minimum=enabled?20:10;
-  if(!supported(channel)||!Double.isFinite(hz)||hz<minimum||hz>20000)
-   throw new IllegalArgumentException("Частота среза вне поддерживаемого диапазона");
+  if(!supported(channel)||!Double.isFinite(hz)||hz<PeqPreview.MIN_HZ||hz>PeqPreview.MAX_HZ)
+   throw new IllegalArgumentException("Частота среза: 5–22 000 Гц");
   int address=0x6007+40*(channel-8)+(highPass?0:20);
   int offset=offset(channel,highPass);
   byte[] packet=new byte[139];
