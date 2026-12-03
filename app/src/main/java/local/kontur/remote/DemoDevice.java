@@ -17,6 +17,9 @@ final class DemoDevice {
  private static final String[] PRESETS={"Старт", "Мягкий бас", "Голос", "Дорога", "Вечер", "Ровный звук",
   "Профиль 7", "Профиль 8", "Профиль 9", "Профиль 10"};
  private static final int[] FREQUENCIES={32,50,80,125,200,315,500,800,1250,2000,3150,5000,8000,12500,16000};
+ private static final String[] CHANNEL_NAMES={"Передний левый","Передний правый","Задний левый","Задний правый",
+  "SPDIF левый","SPDIF правый","AUX левый","AUX правый","ВЧ левый","ВЧ правый","СЧ левый","СЧ правый",
+  "НЧ левый","НЧ правый","Сабвуфер 1","Сабвуфер 2","TOSLINK левый","TOSLINK правый"};
  private final byte[][] stored=new byte[PresetArchive.SLOT_COUNT][];
  private byte[] active;
  private int slot=1;
@@ -35,7 +38,7 @@ final class DemoDevice {
   System.arraycopy(Protocol.presetNamePacket(PRESETS[index]),4,snapshot,2,32);
   for(int c=0;c<CHANNELS;c++){
    int base=Snapshot.gainOffset(c);
-   String name=c<8?"Вход "+(c+1):c<16?"Выход "+(c-7):"TOSLINK "+(c-15);
+   String name=CHANNEL_NAMES[c];
    byte[] encoded=Protocol.presetNamePacket(name);
    System.arraycopy(encoded,4,snapshot,Snapshot.nameOffset(c),32);
    snapshot[base-9]=0x11;
@@ -69,7 +72,7 @@ final class DemoDevice {
     for(boolean hp:new boolean[]{true,false}){
      int filter=OutputControl.offset(c,hp);
      data.putShort(filter,(short)(0x6007+40*(c-8)+(hp?0:20)));
-     applyFilter(snapshot,OutputControl.filter(c,hp,false,hp?80:12000));
+     OutputControl.applyFilter(snapshot,OutputControl.filter(c,hp,false,hp?80:12000));
     }
     int compressor=5582+1279*(c-8);
     data.putShort(compressor+1,(short)(0x0550+57*(c-8)));
@@ -78,6 +81,15 @@ final class DemoDevice {
     data.putDouble(compressor+223,1.0);
     data.putDouble(compressor+231,1.0);
     snapshot[compressor+239]=20;
+    int timing=Protocol.compressorTimingOffset(c),address=Protocol.compressorTimingAddress(c);
+    data.putShort(timing,(short)address);
+    data.putInt(timing+2,(int)Protocol.attackWord(100));
+    data.putInt(timing+6,7680);
+    data.putShort(timing+10,(short)100);
+    data.putShort(timing+12,(short)800);
+    data.putShort(timing+14,(short)(address+2));
+    data.putInt(timing+16,(int)Protocol.releaseWord(1600));
+    data.putShort(timing+20,(short)1600);
    }
   }
   return snapshot;
@@ -118,7 +130,7 @@ final class DemoDevice {
    double reduction=0;
    Protocol.CompressorSettings comp=Protocol.compressorSettings(active,i);
    if(channels[i].isMuted())level=Double.NEGATIVE_INFINITY;
-   if(comp!=null&&Double.isFinite(level))reduction=Math.max(0,level-comp.threshold)*(1-1/comp.ratio);
+   if(comp!=null&&Double.isFinite(level))reduction=Math.max(0,level-comp.threshold)*(1-1/Protocol.effectiveRatio(comp.ratio));
    levels[i]=level-reduction;
    data.putInt(4+4*i,(int)Math.round(UNITY*Math.pow(10,(levels[i]-24.11)/20)));
    if(i>=8&&i<16)data.putInt(76+4*(i-8),(int)Math.round(UNITY*Math.pow(10,-reduction/20)));
@@ -128,10 +140,18 @@ final class DemoDevice {
 
  private void writeScalar(byte[] frame)throws IOException{
   int size=Snapshot.u(frame,10);
+  int mode=Snapshot.u(frame,7);
+  if(mode==0x12||mode==0x0c){
+   int offset=shortLE(frame,8);
+   System.arraycopy(frame,14,active,offset+2,mode==0x12?12:6);
+   return;
+  }
   if(size!=4&&size!=5)throw new IOException("Некорректный размер параметра демо");
   int type=Snapshot.u(frame,14+size),address=Snapshot.id(frame,12);
-  if(type==7&&address>=0x0200&&address<0x0208){
-   System.arraycopy(frame,14,active,Snapshot.mixerOffset(active,8)+4*(address-0x0200),4);
+  if(type==7){
+   int output=8+Snapshot.u(frame,19)-0x80;
+   int input=address-Snapshot.mixerAddress(output);
+   System.arraycopy(frame,14,active,Snapshot.mixerOffset(active,output)+4*input,4);
    return;
   }
   for(int c=0;c<CHANNELS;c++){
@@ -156,12 +176,6 @@ final class DemoDevice {
   int at=shortLE(packet,4);
   System.arraycopy(packet,10,snapshot,at+2,20);
   System.arraycopy(packet,38,snapshot,at+22,26);
- }
-
- private static void applyFilter(byte[] snapshot,byte[] packet){
-  int at=shortLE(packet,4);
-  for(int stage=0;stage<4;stage++)System.arraycopy(packet,10+30*stage,snapshot,at+2+20*stage,20);
-  System.arraycopy(packet,128,snapshot,at+82,11);
  }
 
  private static int shortLE(byte[] data,int at){return Snapshot.u(data,at)|(Snapshot.u(data,at+1)<<8);}
@@ -227,11 +241,10 @@ final class DemoDevice {
     case 0x70:active[65]=frame[9];return ACK;
     case 0x28:
      if(selected==60)return write(64,packet->applyPeq(active,packet));
-     return write(139,packet->applyFilter(active,packet));
+     return write(139,packet->OutputControl.applyFilter(active,packet));
     case 0x21:return write(247,packet->System.arraycopy(packet,7,active,shortLE(packet,4)-1,240));
     case 0x47:return write(38,packet->{
-     int channel=shortLE(packet,4)==0x0051?0:8;
-     System.arraycopy(packet,6,active,Snapshot.nameOffset(channel),32);
+     System.arraycopy(packet,6,active,shortLE(packet,4)+2,32);
     });
     case 0x44:return write(36,packet->{
      int named=Snapshot.u(frame,10);

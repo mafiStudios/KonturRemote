@@ -5,6 +5,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
 final class OutputControl {
+ static final int LINKWITZ=0, BUTTERWORTH=1, BESSEL=2;
  private static final int[] MUTE_OBJECT={0xfb11,0xfa16,0xf91b,0xf820,0xf725,0xf62a,0xf52f,0xf434};
  private static final int UNITY=1<<24;
 
@@ -29,9 +30,17 @@ final class OutputControl {
   if(!supported(channel))return false;
   int offset=offset(channel,highPass);
   int address=0x6007+40*(channel-8)+(highPass?0:20);
-  return Snapshot.id(snapshot,offset)==address
-   &&Snapshot.u(snapshot,offset+82)<=1
-   &&Snapshot.u(snapshot,offset+83)==1&&filterOrder(snapshot,channel,highPass)>=2&&filterOrder(snapshot,channel,highPass)<=4;
+  return Snapshot.id(snapshot,offset)==address&&Snapshot.u(snapshot,offset+82)<=1
+   &&supportedFilterType(filterFamily(snapshot,channel,highPass),filterOrder(snapshot,channel,highPass));
+ }
+
+ static int filterFamily(byte[] snapshot,int channel,boolean highPass){
+  return supported(channel)?Snapshot.u(snapshot,offset(channel,highPass)+83):-1;
+ }
+
+ static boolean supportedFilterType(int family,int order){
+  return family==BUTTERWORTH&&order>=1&&order<=4||family==LINKWITZ&&order>=2&&order<=8&&order%2==0
+   ||family==BESSEL&&order>=2&&order<=4;
  }
 
  static int filterOrder(byte[] snapshot,int channel,boolean highPass){
@@ -54,7 +63,11 @@ final class OutputControl {
  }
 
  static byte[] filter(int channel,boolean highPass,boolean enabled,double hz,int order){
-  if(order<2||order>4)throw new IllegalArgumentException("Порядок среза вне поддерживаемого диапазона");
+  return filter(channel,highPass,enabled,hz,BUTTERWORTH,order);
+ }
+
+ static byte[] filter(int channel,boolean highPass,boolean enabled,double hz,int family,int order){
+  if(!supportedFilterType(family,order))throw new IllegalArgumentException("Тип среза недоступен");
   double minimum=enabled?20:10;
   if(!supported(channel)||!Double.isFinite(hz)||hz<minimum||hz>20000)
    throw new IllegalArgumentException("Частота среза вне поддерживаемого диапазона");
@@ -66,25 +79,30 @@ final class OutputControl {
   for(int stage=0;stage<4;stage++){
    int cursor=7+30*stage;
    packet[cursor]=5;packet[cursor+1]=0x60;
-   int[] k=filterCoefficients(hz,highPass,enabled,order,stage);
+   int[] k=filterCoefficients(hz,highPass,enabled,family,order,stage);
    for(int term=0;term<5;term++)wire.putInt(cursor+3+4*term,k[term]);
    wire.putShort(cursor+25,(short)(address+stage*5));
   }
-  packet[127]=5;packet[128]=(byte)(enabled?0:1);packet[129]=1;packet[130]=(byte)order;
+  packet[127]=5;packet[128]=(byte)(enabled?0:1);packet[129]=(byte)family;packet[130]=(byte)order;
   wire.putDouble(131,hz);
   crc(packet,0,4);
   return packet;
  }
 
- private static int[] filterCoefficients(double hz,boolean highPass,boolean enabled,int order,int stage){
-  if(!enabled||stage>1||(order==2&&stage>0))return new int[]{0,0,UNITY,0,0};
+ private static int[] filterCoefficients(double hz,boolean highPass,boolean enabled,int family,int order,int stage){
+  int baseOrder=family==LINKWITZ?order/2:order;
+  int baseStages=(baseOrder+1)/2;
+  int stageCount=family==LINKWITZ?2*baseStages:baseStages;
+  if(!enabled||stage>=stageCount)return new int[]{0,0,UNITY,0,0};
+  int baseStage=stage%baseStages;
   double angle=2*Math.PI*hz/96000;
-  if(order==3&&stage==1){
+  if(baseOrder==1||baseOrder==3&&baseStage==1){
    double tangent=Math.tan(angle/2),divisor=1+tangent;
    double gain=highPass?1:tangent;
    return new int[]{0,q24((highPass?-gain:gain)/divisor),q24(gain/divisor),0,q24((1-tangent)/divisor)};
   }
-  double q=order==2?Math.sqrt(0.5):order==3?1:1/(2*Math.cos((stage==0?3:1)*Math.PI/8));
+  double q=family==BESSEL?1/Math.sqrt(3):baseOrder==2?Math.sqrt(0.5):baseOrder==3?1:
+   1/(2*Math.cos((baseStage==0?3:1)*Math.PI/8));
   return butterworth(highPass,angle,q);
  }
 
@@ -101,6 +119,12 @@ final class OutputControl {
  private static int q24(double value){return (int)Math.round(value*UNITY);}
  static int offset(int channel,boolean highPass){
   return 4610+1279*(channel-8)+(highPass?747:840);
+ }
+
+ static void applyFilter(byte[] snapshot,byte[] packet){
+  int at=Snapshot.u(packet,4)|(Snapshot.u(packet,5)<<8);
+  for(int stage=0;stage<4;stage++)System.arraycopy(packet,10+30*stage,snapshot,at+2+20*stage,20);
+  System.arraycopy(packet,128,snapshot,at+82,11);
  }
 
  static boolean sameFilter(byte[] a,byte[] b,int channel,boolean hp){

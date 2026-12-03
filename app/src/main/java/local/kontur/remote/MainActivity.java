@@ -329,11 +329,13 @@ public class MainActivity extends Activity {
    Snapshot.Channel[] channels=Snapshot.channels(snapshot);
    LinearLayout layout=new LinearLayout(this);
    android.app.Dialog screen=fullScreen(layout);
-   addToolbar(layout,screen,demo!=null&&target!=null?title+" · Демо":title);
    ChannelPanel panel=new ChannelPanel(this,snapshot,channels,target==null?null:
-    (view,operation)->writeOutput(view,target,operation));
+    (view,operation)->writeOutput(view,target,operation),screen::dismiss,demo!=null&&target!=null,title);
+   screen.setOnKeyListener((dialog,key,event)->key==android.view.KeyEvent.KEYCODE_BACK
+    &&event.getAction()==android.view.KeyEvent.ACTION_UP&&panel.backToChannels());
    layout.addView(panel,new LinearLayout.LayoutParams(-1,0,1));
    showFullScreen(screen);
+   if(screen.getWindow()!=null){screen.getWindow().setStatusBarColor(0xffedf2f7);screen.getWindow().setNavigationBarColor(0xff10243b);}
    if(target!=null)attachMeters(screen,target,panel::showReading);
   }catch(IOException error){
    Toast.makeText(this,"Не удалось разобрать снимок: "+error.getMessage(),Toast.LENGTH_LONG).show();
