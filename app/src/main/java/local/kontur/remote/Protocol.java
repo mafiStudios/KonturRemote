@@ -709,7 +709,8 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   int at=compressorTimingOffset(channel),address=compressorTimingAddress(channel);
   byte[] combined=null,release=null;
   if(requested[0]!=old[0]||requested[1]!=old[1]){
-   int attack=timeTenths(requested[0],0.1,1000),hold=timeTenths(requested[1],0.1,1000);
+   int attack=requested[0]==old[0]?Snapshot.id(before,at+10):timeTenths(requested[0],0.1,1000);
+   int hold=requested[1]==old[1]?Snapshot.id(before,at+12):timeTenths(requested[1],0.1,1000);
    long gain=requested[0]==old[0]?Snapshot.value(before,at+2):attackWord(attack);
    long samples=requested[1]==old[1]?Snapshot.value(before,at+6):Math.round(hold*9.6);
    byte[] payload=new byte[20];

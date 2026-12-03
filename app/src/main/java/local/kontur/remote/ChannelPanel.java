@@ -69,6 +69,7 @@ final class ChannelPanel extends LinearLayout {
   listTitle=apply==null?title:Page.CHANNELS.label;
   setOrientation(VERTICAL);
   setBackgroundColor(PAPER);
+  setFocusableInTouchMode(true);
   LinearLayout header=row();
   header.setPadding(dp(12),dp(8),dp(12),dp(8));
   back=button("‹",false);
@@ -140,6 +141,7 @@ final class ChannelPanel extends LinearLayout {
  }
 
  private void render(int position){
+  requestFocus();
   boolean list=page==Page.CHANNELS;
   title.setText(list?listTitle:page.label);
   subtitle.setText(list?(demo?"Демо":""):channelLabel(index)+" · "+name(index)+(demo?" · Демо":""));
@@ -272,6 +274,7 @@ final class ChannelPanel extends LinearLayout {
    long[] desired=new long[8];
    for(int i=0;i<desired.length;i++){
     if(!enabled[i])continue;
+    if(original[i]!=0&&!faders[i].wasEdited()){desired[i]=original[i];continue;}
     double db=faders[i].value();
     desired[i]=original[i]!=0&&db==round(Snapshot.db(original[i]),0.25)?original[i]:Snapshot.encode(round(db,0.25));
    }
@@ -561,7 +564,7 @@ final class ChannelPanel extends LinearLayout {
   void allow(boolean allowed){field.setEnabled(allowed);minus.setEnabled(allowed);plus.setEnabled(allowed);if(slider!=null)slider.setEnabled(allowed);}
   void setText(String value){
    binding=true;field.setText(value);binding=false;
-   if(slider!=null)syncSlider(value.equals("—")?min:parse(value));
+   try{syncSlider(value.equals("—")?min:parse(value));}catch(IllegalArgumentException ignored){}
   }
   boolean wasEdited(){return !field.getText().toString().equals(initial);}
   private void syncSlider(double value){
@@ -586,6 +589,9 @@ final class ChannelPanel extends LinearLayout {
   catch(IllegalArgumentException ex){showFeedback(ex.getMessage()==null?"Проверь значения":ex.getMessage());}}
  private void write(Operation operation){
   if(!editable())return;
+  android.view.inputmethod.InputMethodManager keyboard=(android.view.inputmethod.InputMethodManager)getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+  if(keyboard!=null)keyboard.hideSoftInputFromWindow(getWindowToken(),0);
+  requestFocus();
   busy=true;save.setEnabled(false);back.setEnabled(false);
   inputs.setEnabled(false);outputs.setEnabled(false);disableControls(body);
   showFeedback("Применяем…");apply.write(this,operation);

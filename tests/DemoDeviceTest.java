@@ -134,6 +134,9 @@ public final class DemoDeviceTest {
   current=Protocol.setVerifiedCompressor(connect,current,9,new Protocol.CompressorSettings(20,16,20),null);
   require(Protocol.compressorSettings(current,9).ratio==16,"limiter mode");
   double[] times={20,90,0.2};
+  byte[][] timingPackets=Protocol.compressorTimingPackets(current,9,times);
+  require("12bd1b080045c40000444d000021c000c80384".equals(Protocol.hex(Arrays.copyOfRange(timingPackets[0],7,26))),"KADSP attack and hold packet body");
+  require("0ccb1b040045c6000134d50002".equals(Protocol.hex(Arrays.copyOfRange(timingPackets[1],7,20))),"KADSP release packet body");
   current=Protocol.setCompressorTimes(connect,current,9,times,null);
   require(Arrays.equals(times,Protocol.compressorTimes(current,9)),"write and read all compressor times");
  }
