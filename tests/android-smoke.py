@@ -147,6 +147,18 @@ def run(directory):
     screenshot(directory, '03-mixer-light')
 
     tap('Назад', 'content-desc')
+    tap('Настройка')
+    try:
+        find('Срез включён', timeout=3)
+    except AssertionError:
+        tap('Срез выключен')
+        tap('Применить')
+        find('Изменения применены')
+    tap('Сбросить фильтры канала', scroll=True)
+    tap('Применить')
+    find('Изменения применены')
+    scroll_to('Срез включён', down=False)
+    tap('Назад', 'content-desc')
     tap('Компрессор')
     scroll_to('Время атаки, мс')
     tap('Назад', 'content-desc')

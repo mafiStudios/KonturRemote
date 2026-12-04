@@ -12,7 +12,6 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
-import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
@@ -290,6 +289,7 @@ final class ChannelPanel extends LinearLayout {
     scale.addView(mark,new LayoutParams(0,-2,1));
    }
    toggle.setOnClickListener(v->{
+    if(!editable())return;
     if(enabled[i])remembered[i]=faders[i].field.getText().toString();
     enabled[i]=!enabled[i];toggle.setText(enabled[i]?"Вкл":"Выкл");style(toggle,enabled[i]);
     faders[i].setText(enabled[i]?remembered[i]:"—");
@@ -420,12 +420,11 @@ final class ChannelPanel extends LinearLayout {
   }
   if(reset!=null){
    Runnable bindBand=updateSelection;
-   reset.setEnabled(editable()&&(bands.length>0||filters[0]!=null));
+   reset.setEnabled(editable()&&bands.length>0);
    reset.setOnClickListener(v->{
     if(!editable())return;
     for(int i=0;i<drafts.length;i++)if(Snapshot.supportsLivePeq(channel,bands[i]))drafts[i].reset();
-    for(Filter filter:filters)if(filter!=null)filter.reset();
-    bindBand.run();refresh.run();showFeedback("Фильтры этого канала сброшены в черновике. Нажми «Применить».");
+    bindBand.run();refresh.run();showFeedback("Полосы эквалайзера сброшены в черновике. Нажми «Применить».");
    });
   }
   plot.refresh=()->{
@@ -542,24 +541,21 @@ final class ChannelPanel extends LinearLayout {
    cell.addView(label(hp?"ФВЧ":"ФНЧ",14,colors.ink,true));
    kind=button(available?types[type]+" ▾":"Другой тип",false);
    kind.setTextSize(12);kind.setEnabled(editable);cell.addView(kind);
-   kind.setOnClickListener(v->new AlertDialog.Builder(getContext()).setTitle(hp?"Тип ФВЧ":"Тип ФНЧ")
-    .setSingleChoiceItems(types,type,(d,w)->{type=w;kind.setText(types[type]+" ▾");d.dismiss();refresh.run();})
-    .setNegativeButton("Отмена",null).show());
+   kind.setOnClickListener(v->{
+    if(!ChannelPanel.this.editable())return;
+    new AlertDialog.Builder(getContext()).setTitle(hp?"Тип ФВЧ":"Тип ФНЧ")
+     .setSingleChoiceItems(types,type,(d,w)->{type=w;kind.setText(types[type]+" ▾");d.dismiss();refresh.run();})
+     .setNegativeButton("Отмена",null).show();
+   });
    double original=hp?channels[channel].filterFrequencyAHz:channels[channel].filterFrequencyBHz;
    cell.addView(label("Частота, Гц",12,colors.muted,false));
    hz=new Numeric(cell,"",original,PeqPreview.MIN_HZ,PeqPreview.MAX_HZ,1,1,false,editable,refresh);
    hz.field.setContentDescription((hp?"ФВЧ":"ФНЧ")+" · частота, Гц");
    toggle=button("",on);refreshToggle();toggle.setEnabled(editable);cell.addView(toggle);
-   toggle.setOnClickListener(v->{if(editable()){on=!on;refreshToggle();refresh.run();}});
+   toggle.setOnClickListener(v->{if(ChannelPanel.this.editable()){on=!on;refreshToggle();refresh.run();}});
   }
 
   private void refreshToggle(){toggle.setText(on?"Срез включён":"Срез выключен");style(toggle,on);}
-  void reset(){
-   if(!available)return;
-   type=originalType;kind.setText(types[type]+" ▾");hz.setText(hz.initial);
-   on=false;refreshToggle();
-  }
-
   boolean changed(){return available&&(type!=originalType||on!=originalEnabled||hz.wasEdited());}
   int family(){return type>=8?OutputControl.BESSEL:type>=4?OutputControl.LINKWITZ:OutputControl.BUTTERWORTH;}
   int order(){return type>=8?type-6:type>=4?2*(type-3):type+1;}
@@ -614,6 +610,7 @@ final class ChannelPanel extends LinearLayout {
    minus=button("−",true);minus.setContentDescription("Уменьшить: "+label);
    plus=button("+",true);plus.setContentDescription("Увеличить: "+label);
    field=input(label);field.setTextSize(14);field.setGravity(Gravity.CENTER);
+   field.setOnTouchListener((v,event)->busy);
    field.setPadding(dp(3),dp(3),dp(3),dp(3));
    initial=Double.isFinite(value)?format(value,decimals):"—";
    field.setText(initial);
@@ -626,11 +623,12 @@ final class ChannelPanel extends LinearLayout {
    if(slider){
     this.slider.setMax((int)Math.min(10000,Math.round((max-min)/step)));
     this.slider.setProgressTintList(ColorStateList.valueOf(FriendlyUi.SKY));this.slider.setThumbTintList(ColorStateList.valueOf(colors.accent));
+    this.slider.setOnTouchListener((v,event)->busy);
     this.slider.setContentDescription(label);parent.addView(this.slider,new LayoutParams(-1,dp(29)));
     syncSlider(value);
     this.slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
      @Override public void onProgressChanged(SeekBar bar,int progress,boolean user){
-      if(user)field.setText(format(min+(max-min)*progress/bar.getMax(),decimals));
+      if(user&&!busy)field.setText(format(min+(max-min)*progress/bar.getMax(),decimals));
      }
      @Override public void onStartTrackingTouch(SeekBar bar){}
      @Override public void onStopTrackingTouch(SeekBar bar){}
@@ -639,7 +637,7 @@ final class ChannelPanel extends LinearLayout {
    field.addTextChangedListener(new TextWatcher(){
     @Override public void beforeTextChanged(CharSequence s,int start,int count,int after){}
     @Override public void onTextChanged(CharSequence s,int start,int before,int count){
-     if(binding)return;
+     if(binding||busy)return;
      try{syncSlider(parse(s.toString()));}catch(IllegalArgumentException ignored){}
      changed.run();
     }
@@ -658,6 +656,7 @@ final class ChannelPanel extends LinearLayout {
    slider.setProgress((int)Math.round((value-min)*slider.getMax()/(max-min)));
   }
   private void bump(double delta){
+   if(busy)return;
    double current;
    try{current=parse(field.getText().toString());}catch(IllegalArgumentException e){current=min-delta;}
    field.setText(format(Math.max(min,Math.min(max,current+delta)),decimals));
@@ -682,9 +681,6 @@ final class ChannelPanel extends LinearLayout {
   if(page!=Page.CHANNELS)save.setText("Применяем…");
   apply.write(this,operation);
  }
-
- @Override public boolean onInterceptTouchEvent(MotionEvent event){return busy&&page!=Page.CHANNELS||super.onInterceptTouchEvent(event);}
- @Override public boolean onTouchEvent(MotionEvent event){return busy||super.onTouchEvent(event);}
 
  void showResult(byte[] actual)throws IOException{
   channels=Snapshot.channels(actual);snapshot=actual;

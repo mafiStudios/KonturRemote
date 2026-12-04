@@ -176,6 +176,9 @@ public final class DemoDeviceTest {
   byte[] actual=Protocol.setVerifiedPeqBands(connect,changed,15,reset,null);
   require(Snapshot.channels(actual)[15].eqBands[14].type==PeqPreview.Type.PEQ,"reset last band");
   require(Snapshot.samePeqBand(before,actual,14,1),"reset preserves neighboring channels");
+  require(OutputControl.filterEnabled(actual,15,false)
+   &&Snapshot.channels(actual)[15].filterFrequencyBHz==Snapshot.channels(before)[15].filterFrequencyBHz,
+   "reset preserves the active crossover");
   actual=Protocol.setChannelDelay(connect,actual,15,980,null);
   require(Snapshot.channels(actual)[15].delayRaw==980,"10.208 ms delay boundary");
   try{Protocol.setChannelDelay(connect,actual,15,981,null);throw new AssertionError("delay above boundary accepted");}
