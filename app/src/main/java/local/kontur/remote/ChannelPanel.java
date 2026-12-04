@@ -739,7 +739,7 @@ final class ChannelPanel extends LinearLayout {
  private static String format(double value,int decimals){return String.format(Locale.getDefault(),"%."+decimals+"f",value);}
  private static double round(double value,double step){return Double.isFinite(value)?Math.round(value/step)*step:value;}
 
- private static final class MuteButton extends Button {
+ private static final class MuteButton extends FriendlyUi.StyledButton {
   private final FriendlyUi.Colors colors;
   private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
   private boolean muted,initialized;

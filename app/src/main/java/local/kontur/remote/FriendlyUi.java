@@ -7,7 +7,6 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
-import android.graphics.drawable.StateListDrawable;
 import android.view.Gravity;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -18,7 +17,7 @@ final class FriendlyUi {
 
  static final class Colors {
   final boolean dark;
-  final int paper,surface,cardEnd,ink,muted,accent,line,tint,disabled,red,rose,graph,track;
+  final int paper,surface,cardEnd,ink,muted,accent,line,tint,red,rose,graph,track;
   Colors(boolean dark){
    this.dark=dark;
    paper=dark?0xff0f1723:0xffedf2f7;
@@ -29,7 +28,6 @@ final class FriendlyUi {
    accent=dark?0xff83c4ff:BLUE;
    line=dark?0xff3b506b:0xffcbd6e3;
    tint=dark?0xff233e60:0xffdceeff;
-   disabled=dark?0xff283748:0xffe6ebf0;
    red=dark?0xffffa6b0:0xffa4283b;
    rose=dark?0xff502936:0xfffde8ec;
    graph=dark?0xff142133:0xfff8fbff;
@@ -38,6 +36,15 @@ final class FriendlyUi {
  }
 
  private static final Colors LIGHT=new Colors(false), DARK=new Colors(true);
+
+ static class StyledButton extends Button {
+  StyledButton(Context context){super(context);}
+
+  @Override public void setEnabled(boolean enabled){
+   super.setEnabled(enabled);
+   setAlpha(enabled?1f:0.55f);
+  }
+ }
 
  static Colors colors(Context context){
   return (context.getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES?DARK:LIGHT;
@@ -74,7 +81,7 @@ final class FriendlyUi {
  }
 
  static Button button(Context context,CharSequence title,boolean primary){
-  Button button=new Button(context);
+  Button button=new StyledButton(context);
   button.setText(title);
   button.setAllCaps(false);
   button.setTextSize(15);
@@ -106,17 +113,9 @@ final class FriendlyUi {
 
  static void paintButton(Button button,int top,int bottom,int ink,int border){
   Context context=button.getContext();
-  Colors colors=colors(context);
-  StateListDrawable background=new StateListDrawable();
-  background.addState(new int[]{-android.R.attr.state_enabled},surface(context,colors.disabled,8,colors.line));
-  background.addState(new int[0],gradient(context,top,bottom,8,border));
-  RippleDrawable ripple=new RippleDrawable(ColorStateList.valueOf(0x387ebbff),background,null);
+  GradientDrawable background=gradient(context,top,bottom,8,border);
   button.setBackgroundTintList(null);
-  button.setBackground(ripple);
-  int[] state=button.getDrawableState();
-  ripple.setState(state);
-  background.setState(state);
-  button.setTextColor(new ColorStateList(
-   new int[][]{new int[]{-android.R.attr.state_enabled},new int[0]},new int[]{colors.muted,ink}));
+  button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x387ebbff),background,null));
+  button.setTextColor(ink);
  }
 }
