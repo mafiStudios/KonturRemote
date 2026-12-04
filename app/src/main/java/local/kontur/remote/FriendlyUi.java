@@ -110,8 +110,12 @@ final class FriendlyUi {
   StateListDrawable background=new StateListDrawable();
   background.addState(new int[]{-android.R.attr.state_enabled},surface(context,colors.disabled,8,colors.line));
   background.addState(new int[0],gradient(context,top,bottom,8,border));
+  RippleDrawable ripple=new RippleDrawable(ColorStateList.valueOf(0x387ebbff),background,null);
   button.setBackgroundTintList(null);
-  button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x387ebbff),background,null));
+  button.setBackground(ripple);
+  int[] state=button.getDrawableState();
+  ripple.setState(state);
+  background.setState(state);
   button.setTextColor(new ColorStateList(
    new int[][]{new int[]{-android.R.attr.state_enabled},new int[0]},new int[]{colors.muted,ink}));
  }

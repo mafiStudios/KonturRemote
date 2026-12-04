@@ -1,6 +1,7 @@
 """Exercise the APK on a fresh Android emulator in its offline demo mode."""
 
 import re
+import struct
 import subprocess
 import sys
 import time
@@ -76,6 +77,18 @@ def screenshot(directory, name):
     (directory / (name + '.png')).write_bytes(adb('exec-out', 'screencap', '-p'))
 
 
+def assert_blue(node):
+    x1, y1, x2, y2 = rectangle(node)
+    x, y = x1 + (x2 - x1) // 6, (y1 + y2) // 2
+    raw = adb('exec-out', 'screencap')
+    width, height, pixel_format, _ = struct.unpack_from('<4I', raw)
+    assert pixel_format in (1, 2) and len(raw) == 16 + width * height * 4
+    assert 0 <= x < width and 0 <= y < height
+    offset = 16 + (y * width + x) * 4
+    red, green, blue = raw[offset:offset+3]
+    assert red < 70 and red + 55 < blue and green < blue, (node.attrib, red, green, blue)
+
+
 def appearance(mode):
     for attempt in range(3):
         tap('Ещё')
@@ -110,11 +123,12 @@ def run(directory):
         find(muted, 'content-desc')
         tab = find('Входы')
         assert tab.get('selected') == 'true' and tab.get('enabled') == 'true'
+        assert_blue(tab)
         tap(muted, 'content-desc')
         find(audible, 'content-desc')
 
     tap('Настроить')
-    find('Полярность +')
+    assert_blue(find('Полярность +'))
     tap('Тип: PEQ ▾', scroll=True)
     tap('Low-shelf')
     find('Тип: Low-shelf ▾')
@@ -129,6 +143,10 @@ def run(directory):
     scroll_to('Полоса включена')
     tap('Применить')
     find('Изменения применены')
+    assert_blue(find('Полоса включена'))
+    first_band = find('Полоса 1 из 10', 'content-desc')
+    assert first_band.get('selected') == 'true'
+    assert_blue(first_band)
     screenshot(directory, '02-equalizer-light')
 
     tap('Назад', 'content-desc')

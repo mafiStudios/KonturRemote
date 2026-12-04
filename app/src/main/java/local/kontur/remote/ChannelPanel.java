@@ -389,7 +389,11 @@ final class ChannelPanel extends LinearLayout {
     boolean allowed=editable()&&Snapshot.supportsLivePeq(channel,bands[bandIndex]);
     for(int f=0;f<3;f++)values[f].setText(draft.fields[f]);
     values[0].allow(allowed);values[1].allow(allowed&&draft.type.usesQuality());values[2].allow(allowed&&draft.type.usesGain());
-    for(int b=0;b<selectors.size();b++)style(selectors.get(b),b==bandIndex);
+    for(int b=0;b<selectors.size();b++){
+     Button selector=selectors.get(b);
+     boolean active=b==bandIndex;
+     selector.setSelected(active);style(selector,active);
+    }
     type.setText(draft.type==null?"Тип неизвестен":"Тип: "+draft.type.label+" ▾");type.setEnabled(allowed);
     phase.setVisibility(draft.type!=null&&!draft.type.usesGain()?VISIBLE:GONE);
     bypass.setText(draft.bypassed?"Полоса выключена":"Полоса включена");
@@ -724,7 +728,7 @@ final class ChannelPanel extends LinearLayout {
  }
  private Button button(String text,boolean primary){
   Button button=FriendlyUi.button(getContext(),text,primary);button.setTextSize(13);
-  button.setPadding(dp(3),dp(2),dp(3),dp(2));button.setMinHeight(0);style(button,primary);return button;
+  button.setPadding(dp(3),dp(2),dp(3),dp(2));button.setMinHeight(0);return button;
  }
  private void style(Button button,boolean primary){FriendlyUi.styleButton(button,primary);}
  private static double parse(String text){
