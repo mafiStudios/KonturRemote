@@ -275,6 +275,9 @@ final class ChannelPanel extends LinearLayout {
     changed();
    });
    faders[i].field.setContentDescription(channelLabel(i)+" · уровень маршрута, дБ");
+   faders[i].minus.setContentDescription(channelLabel(i)+" · уменьшить уровень маршрута");
+   faders[i].plus.setContentDescription(channelLabel(i)+" · увеличить уровень маршрута");
+   faders[i].slider.setContentDescription(channelLabel(i)+" · регулятор уровня маршрута");
    TextView unit=label("дБ",13,colors.muted,false);
    unit.setPadding(0,0,dp(6),0);
    faders[i].line.addView(unit,2);

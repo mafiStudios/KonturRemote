@@ -36,15 +36,37 @@ def find(value, prop='text', timeout=18):
 
 
 def bounds(node):
+    rect = rectangle(node)
+    if not rect:
+        return None
+    x1, y1, x2, y2 = rect
+    return ((x1 + x2) // 2, (y1 + y2) // 2)
+
+
+def rectangle(node):
     match = re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', node.get('bounds', ''))
     if not match:
         return None
     x1, y1, x2, y2 = map(int, match.groups())
-    return ((x1 + x2) // 2, (y1 + y2) // 2) if x1 < x2 and y1 < y2 else None
+    return (x1, y1, x2, y2) if x1 < x2 and y1 < y2 else None
 
 
-def tap(value, prop='text'):
-    x, y = bounds(find(value, prop))
+def scroll_to(value, prop='text', down=True):
+    try:
+        return find(value, prop, timeout=3)
+    except AssertionError:
+        scroll = find('android.widget.ScrollView', 'class')
+        x1, y1, x2, y2 = rectangle(scroll)
+        x = (x1 + x2) // 2
+        top, bottom = y1 + (y2 - y1) // 6, y2 - (y2 - y1) // 6
+        start, end = (bottom, top) if down else (top, bottom)
+        adb('shell', 'input', 'swipe', str(x), str(start), str(x), str(end), '350')
+        return find(value, prop)
+
+
+def tap(value, prop='text', scroll=None):
+    node = find(value, prop) if scroll is None else scroll_to(value, prop, down=scroll)
+    x, y = bounds(node)
     adb('shell', 'input', 'tap', str(x), str(y))
 
 
@@ -79,18 +101,18 @@ def run(directory):
 
     tap('Настроить')
     find('Полярность +')
-    tap('Тип: PEQ ▾')
+    tap('Тип: PEQ ▾', scroll=True)
     tap('Low-shelf')
     find('Тип: Low-shelf ▾')
-    tap('Полоса включена')
+    tap('Полоса включена', scroll=True)
     find('Полоса выключена')
     tap('Применить')
     find('Изменения применены')
-    find('Тип: Low-shelf ▾')
-    find('Полоса выключена')
-    tap('Сбросить фильтры канала')
-    find('Тип: PEQ ▾')
-    find('Полоса включена')
+    scroll_to('Тип: Low-shelf ▾')
+    scroll_to('Полоса выключена')
+    tap('Сбросить фильтры канала', scroll=False)
+    scroll_to('Тип: PEQ ▾')
+    scroll_to('Полоса включена')
     tap('Применить')
     find('Изменения применены')
     screenshot(directory, '02-equalizer-light')
@@ -100,7 +122,7 @@ def run(directory):
     tap('Микшер')
     level = find('Вход 1 · уровень маршрута, дБ', 'content-desc')
     unit = find('дБ')
-    increase = find('+')
+    increase = find('Вход 1 · увеличить уровень маршрута', 'content-desc')
     on = find('Вкл')
     assert bounds(level)[0] < bounds(unit)[0] < bounds(increase)[0] < bounds(on)[0]
     find('-40')
@@ -112,7 +134,7 @@ def run(directory):
 
     tap('Назад', 'content-desc')
     tap('Компрессор')
-    find('Время атаки, мс')
+    scroll_to('Время атаки, мс')
     tap('Назад', 'content-desc')
     tap('Назад', 'content-desc')
     tap('Ещё')
