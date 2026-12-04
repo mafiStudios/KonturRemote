@@ -67,6 +67,7 @@ def scroll_to(value, prop='text', down=True):
 def tap(value, prop='text', scroll=None):
     node = find(value, prop) if scroll is None else scroll_to(value, prop, down=scroll)
     x, y = bounds(node)
+    print(f'Tap {value!r} at ({x}, {y})', flush=True)
     adb('shell', 'input', 'tap', str(x), str(y))
 
 
@@ -75,15 +76,28 @@ def screenshot(directory, name):
     (directory / (name + '.png')).write_bytes(adb('exec-out', 'screencap', '-p'))
 
 
+def appearance(mode):
+    for attempt in range(3):
+        tap('Ещё')
+        try:
+            find('Оформление', timeout=4)
+            break
+        except AssertionError:
+            if attempt == 2:
+                raise
+    tap('Оформление')
+    tap(mode)
+
+
 def run(directory):
     adb('shell', 'wm', 'size', '864x1728')
     adb('shell', 'wm', 'density', '384')
     adb('shell', 'wm', 'dismiss-keyguard', check=False)
-    adb('shell', 'am', 'start', '-W', '-n', 'local.kontur.remote/.MainActivity')
+    print(adb('shell', 'am', 'start', '-W', '-n', 'local.kontur.remote/.MainActivity').decode(), flush=True)
+    find('Подключи свой A8')
+    time.sleep(2)
 
-    tap('Ещё')
-    tap('Оформление')
-    tap('Светлое')
+    appearance('Светлое')
     find('Подключи свой A8')
     screenshot(directory, '01-home-light')
     tap('Попробовать демо · без A8')
@@ -137,9 +151,7 @@ def run(directory):
     scroll_to('Время атаки, мс')
     tap('Назад', 'content-desc')
     tap('Назад', 'content-desc')
-    tap('Ещё')
-    tap('Оформление')
-    tap('Тёмное')
+    appearance('Тёмное')
     find('Демо-режим')
     screenshot(directory, '04-home-dark')
     tap('Настроить каналы  ›')
@@ -154,4 +166,5 @@ if __name__ == '__main__':
         print('Android demo smoke passed')
     except Exception:
         screenshot(output, 'failure')
+        (output / 'failure.xml').write_bytes(ET.tostring(hierarchy(), encoding='utf-8'))
         raise
