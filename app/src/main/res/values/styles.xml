@@ -1,0 +1,10 @@
+<resources>
+    <style name="Theme.KonturRemote" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:colorAccent">#0055C4</item>
+        <item name="android:windowBackground">#EDF2F7</item>
+        <item name="android:statusBarColor">#EDF2F7</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">#10243B</item>
+    </style>
+</resources>

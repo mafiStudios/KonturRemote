@@ -2,14 +2,21 @@ name: Build Android APK
 
 on:
   workflow_dispatch:
+    inputs:
+      apk_only:
+        description: Build the experimental APK without running tests
+        type: boolean
+        default: false
   pull_request:
     branches: [main, master]
   push:
-    branches: [main, master]
+    branches: [main, master, 'experimental/0.131-phone']
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      APK_ONLY: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/experimental/0.131-phone' && inputs.apk_only }}
 
     steps:
       - uses: actions/checkout@v4
@@ -28,10 +35,16 @@ jobs:
           gradle-version: '8.9'
 
       - name: Test protocol
+        if: env.APK_ONLY != 'true'
         run: |
-          javac -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/Protocol.java app/src/main/java/local/kontur/remote/Backup.java app/src/main/java/local/kontur/remote/Snapshot.java app/src/main/java/local/kontur/remote/WritePreview.java app/src/main/java/local/kontur/remote/Ipv4Address.java tests/Ipv4AddressTest.java tests/WritePreviewTest.java tests/PresetTest.java tests/DiagnosticsTest.java tests/SnapshotTest.java tests/BackupTest.java tests/PhoneReplay.java tests/RecoveryReplay.java tests/Replay.java
+          javac -encoding UTF-8 -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/Protocol.java app/src/main/java/local/kontur/remote/Backup.java app/src/main/java/local/kontur/remote/Snapshot.java app/src/main/java/local/kontur/remote/PeqPreview.java app/src/main/java/local/kontur/remote/OutputControl.java app/src/main/java/local/kontur/remote/WritePreview.java app/src/main/java/local/kontur/remote/Ipv4Address.java tests/Ipv4AddressTest.java tests/WritePreviewTest.java app/src/main/java/local/kontur/remote/PresetArchive.java tests/PresetArchiveTest.java tests/PresetTest.java tests/In1GainTest.java tests/DiagnosticsTest.java tests/SnapshotTest.java tests/BackupTest.java tests/PhoneReplay.java tests/RecoveryReplay.java tests/OutputWriteAudit.java tests/Replay.java
+          javac -encoding UTF-8 -cp /tmp/kontur-tests -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/DemoDevice.java tests/DemoDeviceTest.java
+          java -cp /tmp/kontur-tests local.kontur.remote.DemoDeviceTest
           java -cp /tmp/kontur-tests local.kontur.remote.Ipv4AddressTest
           java -cp /tmp/kontur-tests local.kontur.remote.WritePreviewTest
+          java -cp /tmp/kontur-tests local.kontur.remote.OutputWriteAudit tests/replay.txt
+          java -cp /tmp/kontur-tests local.kontur.remote.In1GainTest
+          java -cp /tmp/kontur-tests local.kontur.remote.PresetArchiveTest tests/replay.txt
           java -cp /tmp/kontur-tests local.kontur.remote.PresetTest
           java -cp /tmp/kontur-tests local.kontur.remote.DiagnosticsTest
           java -cp /tmp/kontur-tests local.kontur.remote.SnapshotTest tests/replay.txt
@@ -42,8 +55,45 @@ jobs:
       - name: Build APK
         run: gradle :app:assembleDebug --stacktrace
 
+      - name: Verify launcher icon
+        if: env.APK_ONLY != 'true'
+        run: |
+          apk="app/build/outputs/apk/debug/app-debug.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/kontur-apk-badging.txt"
+          grep -E '^application-icon-[0-9]+:.*ic_launcher\.png' "$RUNNER_TEMP/kontur-apk-badging.txt"
+
+      - name: Test channel controls on Android
+        if: env.APK_ONLY != 'true'
+        timeout-minutes: 12
+        run: |
+          sdk_tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          image="system-images;android-35;default;x86_64"
+          "$sdk_tools/sdkmanager" "platform-tools" "emulator" "$image"
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/kontur-android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          sudo chmod a+rw /dev/kvm
+          adb version
+          printf 'no\n' | "$sdk_tools/avdmanager" create avd --force --name kontur-smoke --package "$image" --device pixel_2 --path "$ANDROID_AVD_HOME/kontur-smoke.avd"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx kontur-smoke
+          "$ANDROID_HOME/emulator/emulator" -avd kontur-smoke -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 2048 > "$RUNNER_TEMP/kontur-emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'adb emu kill || true' EXIT
+          timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do kill -0 "$1" || exit 1; sleep 2; done' _ "$emulator_pid" || { tail -100 "$RUNNER_TEMP/kontur-emulator.log"; exit 1; }
+          adb install app/build/outputs/apk/debug/app-debug.apk
+          python3 tests/android-smoke.py "$RUNNER_TEMP/kontur-ui"
+
+      - uses: actions/upload-artifact@v4
+        if: always() && env.APK_ONLY != 'true'
+        with:
+          name: KonturRemote-0.22-Android-screens
+          path: ${{ runner.temp }}/kontur-ui
+          if-no-files-found: ignore
+
       - uses: actions/upload-artifact@v4
         with:
-          name: KonturRemote-0.13-APK
+          name: KonturRemote-0.22-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

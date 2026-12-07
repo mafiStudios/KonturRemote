@@ -18,9 +18,15 @@ public final class Protocol {
  public static final int DOWNLOAD_TOTAL_TIMEOUT_MS=90000;
  public static final int PRESET_READY_TIMEOUT_MS=5000;
  public static final int PRESET_DATA_TIMEOUT_MS=10000;
+ private static final int OPTIONAL_WRITE_REPLY_TIMEOUT_MS=400;
+ private static final int METER_REPLY_TIMEOUT_MS=550;
+ private static final byte[] METER_REQUEST={0,0x43,3};
 
  public static byte[] frame(int cmd,byte[] payload){
   if(cmd!=0x30&&cmd!=0x41&&cmd!=0x24&&cmd!=0x43)throw new IllegalArgumentException("Read only");
+  return commandFrame(cmd,payload);
+ }
+ private static byte[] commandFrame(int cmd,byte[] payload){
   if(payload.length>26)throw new IllegalArgumentException();
   byte[] b=new byte[32];b[0]=0x7b;b[1]=(byte)cmd;System.arraycopy(payload,0,b,6,payload.length);
   long c=crc(b,6);for(int i=0;i<4;i++)b[2+i]=(byte)(c>>>(8*i));return b;
@@ -96,12 +102,16 @@ public final class Protocol {
   throw new IOException("Слишком много остаточных блоков");
  }
  private static byte[] settings(Socket socket,byte[] model,Log l,long operationDeadline,int headerTimeoutMs,int blockTimeoutMs,int settingsTotalTimeoutMs)throws IOException{
+  return transferSettings(socket,model,l,headerTimeoutMs,blockTimeoutMs,
+   earlier(deadlineAfter(settingsTotalTimeoutMs),operationDeadline),0x41,new byte[0]);
+ }
+ private static byte[] transferSettings(Socket socket,byte[] model,Log l,int headerTimeoutMs,int blockTimeoutMs,long transferDeadline,int command,byte[] commandPayload)throws IOException{
   DataInputStream in=new DataInputStream(socket.getInputStream());OutputStream out=socket.getOutputStream();
-  long transferDeadline=earlier(deadlineAfter(settingsTotalTimeoutMs),operationDeadline);
-  log(l,"Настройки: отправка команды 0x41");
-  send(out,frame(0x41,new byte[0]));
-  log(l,"Настройки: команда 0x41 отправлена; ожидание заголовка размера (4 байта)");
-  byte[] header=readFor(in,socket,4,headerTimeoutMs,transferDeadline,"заголовок ответа 0x41");
+  String commandLabel=String.format(Locale.ROOT,"0x%02x",command);
+  log(l,"Настройки: отправка команды "+commandLabel);
+  send(out,commandFrame(command,commandPayload));
+  log(l,"Настройки: команда "+commandLabel+" отправлена; ожидание заголовка размера (4 байта)");
+  byte[] header=readFor(in,socket,4,headerTimeoutMs,transferDeadline,"заголовок ответа "+commandLabel);
   for(int i=0;model!=null&&Arrays.equals(header,Arrays.copyOf(model,4));i++){
    if(i>=3)throw new IOException("Настройки: получено слишком много повторов заголовка модели");
    log(l,"Настройки: обнаружен повтор заголовка модели; чтение оставшихся 124 байт");
@@ -146,7 +156,1038 @@ public final class Protocol {
   log(l,"Настройки: все 30 блоков получены, CRC OK");
   return result;
  }
+ static final class MeterReading {
+  final double[] levels=new double[18];
+  final double[] compression=new double[8];
+
+  static MeterReading decode(byte[] reply)throws IOException{
+   if(reply.length!=108)throw new IOException("Некорректный размер пакета индикаторов");
+   check(reply);
+   MeterReading result=new MeterReading();
+   for(int i=0;i<result.levels.length;i++){
+    long raw=Snapshot.value(reply,4+4*i);
+    result.levels[i]=raw==0?Double.NEGATIVE_INFINITY:20*Math.log10(raw/16777216.0)+24.11;
+   }
+   for(int i=0;i<result.compression.length;i++){
+    long raw=Snapshot.value(reply,76+4*i);
+    result.compression[i]=raw==0?Double.POSITIVE_INFINITY:Math.max(0,-20*Math.log10(raw/16777216.0));
+   }
+   return result;
+  }
+ }
+
+ static final class MeterSession implements AutoCloseable {
+  private final Socket socket;
+  private final DataInputStream input;
+  private final OutputStream output;
+
+  MeterSession(Connect connect)throws IOException{
+   socket=connect.open();
+   try{
+    identify(socket,null,Long.MAX_VALUE,1000);
+    input=new DataInputStream(socket.getInputStream());
+    output=socket.getOutputStream();
+   }catch(IOException|RuntimeException error){
+    try{socket.close();}catch(IOException ignored){}
+    throw error;
+   }
+  }
+
+  MeterReading poll()throws IOException{
+   send(output,frame(0x24,METER_REQUEST));
+   return MeterReading.decode(readFor(input,socket,108,METER_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"индикаторы уровня"));
+  }
+
+  @Override public void close()throws IOException{socket.close();}
+ }
+
+ static final class WriteSession implements AutoCloseable {
+  final Socket socket; final byte[] snapshot; final DataInputStream input; final OutputStream output;
+  WriteSession(Socket socket,byte[] snapshot)throws IOException{this.socket=socket;this.snapshot=snapshot;input=new DataInputStream(socket.getInputStream());output=socket.getOutputStream();}
+  @Override public void close()throws IOException{socket.close();}
+ }
+ /** Mirrors the captured KADSP session before any mutating command is allowed. */
+ static WriteSession openWriteSession(Connect connect,Log logger)throws IOException{
+  return openWriteSession(connect,logger,IDENTIFY_TIMEOUT_MS,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,
+   SETTINGS_TOTAL_TIMEOUT_MS,DOWNLOAD_TOTAL_TIMEOUT_MS);
+ }
+ private static WriteSession openWriteSession(Connect connect,Log logger,int identifyTimeout,int headerTimeout,int blockTimeout,
+                                             int settingsTimeout,int sessionTimeout)throws IOException{
+  Socket socket=connect.open();
+  try{
+   long deadline=deadlineAfter(sessionTimeout);
+   log(logger,"Подготовка сеанса записи: идентификация 0x30");
+   byte[] model=identify(socket,logger,deadline,identifyTimeout);
+   log(logger,"Подготовка сеанса записи: чтение актуального снимка 0x41");
+   byte[] before=settings(socket,model,logger,deadline,headerTimeout,blockTimeout,settingsTimeout);
+   DataInputStream in=new DataInputStream(socket.getInputStream());OutputStream out=socket.getOutputStream();
+   log(logger,"Подготовка сеанса записи: контрольный опрос 0x24");
+   send(out,frame(0x24,METER_REQUEST));
+   byte[] status=readFor(in,socket,108,5000,deadline,"контрольный статус 0x24 перед записью");check(status);
+   log(logger,"Подготовка сеанса записи: статус 108 байт, CRC OK; можно отправлять команду");
+   return new WriteSession(socket,before);
+  }catch(IOException|RuntimeException error){try{socket.close();}catch(IOException ignored){}throw error;}
+ }
+
+ /** A single-owner channel session. Meter reads and writes share the same ordered stream. */
+ static final class LiveChannels implements AutoCloseable {
+  private final WriteSession link;
+  private byte[] confirmed;
+  private boolean closed;
+
+  LiveChannels(Connect connect,Log logger)throws IOException{
+   link=openWriteSession(connect,logger,2500,2500,2000,6000,6500);
+   confirmed=link.snapshot;
+  }
+
+  byte[] snapshot()throws IOException{
+   requireOpen();
+   return confirmed.clone();
+  }
+
+  MeterReading poll()throws IOException{
+   requireOpen();
+   try{
+    send(link.output,frame(0x24,METER_REQUEST));
+    return MeterReading.decode(readFor(link.input,link.socket,108,METER_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"индикаторы уровня"));
+   }catch(IOException error){throw closeOnFailure(error);}
+  }
+
+  String[] presets(Log logger)throws IOException{
+   requireOpen();
+   try{return readPresetNames(link.socket,logger,PRESET_READY_TIMEOUT_MS,PRESET_DATA_TIMEOUT_MS);}
+   catch(IOException error){throw closeOnFailure(error);}
+  }
+
+  byte[] apply(ChannelChanges changes)throws IOException{
+   requireOpen();
+   if(changes.base!=confirmed)throw new IOException("Настройки изменились после подготовки команды");
+   if(changes.packets.isEmpty())return snapshot();
+   try{
+    for(ChannelPacket packet:changes.packets){
+     if(packet.header!=null){
+      send(link.output,packet.header);
+      if(readFor(link.input,link.socket,1,PRESET_READY_TIMEOUT_MS,Long.MAX_VALUE,"готовность к записи канала")[0]!=1)
+       throw new IOException("A8 не готов принять параметры канала");
+     }
+     send(link.output,packet.payload);
+     int size=packet.sequence<0?1:2;
+     byte[] reply=readFor(link.input,link.socket,size,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"подтверждение записи канала");
+     boolean accepted=packet.sequence<0?reply[0]==1:WritePreview.ackMatches(reply,packet.sequence);
+     if(!accepted)throw new IOException("A8 не подтвердил запись параметра канала");
+    }
+   }catch(IOException error){throw closeOnFailure(error);}
+   confirmed=changes.expected.clone();
+   return snapshot();
+  }
+
+  ChannelChanges edit()throws IOException{
+   requireOpen();
+   return new ChannelChanges(confirmed);
+  }
+
+  private void requireOpen()throws IOException{
+   if(closed)throw new IOException("Сеанс закрыт, требуется обновить настройки");
+  }
+
+  private IOException closeOnFailure(IOException error){
+   try{close();}catch(IOException closeError){error.addSuppressed(closeError);}
+   return error;
+  }
+
+  @Override public void close()throws IOException{
+   if(!closed){closed=true;link.close();}
+  }
+ }
+
+ private static final class ChannelPacket {
+  final byte[] header,payload;
+  final int sequence;
+  ChannelPacket(byte[] header,byte[] payload,int sequence){
+   this.header=header;this.payload=payload;this.sequence=sequence;
+  }
+ }
+
+ enum Recovery { COMPLETE, RETRYABLE, CONFLICT }
+
+ /** Validates and prepares all edits before the first packet is sent. */
+ static final class ChannelChanges {
+  private final byte[] base,expected;
+  private final List<ChannelPacket> packets=new ArrayList<>();
+  private int nextSequence=0x0a;
+
+  private ChannelChanges(byte[] base){this.base=base;expected=base.clone();}
+
+  Recovery recover(byte[] actual){
+   if(Arrays.equals(expected,actual))return Recovery.COMPLETE;
+   if(actual.length!=base.length)return Recovery.CONFLICT;
+   for(int i=0;i<actual.length;i++)
+    if(actual[i]!=base[i]&&actual[i]!=expected[i])return Recovery.CONFLICT;
+   return Recovery.RETRYABLE;
+  }
+
+  void mute(int channel,boolean muted)throws IOException{
+   checkChannel(channel);
+   Snapshot.Channel selected=Snapshot.channels(expected)[channel];
+   if(selected.isMuted()==muted)return;
+   int sequence=sequence();
+   byte[] packet=selected.inverted?polarityPacket(channel,muted,true,sequence):mutePacket(channel,muted?0:1,sequence);
+   scalar(packet);
+   expected[Snapshot.muteOffset(channel)]=(byte)(muted?0:selected.inverted?255:1);
+  }
+
+  void polarity(int channel,boolean inverted)throws IOException{
+   checkChannel(channel);
+   Snapshot.Channel selected=Snapshot.channels(expected)[channel];
+   if(selected.inverted==inverted)return;
+   byte[] packet=polarityPacket(channel,selected.isMuted(),inverted,sequence());
+   scalar(packet);
+   int offset=Snapshot.muteOffset(channel);
+   expected[offset]=packet[14];
+   expected[offset+4]=packet[18];
+  }
+
+  void gain(int channel,double db)throws IOException{
+   checkChannel(channel);
+   long raw=channelGainRaw(db);
+   if(Snapshot.scalarValue(expected,channel,Snapshot.Scalar.GAIN)==raw)return;
+   int sequence=sequence();
+   byte[] packet=scalarPacket(channel,Snapshot.gainOffset(channel)+2,Snapshot.gainAddress(channel),0x10,raw,sequence);
+   scalar(packet);
+   putScalar(Snapshot.scalarOffset(expected,channel,Snapshot.Scalar.GAIN),packet);
+  }
+
+  void delay(int channel,int samples)throws IOException{
+   if(channel<0||channel>=16||samples<0||samples>980)throw new IllegalArgumentException("Задержка: 0–10,208 мс");
+   if(Snapshot.scalarValue(expected,channel,Snapshot.Scalar.DELAY)==samples)return;
+   int address=Snapshot.channels(expected)[channel].delayAddress;
+   byte[] packet=scalarPacket(channel,Snapshot.gainOffset(channel)+12,address,4,samples,sequence());
+   scalar(packet);
+   putScalar(Snapshot.scalarOffset(expected,channel,Snapshot.Scalar.DELAY),packet);
+  }
+
+  void equalizer(int channel,PeqEdit edit)throws IOException{
+   byte[] packet=edit.packet(channel);
+   Snapshot.EqBand[] bands=Snapshot.channels(expected)[channel].eqBands;
+   if(edit.band>bands.length||!Snapshot.supportsLivePeq(channel,bands[edit.band-1]))throw new IOException("Тип полосы не распознан");
+   byte[] updated=expected.clone();
+   PeqPreview.applyPacket(updated,packet);
+   if(Snapshot.samePeqBand(expected,updated,channel,edit.band))return;
+   block(PeqPreview.header(),packet);
+   PeqPreview.applyPacket(expected,packet);
+  }
+
+  void mixer(int channel,long[] levels)throws IOException{
+   long[] previous=Snapshot.mixerLevels(expected,channel);
+   if(previous.length!=8||levels.length!=8)throw new IOException("Формат матрицы микширования не распознан");
+   long minimum=Snapshot.encode(MIXER_MIN_DB);
+   int offset=Snapshot.mixerOffset(expected,channel);
+   for(int route=0;route<levels.length;route++){
+    long value=levels[route];
+    if(previous[route]==value)continue;
+    if(value!=0&&(value<minimum||value>0x01000000L))throw new IllegalArgumentException("Уровень маршрута: −40…0 дБ");
+   }
+   for(int route=0;route<levels.length;route++){
+    if(previous[route]==levels[route])continue;
+    byte[] packet=mixerPacket(channel,route,levels[route],sequence());
+    scalar(packet);
+    putScalar(offset+4*route,packet);
+   }
+  }
+
+  void filter(int channel,boolean highPass,boolean enabled,double hz,int family,int order)throws IOException{
+   if(!OutputControl.filterSupported(expected,channel,highPass))throw new IOException("Тип среза не распознан");
+   byte[] packet=OutputControl.filter(channel,highPass,enabled,hz,family,order);
+   if(OutputControl.matchesFilter(expected,packet,channel,highPass))return;
+   block(OutputControl.filterHeader(),packet);
+   OutputControl.applyFilter(expected,packet);
+  }
+
+  void compressor(int channel,CompressorSettings settings){
+   byte[] packet=compressorPacket(expected,channel,settings);
+   int offset=compressorOffset(channel);
+   if(Arrays.equals(Arrays.copyOfRange(expected,offset,offset+COMPRESSOR_SIZE),Arrays.copyOfRange(packet,7,7+COMPRESSOR_SIZE)))return;
+   block(compressorHeader(),packet);
+   System.arraycopy(packet,7,expected,offset,COMPRESSOR_SIZE);
+  }
+
+  void compressorTime(int channel,double[] timing)throws IOException{
+   byte[][] commands=compressorTimingPackets(expected,channel,timing);
+   int offset=compressorTimingOffset(channel);
+   for(int i=0;i<commands.length;i++){
+    byte[] packet=commands[i];
+    if(packet==null)continue;
+    packet[6]=(byte)sequence();
+    scalar(commandFrame(0x29,Arrays.copyOfRange(packet,6,packet.length)));
+    System.arraycopy(packet,14,expected,offset+(i==0?2:16),i==0?12:6);
+   }
+  }
+
+  void rename(int channel,String name)throws IOException{
+   byte[] packet=channelNamePacket(channel,name);
+   int offset=Snapshot.channelNameOffset(expected,channel);
+   if(Snapshot.name(expected,offset,32).equals(Snapshot.name(packet,6,32)))return;
+   block(commandFrame(0x47,new byte[]{0x22,0,0,0,0x22,0}),packet);
+   System.arraycopy(packet,6,expected,offset,32);
+  }
+
+  void digitalInput(boolean coaxial)throws IOException{
+   int current=Protocol.digitalInput(expected),desired=coaxial?1:0;
+   if(current<0)throw new IOException("Формат источника IN5/6 не распознан");
+   if(current==desired)return;
+   packets.add(new ChannelPacket(null,digitalInputPacket(coaxial),-1));
+   expected[DIGITAL_INPUT_OFFSET]=(byte)desired;
+  }
+
+  private void scalar(byte[] packet){packets.add(new ChannelPacket(null,packet,packet[6]&255));}
+  private void block(byte[] header,byte[] packet){packets.add(new ChannelPacket(header,packet,-1));}
+  private void putScalar(int offset,byte[] packet){System.arraycopy(packet,14,expected,offset,4);}
+
+  private int sequence(){int value=nextSequence;nextSequence=(nextSequence+1)&255;return value;}
+
+  private static void checkChannel(int channel){
+   if(channel<0||channel>=18)throw new IllegalArgumentException("Некорректный канал");
+  }
+ }
+
  // Match the phone experiment: identify on one socket, read on a fresh socket.
+ static final long IN1_GAIN_275=0x015f599aL, IN1_GAIN_300=0x01699c10L;
+
+ static boolean matchesIn1Gain(long value,long target){
+  return value==target||(target==IN1_GAIN_300&&value==0x01699c0fL);
+ }
+ static String gainLabel(long raw){
+  return String.format(Locale.ROOT,"%.2f дБ (0x%08x)",20*Math.log10(raw/16777216.0),raw);
+ }
+ /** Writes only the two IN1 values verified on an A8, with independent readback. */
+ public static byte[] setVerifiedIn1Gain(Connect connect,long target,Log logger)throws IOException{
+  return setVerifiedIn1Gain(connect,null,target,logger);
+ }
+
+ static byte[] setVerifiedIn1Gain(Connect connect,byte[] displayed,long target,Log logger)throws IOException{
+  if(target!=IN1_GAIN_275&&target!=IN1_GAIN_300)throw new IllegalArgumentException("Unverified IN1 gain");
+  byte[] before;
+  try(WriteSession session=openWriteSession(connect,logger)){
+   before=session.snapshot;long previous=Snapshot.channels(before)[0].gainRaw;
+   if(displayed!=null){
+    requireSameSlot(displayed,before);
+    if(previous!=Snapshot.channels(displayed)[0].gainRaw)throw new IOException("Усиление входа 1 изменилось. Считай настройки снова.");
+   }
+   log(logger,"Gain IN1 до: "+gainLabel(previous)+"; цель: "+gainLabel(target));
+   if(matchesIn1Gain(previous,target)){log(logger,"ИТОГ: уже установлено, запись не требовалась");return before;}
+   if(previous!=IN1_GAIN_275&&!matchesIn1Gain(previous,IN1_GAIN_300))throw new IOException("Текущий Gain IN1 вне проверенной пары +2,75 / +3,00 дБ. Запись не выполнялась.");
+   int sequence=0x0a;byte[] packet=WritePreview.raw(WritePreview.Parameter.IN1_GAIN,sequence,target);send(session.output,packet);
+   try{byte[] reply=readFor(session.input,session.socket,2,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ на запись Gain IN1");log(logger,"Ответ на команду: "+hex(reply)+(WritePreview.ackMatches(reply,sequence)?" (ACK)":" (неожиданный ответ)"));}
+   catch(IOException error){log(logger,"Ответ на запись Gain IN1 недоступен: "+error.getMessage());}
+  }
+  byte[] after;
+  try{
+   after=download(connect,logger);long observed=Snapshot.channels(after)[0].gainRaw;log(logger,"Gain IN1 после: "+gainLabel(observed));
+   if(before[0]!=after[0]||before[1]!=after[1])throw new IOException("Активный пресет изменился");
+   if(!matchesIn1Gain(observed,target))throw new IOException(observed==Snapshot.channels(before)[0].gainRaw?"Значение не изменилось":"Получено другое значение Gain IN1");
+   int other=0;for(int i=0;i<before.length;i++)if((i<130||i>=134)&&before[i]!=after[i])other++;
+   log(logger,"ИТОГ: изменение Gain IN1 подтверждено повторным чтением; отличий вне поля Gain: "+other);
+  }catch(IOException error){throw new IOException("Запись Gain IN1 не подтверждена. Считай настройки повторно. "+error.getMessage(),error);}
+  return after;
+ }
+static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int number,double hz,double q,double db,Log logger)throws IOException{
+  return setVerifiedPeq(connect,displayed,channel,number,hz,q,db,false,logger);
+ }
+
+ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int number,double hz,double q,double db,boolean bypass,Log logger)throws IOException{
+  return setVerifiedPeqBands(connect,displayed,channel,Collections.singletonList(new PeqEdit(number,hz,q,db,PeqPreview.Type.PEQ,bypass)),logger);
+ }
+
+ static final class PeqEdit {
+  final int band;
+  final double hz,q,db;
+  final PeqPreview.Type type;
+  final boolean bypass;
+  PeqEdit(int band,double hz,double q,double db,PeqPreview.Type type,boolean bypass){
+   this.band=band;this.hz=hz;this.q=q;this.db=db;this.type=type;this.bypass=bypass;
+  }
+  byte[] packet(int channel){return PeqPreview.bandPayload(channel,band,hz,q,db,type,bypass);}
+ }
+
+ static byte[] setVerifiedPeqBands(Connect connect,byte[] displayed,int channel,List<PeqEdit> edits,Log logger)throws IOException{
+  if(channel<0||channel>=16)throw new IllegalArgumentException("Для этого канала запись EQ недоступна");
+  if(edits.isEmpty())return displayed;
+  byte[][] packets=new byte[channel<8?10:15][];
+  for(PeqEdit edit:edits){
+   byte[] packet=edit.packet(channel);
+   if(packets[edit.band-1]!=null)throw new IllegalArgumentException("Полоса EQ повторяется");
+   packets[edit.band-1]=packet;
+  }
+  byte[] expected;
+  try(WriteSession session=openWriteSession(connect,logger)){
+   byte[] before=session.snapshot;
+   requireSameSlot(displayed,before);
+   Snapshot.EqBand[] bands=Snapshot.channels(before)[channel].eqBands;
+   expected=before.clone();
+   for(int i=0;i<packets.length;i++){
+    if(packets[i]==null)continue;
+    if(i>=bands.length||!Snapshot.supportsLivePeq(channel,bands[i]))throw new IOException("Тип полосы "+(i+1)+" не распознан");
+    if(!Snapshot.samePeqBand(before,displayed,channel,i+1))throw new IOException("Полоса "+(i+1)+" изменилась. Обнови настройки.");
+    PeqPreview.applyPacket(expected,packets[i]);
+    if(Snapshot.samePeqBand(before,expected,channel,i+1))packets[i]=null;
+   }
+   if(Arrays.equals(expected,before))return before;
+   for(byte[] packet:packets){
+    if(packet==null)continue;
+    send(session.output,PeqPreview.header());
+    byte[] ready=readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность к записи EQ");
+    if(ready[0]!=1)throw new IOException("A8 не готов к записи EQ: "+hex(ready));
+    send(session.output,packet);
+    try{log(logger,"EQ: ответ "+hex(readFor(session.input,session.socket,1,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ на запись EQ")));}
+    catch(IOException error){log(logger,"EQ: ответ недоступен, проверяем чтением");}
+   }
+  }
+  byte[] after=download(connect,logger);
+  if(!Arrays.equals(expected,after))throw new IOException("Повторное чтение не подтвердило настройки EQ");
+  log(logger,"EQ: изменения подтверждены повторным чтением");
+  return after;
+ }
+
+ static byte[] switchPreset(Connect connect,byte[] displayed,int slot,Log logger)throws IOException{
+  if(slot<1||slot>10)throw new IllegalArgumentException("Слот должен быть от 1 до 10");
+  try(WriteSession session=openWriteSession(connect,logger)){
+   requireSameSlot(displayed,session.snapshot);
+   if(activeSlot(session.snapshot)==slot)return session.snapshot;
+   byte[] snapshot=transferSettings(session.socket,null,logger,SETTINGS_HEADER_TIMEOUT_MS,
+    SETTINGS_BLOCK_TIMEOUT_MS,deadlineAfter(SETTINGS_TOTAL_TIMEOUT_MS),0x45,new byte[]{(byte)slot});
+   Snapshot.channels(snapshot);
+   if(activeSlot(snapshot)!=slot)throw new IOException("A8 вернул другой активный слот");
+   return snapshot;
+  }
+ }
+
+ static byte[] exportPresets(Connect connect, byte[] displayed, Log logger)throws IOException{
+  String[] names=presets(connect,logger);
+  byte[][] results=new byte[PresetArchive.SLOT_COUNT][];
+  long deadline=deadlineAfter(150000);
+  try(WriteSession session=openWriteSession(connect,logger)){
+   requireSameSlot(displayed,session.snapshot);
+   for(int i=0;i<results.length;i++){
+    int slot=i+1;
+    log(logger,"Экспорт пресета "+slot+" из "+results.length);
+    byte[] result=transferSettings(session.socket,null,logger,SETTINGS_HEADER_TIMEOUT_MS,
+     SETTINGS_BLOCK_TIMEOUT_MS,earlier(deadline,deadlineAfter(SETTINGS_TOTAL_TIMEOUT_MS)),0x41,new byte[]{(byte)slot,0});
+    requireSameSlot(session.snapshot,result);
+    if(!Snapshot.name(result,2,32).equals(names[i].trim()))
+     throw new IOException("Имя пресета "+slot+" в снимке отличается от списка");
+    results[i]=result;
+   }
+  }
+  if(!Arrays.equals(names,presets(connect,logger)))throw new IOException("Список пресетов изменился во время экспорта");
+  return PresetArchive.encode(results);
+ }
+
+ static byte[] storedPresetHeader(int slot){
+  if(slot<2||slot>PresetArchive.SLOT_COUNT)throw new IllegalArgumentException("Для записи доступны слоты 2–10");
+  int storedSize=SIZE+2;
+  return commandFrame(0x40,new byte[]{(byte)storedSize,(byte)(storedSize>>>8),0,0,(byte)slot,0});
+ }
+
+ static byte[] restorePreset(Connect connect,byte[] displayed,int slot,String previousName,byte[] imported,File backupDir,Log logger)throws IOException{
+  byte[] header=storedPresetHeader(slot);
+  Snapshot.channels(imported);
+  if(activeSlot(displayed)==slot)throw new IOException("Сначала выбери другой активный пресет");
+  byte[] before, activeBefore;
+  long deadline=deadlineAfter(150000);
+  try(WriteSession session=openWriteSession(connect,logger)){
+   requireSameSlot(displayed,session.snapshot);
+   activeBefore=session.snapshot;
+   before=transferSettings(session.socket,null,logger,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,
+    earlier(deadline,deadlineAfter(SETTINGS_TOTAL_TIMEOUT_MS)),0x41,new byte[]{(byte)slot,0});
+   requireSameSlot(session.snapshot,before);
+   Snapshot.channels(before);
+   if(!Snapshot.name(before,2,32).equals(previousName.trim()))
+    throw new IOException("Содержимое или имя целевого слота изменилось. Считай настройки снова.");
+   if(Arrays.equals(Arrays.copyOfRange(before,2,SIZE),Arrays.copyOfRange(imported,2,SIZE)))return before;
+   backupPreset(before,"slot-"+slot,backupDir,logger);
+   uploadPreset(session,header,imported,deadline,logger);
+  }
+  try(WriteSession session=openWriteSession(connect,logger)){
+   requireSameSlot(displayed,session.snapshot);
+   if(!Arrays.equals(activeBefore,session.snapshot))throw new IOException("Изменились активные настройки A8");
+   byte[] after=transferSettings(session.socket,null,logger,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,
+    earlier(deadline,deadlineAfter(SETTINGS_TOTAL_TIMEOUT_MS)),0x41,new byte[]{(byte)slot,0});
+   requireSameSlot(before,after);
+   if(!Arrays.equals(Arrays.copyOfRange(after,2,SIZE),Arrays.copyOfRange(imported,2,SIZE)))
+    throw new IOException("Содержимое сохранённого слота не совпало с файлом");
+   return after;
+  }
+ }
+
+ static byte[] activePresetHeader(){
+  int size=SIZE+2;
+  return commandFrame(0x48,new byte[]{(byte)size,(byte)(size>>>8),0,0});
+ }
+
+ static byte[] restoreActivePreset(Connect connect,byte[] displayed,byte[] imported,File backupDir,Log logger)throws IOException{
+  Snapshot.channels(imported);
+  long deadline=deadlineAfter(150000);
+  try(WriteSession session=openWriteSession(connect,logger)){
+   if(!Arrays.equals(displayed,session.snapshot))
+    throw new IOException("Активные настройки изменились. Считай их повторно перед восстановлением.");
+   if(Arrays.equals(Arrays.copyOfRange(displayed,2,SIZE),Arrays.copyOfRange(imported,2,SIZE)))return session.snapshot;
+   backupPreset(session.snapshot,"active",backupDir,logger);
+   uploadPreset(session,activePresetHeader(),imported,deadline,logger);
+  }
+  byte[] after=download(connect,logger);
+  requireSameSlot(displayed,after);
+  if(!Arrays.equals(Arrays.copyOfRange(after,2,SIZE),Arrays.copyOfRange(imported,2,SIZE)))
+   throw new IOException("Активные настройки не совпали с файлом после записи");
+  return after;
+ }
+
+ private static void backupPreset(byte[] snapshot,String label,File directory,Log logger)throws IOException{
+  File backup=File.createTempFile("KonturA8-"+label+"-", ".asw",directory);
+  try(FileOutputStream file=new FileOutputStream(backup)){
+   file.write(snapshot,2,SIZE-2);
+   file.getFD().sync();
+  }catch(IOException error){
+   if(!backup.delete())log(logger,"Неполная резервная копия: "+backup.getName());
+   throw error;
+  }
+  log(logger,"Резервная копия: "+backup.getName());
+ }
+
+ private static void uploadPreset(WriteSession session,byte[] header,byte[] imported,long deadline,Log logger)throws IOException{
+  send(session.output,header);
+  byte[] ready=readFor(session.input,session.socket,1,5000,deadline,"готовность к записи слота");
+  if(ready[0]==2){
+   send(session.output,header);
+   ready=readFor(session.input,session.socket,1,5000,deadline,"повтор готовности к записи слота");
+  }
+  if(ready[0]!=1)throw new IOException("A8 не готов принять сохранённый пресет");
+  byte[] payload=new byte[SIZE+2];
+  payload[0]=(byte)payload.length;payload[1]=(byte)(payload.length>>>8);
+  System.arraycopy(imported,2,payload,4,SIZE-2);
+  for(int offset=0,block=0;offset<payload.length;offset+=BLOCK,block++){
+   int size=Math.min(BLOCK,payload.length-offset);
+   byte[] packet=new byte[size+6];
+   packet[4]=(byte)block;
+   System.arraycopy(payload,offset,packet,6,size);
+   long checksum=crc(packet,4);
+   for(int i=0;i<4;i++)packet[i]=(byte)(checksum>>>(i*8));
+   send(session.output,packet);
+   if(readFor(session.input,session.socket,1,5000,deadline,"ACK блока "+block)[0]!=1)
+    throw new IOException("A8 не подтвердил блок "+block);
+  }
+  log(logger,"A8 подтвердил приём 30 блоков");
+ }
+
+ static byte[] presetNameHeader(int slot){
+  if(slot<1||slot>PresetArchive.SLOT_COUNT)throw new IllegalArgumentException("Некорректный слот пресета");
+  return commandFrame(0x44,new byte[]{0x20,0,0,0,(byte)slot,0});
+ }
+
+ static byte[] presetNamePacket(String name){
+  byte[] packet=new byte[36];
+  byte[] encoded=encodeName(name);
+  System.arraycopy(encoded,0,packet,4,encoded.length);
+  stampPayload(packet);
+  return packet;
+ }
+
+ static String[] renamePreset(Connect connect,byte[] displayed,String[] displayedNames,int slot,String name,Log logger)throws IOException{
+  byte[] header=presetNameHeader(slot), packet=presetNamePacket(name);
+  String[] names=presets(connect,logger);
+  if(!Arrays.equals(names,displayedNames))throw new IOException("Список пресетов изменился. Считай настройки снова.");
+  String expected=Snapshot.name(packet,4,32);
+  try(WriteSession session=openWriteSession(connect,logger)){
+   requireSameSlot(displayed,session.snapshot);
+   if(names[slot-1].equals(expected))return names;
+   send(session.output,header);
+   if(readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность к записи имени пресета")[0]!=1)
+    throw new IOException("A8 не готов принять имя пресета");
+   send(session.output,packet);
+   try{log(logger,"Имя пресета: ответ "+hex(readFor(session.input,session.socket,1,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ на запись имени пресета")));}
+   catch(IOException error){log(logger,"Имя пресета: проверим результат повторным чтением");}
+  }
+  String[] after=presets(connect,logger);
+  names[slot-1]=expected;
+  if(!Arrays.equals(names,after))throw new IOException("Новое имя пресета не подтверждено или изменились другие слоты");
+  return after;
+ }
+
+ static int activeSlot(byte[] snapshot){
+  return Snapshot.u(snapshot,0)|(Snapshot.u(snapshot,1)<<8);
+ }
+
+ private static final int DIGITAL_INPUT_OFFSET=65;
+
+ static int digitalInput(byte[] snapshot){
+  if(snapshot.length!=SIZE)return -1;
+  int source=Snapshot.u(snapshot,DIGITAL_INPUT_OFFSET);
+  return source<=1?source:-1;
+ }
+
+ static byte[] digitalInputPacket(boolean coaxial){
+  return commandFrame(0x70,new byte[]{0x0d,0x3f,0,(byte)(coaxial?1:0),0,0,1,(byte)255,(byte)255,(byte)255});
+ }
+
+ static byte[] setVerifiedDigitalInput(Connect connect,byte[] displayed,boolean coaxial,Log logger)throws IOException{
+  int previous=digitalInput(displayed),target=coaxial?1:0;
+  if(previous<0)throw new IOException("Формат источника IN5/6 не распознан");
+  byte[] before;
+  try(WriteSession session=openWriteSession(connect,logger)){
+   before=session.snapshot;
+   requireSameSlot(displayed,before);
+   if(digitalInput(before)!=previous)throw new IOException("Источник IN5/6 изменился. Считай настройки снова.");
+   if(previous==target)return before;
+   send(session.output,digitalInputPacket(coaxial));
+   try{log(logger,"Источник IN5/6: ответ "+hex(readFor(session.input,session.socket,1,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ на выбор источника")));}
+   catch(IOException error){log(logger,"Источник IN5/6: проверим результат повторным чтением");}
+  }
+  byte[] after=download(connect,logger);
+  requireSameSlot(before,after);
+  if(digitalInput(after)!=target)throw new IOException("Источник IN5/6 не подтверждён повторным чтением");
+  requireOnlyRange(before,after,DIGITAL_INPUT_OFFSET,1,"Источник IN5/6");
+  return after;
+ }
+
+ static byte[] mixerPacket(int input,boolean enabled,int sequence){
+  return mixerPacket(8,input,enabled?0x01000000L:0L,sequence);
+ }
+
+ static byte[] mixerPacket(int output,int input,long raw,int sequence){
+  if(output<8||output>=18||input<0||input>=8)throw new IllegalArgumentException("Некорректный маршрут");
+  return scalarPacket(output,Snapshot.mixerRecord(output)+4+4*input,Snapshot.mixerAddress(output)+input,7,raw,sequence);
+ }
+
+ private static int wireChannel(int channel){return channel<8?channel:0x80+channel-8;}
+
+ private static byte[] scalarPacket(int channel,int object,int address,int type,long raw,int sequence){
+  if(sequence<0||sequence>255||raw<0||raw>0xffffffffL)throw new IllegalArgumentException("Некорректное значение");
+  return commandFrame(0x29,new byte[]{(byte)sequence,0x0a,(byte)object,(byte)(object>>>8),4,0,
+   (byte)(address>>>8),(byte)address,(byte)(raw>>>24),(byte)(raw>>>16),(byte)(raw>>>8),(byte)raw,(byte)type,(byte)wireChannel(channel)});
+ }
+
+ static byte[] setMixerRoute(Connect connect,byte[] displayed,int input,boolean enabled,Log logger)throws IOException{
+  long[] desired=Snapshot.mixerLevels(displayed,8);
+  if(desired.length!=8)throw new IOException("Формат матрицы микширования не распознан");
+  desired[input]=enabled?0x01000000L:0L;
+  return setMixerLevels(connect,displayed,8,desired,logger);
+ }
+
+ static final double MIXER_MIN_DB=-40;
+
+ static byte[] setMixerLevels(Connect connect,byte[] displayed,int output,long[] desired,Log logger)throws IOException{
+  long[] previous=Snapshot.mixerLevels(displayed,output);
+  if(previous.length!=8||desired.length!=8)throw new IOException("Формат матрицы микширования не распознан");
+  long minLevel=Snapshot.encode(MIXER_MIN_DB);
+  for(int i=0;i<desired.length;i++)if(previous[i]!=desired[i]&&desired[i]!=0&&(desired[i]<minLevel||desired[i]>0x01000000L))
+   throw new IllegalArgumentException("Уровень маршрута: −40…0 дБ");
+  byte[] before;
+  try(WriteSession session=openWriteSession(connect,logger)){
+   before=session.snapshot;
+   requireSameSlot(displayed,before);
+   if(!Arrays.equals(Snapshot.mixerLevels(before,output),previous))throw new IOException("Микшер изменился. Считай настройки снова.");
+   if(Arrays.equals(previous,desired))return before;
+   int sequence=0x0a;
+   for(int input=0;input<desired.length;input++){
+    if(previous[input]==desired[input])continue;
+    send(session.output,mixerPacket(output,input,desired[input],sequence++));
+    try{log(logger,"Микшер: ответ "+hex(readFor(session.input,session.socket,2,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ микшера")));}
+    catch(IOException error){log(logger,"Микшер: проверим результат повторным чтением");}
+   }
+  }
+  byte[] after=download(connect,logger);
+  requireSameSlot(before,after);
+  if(!Arrays.equals(Snapshot.mixerLevels(after,output),desired))throw new IOException("Маршруты не подтверждены повторным чтением");
+  requireOnlyRange(before,after,Snapshot.mixerOffset(before,output),32,"Микшер");
+  return after;
+ }
+
+ static byte[] channelNamePacket(int channel,String name){
+  if(channel<0||channel>=18)throw new IllegalArgumentException("Некорректный канал");
+  int object=Snapshot.nameOffset(channel)-2;
+  byte[] encoded=encodeName(name);
+  byte[] packet=new byte[38];
+  packet[4]=(byte)object;packet[5]=(byte)(object>>>8);
+  System.arraycopy(encoded,0,packet,6,encoded.length);
+  stampPayload(packet);
+  return packet;
+ }
+
+ private static byte[] encodeName(String name){
+  String checked=name.trim();
+  java.nio.charset.Charset charset=java.nio.charset.Charset.forName("windows-1251");
+  if(checked.isEmpty()||!charset.newEncoder().canEncode(checked))throw new IllegalArgumentException("Введи имя в кодировке Windows-1251");
+  for(int i=0;i<checked.length();i++)if(Character.isISOControl(checked.charAt(i)))throw new IllegalArgumentException("Имя содержит управляющий символ");
+  byte[] encoded=checked.getBytes(charset);
+  if(encoded.length>32)throw new IllegalArgumentException("Имя должно занимать до 32 байт");
+  return encoded;
+ }
+
+ private static void stampPayload(byte[] packet){
+  long checksum=crc(packet,4);
+  for(int i=0;i<4;i++)packet[i]=(byte)(checksum>>>(i*8));
+ }
+
+ static byte[] renameChannel(Connect connect,byte[] displayed,int channel,String name,Log logger)throws IOException{
+  byte[] packet=channelNamePacket(channel,name);
+  int offset=Snapshot.channelNameOffset(displayed,channel);
+  byte[] before;
+  try(WriteSession session=openWriteSession(connect,logger)){
+   before=session.snapshot;
+   requireSameSlot(displayed,before);
+   Snapshot.channelNameOffset(before,channel);
+   for(int i=offset;i<offset+32;i++)if(displayed[i]!=before[i])throw new IOException("Имя изменилось. Считай настройки снова.");
+   if(Snapshot.name(before,offset,32).equals(Snapshot.name(packet,6,32)))return before;
+   send(session.output,commandFrame(0x47,new byte[]{0x22,0,0,0,0x22,0}));
+   if(readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность к записи имени")[0]!=1)
+    throw new IOException("A8 не готов принять имя");
+   send(session.output,packet);
+   try{log(logger,"Имя канала: ответ "+hex(readFor(session.input,session.socket,1,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ на запись имени")));}
+   catch(IOException error){log(logger,"Имя канала: проверим результат повторным чтением");}
+  }
+  byte[] after=download(connect,logger);
+  requireSameSlot(before,after);
+  Snapshot.channelNameOffset(after,channel);
+  if(!Snapshot.name(after,offset,32).equals(Snapshot.name(packet,6,32)))throw new IOException("Имя не подтверждено повторным чтением");
+  requireOnlyRange(before,after,offset,32,"Имя канала");
+  return after;
+ }
+
+ static byte[] polarityPacket(int channel,boolean muted,boolean inverted,int sequence){
+  byte[] packet=mutePacket(channel,0,sequence);
+  packet[6]=(byte)sequence;
+  packet[7]=0x0b;
+  packet[10]=5;
+  packet[14]=(byte)(muted?0:inverted?255:1);
+  packet[18]=(byte)(inverted?1:0);
+  packet[20]=packet[19];
+  packet[19]=0x12;
+  return commandFrame(0x29,Arrays.copyOfRange(packet,6,packet.length));
+ }
+
+ static byte[] mutePacket(int channel,int raw,int sequence){
+  if(channel<0||channel>=18||raw<0||raw>1)throw new IllegalArgumentException("Некорректный Mute");
+  return scalarPacket(channel,Snapshot.muteOffset(channel)-2,Snapshot.muteAddress(channel),0x11,(long)raw<<24,sequence);
+ }
+
+ static byte[] setVerifiedMute(Connect connect,byte[] displayed,int channel,int value,Log logger)throws IOException{
+  if(value<0||value>1)throw new IllegalArgumentException("Некорректное значение Mute");
+  Snapshot.Channel selected=Snapshot.channels(displayed)[channel];
+  return setVerifiedMuteAndPolarity(connect,displayed,channel,value==0,selected.inverted,false,logger);
+ }
+
+ static byte[] setVerifiedPolarity(Connect connect,byte[] displayed,int channel,boolean inverted,Log logger)throws IOException{
+  Snapshot.Channel selected=Snapshot.channels(displayed)[channel];
+  return setVerifiedMuteAndPolarity(connect,displayed,channel,selected.isMuted(),inverted,true,logger);
+ }
+
+ private static byte[] setVerifiedMuteAndPolarity(Connect connect,byte[] displayed,int channel,boolean muted,boolean inverted,boolean writePolarity,Log logger)throws IOException{
+  int raw=muted?0:inverted?255:1;
+  byte[] packet;
+  if(writePolarity||inverted)packet=polarityPacket(channel,muted,inverted,0x0a);
+  else packet=mutePacket(channel,raw,0x10);
+  Snapshot.channels(displayed);
+  int offset=Snapshot.muteOffset(channel);
+  String label=writePolarity?"Полярность":"Mute";
+  byte[] before;
+  try(WriteSession session=openWriteSession(connect,logger)){
+   before=session.snapshot;
+   requireSameSlot(displayed,before);
+   Snapshot.channels(before);
+   for(int i=offset;i<offset+5;i++)if(before[i]!=displayed[i])throw new IOException("Mute или полярность изменились. Считай настройки снова.");
+   if(Snapshot.u(before,offset+4)>1||before[offset+1]!=0||before[offset+2]!=0||before[offset+3]!=0)
+    throw new IOException("Формат значения Mute и полярности не распознан");
+   if(Snapshot.u(before,offset)==raw&&Snapshot.u(before,offset+4)==(inverted?1:0))return before;
+   send(session.output,packet);
+   try{log(logger,label+": ответ "+hex(readFor(session.input,session.socket,2,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ на запись "+label)));}
+   catch(IOException error){log(logger,label+": проверим результат повторным чтением");}
+  }
+  byte[] after=download(connect,logger);
+  requireSameSlot(before,after);
+  Snapshot.channels(after);
+  if(Snapshot.u(after,offset)!=raw||Snapshot.u(after,offset+4)!=(inverted?1:0))
+   throw new IOException("Повторное чтение не подтвердило "+label);
+  byte[] expected=before.clone();
+  expected[offset]=(byte)raw;expected[offset+4]=(byte)(inverted?1:0);
+  if(!Arrays.equals(expected,after))throw new IOException(label+": замечены дополнительные изменения");
+  return after;
+ }
+
+ private static final int COMPRESSOR_SIZE=240, COMPRESSOR_TABLE=3, COMPRESSOR_POINTS=53;
+ private static final int COMPRESSOR_THRESHOLD=215, COMPRESSOR_RATIO=223, COMPRESSOR_KNEE=239;
+ private static final double COMPRESSOR_REFERENCE=Double.longBitsToDouble(0xc01070a3d70a3d6fL);
+
+ static final class CompressorSettings {
+  final double threshold,ratio;
+  final int knee;
+  CompressorSettings(double threshold,double ratio,int knee){
+   this.threshold=threshold;this.ratio=ratio;this.knee=knee;
+  }
+ }
+
+ private static int compressorOffset(int channel){return 5582+1279*(channel-8);}
+
+ private static boolean validCompressor(CompressorSettings settings){
+  return Double.isFinite(settings.threshold)&&settings.threshold>=-20&&settings.threshold<=20
+   &&Double.isFinite(settings.ratio)&&settings.ratio>=1&&settings.ratio<=16
+   &&settings.knee>=1&&settings.knee<=20;
+ }
+
+ private static long compressorCoefficient(double threshold,double ratio,int knee,int point){
+  double over=17.25+3*(point-52)-threshold;
+  double half=knee/2.0, slope=1.0/effectiveRatio(ratio)-1.0;
+  if(over<=-half)return 0x01000000L;
+  double gain=over>=half?slope*over:slope*(over+half)*(over+half)/(2*knee);
+  return Math.round(16777216.0*Math.pow(10,gain/20));
+ }
+
+ static double effectiveRatio(double ratio){return ratio==16?100:ratio;}
+
+ static int compressorTimingOffset(int channel){return compressorOffset(channel)+COMPRESSOR_SIZE;}
+
+ static int compressorTimingAddress(int channel){return 0x45bc+8*(channel-8);}
+
+ static double[] compressorTimes(byte[] source,int channel){
+  if(!OutputControl.supported(channel)||source.length!=SIZE)return new double[0];
+  int at=compressorTimingOffset(channel),address=compressorTimingAddress(channel);
+  if(Snapshot.id(source,at)!=address||Snapshot.id(source,at+14)!=address+2)return new double[0];
+  return new double[]{Snapshot.id(source,at+10)/10.0,Snapshot.id(source,at+12)/10.0,Snapshot.id(source,at+20)/10.0};
+ }
+
+ private static int timeTenths(double time,double min,double max){
+  if(!Double.isFinite(time)||time<min||time>max)throw new IllegalArgumentException("Время: "+min+"…"+max+" мс");
+  return (int)Math.round(time*10);
+ }
+
+ static long attackWord(int tenths){return Math.round(16777216.0*Math.expm1(10.0/(48*tenths)));}
+
+ static long releaseWord(int tenths){return Math.round(16777216.0*3*Math.PI/(1000*tenths));}
+
+ static byte[][] compressorTimingPackets(byte[] before,int channel,double[] requested)throws IOException{
+  double[] old=compressorTimes(before,channel);
+  if(old.length!=3||requested.length!=3)throw new IOException("Времена компрессора не распознаны");
+  int at=compressorTimingOffset(channel),address=compressorTimingAddress(channel);
+  byte[] combined=null,release=null;
+  if(requested[0]!=old[0]||requested[1]!=old[1]){
+   int attack=requested[0]==old[0]?Snapshot.id(before,at+10):timeTenths(requested[0],0.1,1000);
+   int hold=requested[1]==old[1]?Snapshot.id(before,at+12):timeTenths(requested[1],0.1,1000);
+   long gain=requested[0]==old[0]?Snapshot.value(before,at+2):attackWord(attack);
+   long samples=requested[1]==old[1]?Snapshot.value(before,at+6):Math.round(hold*9.6);
+   byte[] payload=new byte[20];
+   java.nio.ByteBuffer bytes=java.nio.ByteBuffer.wrap(payload);
+   payload[0]=0x0a;payload[1]=0x12;payload[2]=(byte)at;payload[3]=(byte)(at>>>8);payload[4]=8;
+   bytes.putShort(6,(short)address).putInt(8,(int)gain).putInt(12,(int)samples).putShort(16,(short)attack).putShort(18,(short)hold);
+   combined=commandFrame(0x29,payload);
+  }
+  if(requested[2]!=old[2]){
+   int tenths=timeTenths(requested[2],0.1,1000);
+   int object=at+14;
+   long raw=releaseWord(tenths);
+   release=commandFrame(0x29,new byte[]{0x0b,0x0c,(byte)object,(byte)(object>>>8),4,0,
+    (byte)((address+2)>>>8),(byte)(address+2),(byte)(raw>>>24),(byte)(raw>>>16),(byte)(raw>>>8),(byte)raw,(byte)(tenths>>>8),(byte)tenths});
+  }
+  return new byte[][]{combined,release};
+ }
+
+ static byte[] setCompressorTimes(Connect connect,byte[] displayed,int channel,double[] requested,Log logger)throws IOException{
+  byte[][] packets=compressorTimingPackets(displayed,channel,requested);
+  if(packets[0]==null&&packets[1]==null)return displayed;
+  int at=compressorTimingOffset(channel);
+  byte[] expected;
+  try(WriteSession session=openWriteSession(connect,logger)){
+   byte[] before=session.snapshot;
+   requireSameSlot(displayed,before);
+   for(int i=at;i<at+22;i++)if(displayed[i]!=before[i])throw new IOException("Времена изменились. Обнови настройки.");
+   expected=before.clone();
+   for(int i=0;i<packets.length;i++){
+    byte[] packet=packets[i];
+    if(packet==null)continue;
+    send(session.output,packet);
+    System.arraycopy(packet,14,expected,at+(i==0?2:16),i==0?12:6);
+    try{log(logger,"Времена: ответ "+hex(readFor(session.input,session.socket,2,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ компрессора")));}
+    catch(IOException error){log(logger,"Времена: проверим результат повторным чтением");}
+   }
+  }
+  byte[] after=download(connect,logger);
+  if(!Arrays.equals(expected,after))throw new IOException("Времена компрессора не подтверждены повторным чтением");
+  return after;
+ }
+
+ static CompressorSettings compressorSettings(byte[] snapshot,int channel){
+  if(snapshot.length!=SIZE||!OutputControl.supported(channel))return null;
+  int start=compressorOffset(channel);
+  if(Snapshot.id(snapshot,start+1)!=0x0550+57*(channel-8))return null;
+  java.nio.ByteBuffer data=java.nio.ByteBuffer.wrap(snapshot);
+  double raw=data.getDouble(start+COMPRESSOR_THRESHOLD);
+  double threshold=Math.round((20+(raw-COMPRESSOR_REFERENCE)/0.999)*100.0)/100.0;
+  double ratio=data.getDouble(start+COMPRESSOR_RATIO);
+  int knee=Snapshot.u(snapshot,start+COMPRESSOR_KNEE);
+  CompressorSettings result=new CompressorSettings(threshold,ratio,knee);
+  if(!Double.isFinite(raw)||!validCompressor(result)||data.getDouble(start+231)!=1.0)return null;
+  for(int point=0;point<COMPRESSOR_POINTS;point++){
+   long stored=Snapshot.value(snapshot,start+COMPRESSOR_TABLE+point*4);
+   if(Math.abs(stored-compressorCoefficient(raw,ratio,knee,point))>1)return null;
+  }
+  return result;
+ }
+
+ static byte[] compressorHeader(){
+  return commandFrame(0x21,new byte[]{(byte)243,0,0,0,(byte)243,0});
+ }
+
+ static byte[] compressorPacket(byte[] before,int channel,CompressorSettings setting){
+  CompressorSettings previous=compressorSettings(before,channel);
+  if(previous==null||!validCompressor(setting))
+   throw new IllegalArgumentException("Порог: −20…20 dBu, степень: 1…16, мягкость: 1…20");
+  int start=compressorOffset(channel),address=start+1;
+  byte[] payload=new byte[247];
+  payload[4]=(byte)address;payload[5]=(byte)(address>>>8);payload[6]=(byte)0xd4;
+  System.arraycopy(before,start,payload,7,COMPRESSOR_SIZE);
+  java.nio.ByteBuffer data=java.nio.ByteBuffer.wrap(payload);
+  double raw=data.getDouble(7+COMPRESSOR_THRESHOLD);
+  if(previous.threshold!=setting.threshold){
+   raw=COMPRESSOR_REFERENCE+(setting.threshold-20)*0.999;
+   if(setting.threshold==19.75)raw=Double.longBitsToDouble(0xc01170624dd2f1a8L);
+   if(setting.threshold==19.5)raw=Double.longBitsToDouble(0xc0127020c49ba5e1L);
+   if(setting.threshold==-20)raw=Double.longBitsToDouble(0xc04608f5c28f5c28L);
+  }
+  data.putDouble(7+COMPRESSOR_THRESHOLD,raw);
+  data.putDouble(7+COMPRESSOR_RATIO,setting.ratio);
+  payload[7+COMPRESSOR_KNEE]=(byte)setting.knee;
+  for(int point=0;point<COMPRESSOR_POINTS;point++)
+   data.putInt(7+COMPRESSOR_TABLE+point*4,(int)compressorCoefficient(raw,setting.ratio,setting.knee,point));
+  stampPayload(payload);
+  return payload;
+ }
+
+ static byte[] setVerifiedCompressor(Connect connect,byte[] displayed,int channel,CompressorSettings setting,Log logger)throws IOException{
+  byte[] packet=compressorPacket(displayed,channel,setting),expected;
+  int start=compressorOffset(channel);
+  try(WriteSession session=openWriteSession(connect,logger)){
+   byte[] before=session.snapshot;
+   requireSameSlot(displayed,before);
+   for(int i=start;i<start+COMPRESSOR_SIZE;i++)
+    if(before[i]!=displayed[i])throw new IOException("Компрессор изменился. Считай настройки снова.");
+   expected=before.clone();
+   System.arraycopy(packet,7,expected,start,COMPRESSOR_SIZE);
+   if(Arrays.equals(expected,before))return before;
+   send(session.output,compressorHeader());
+   if(readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность компрессора")[0]!=1)
+    throw new IOException("A8 не готов принять параметры компрессора");
+   send(session.output,packet);
+   try{log(logger,"Компрессор: ответ "+hex(readFor(session.input,session.socket,1,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ компрессора")));}
+   catch(IOException error){log(logger,"Компрессор: проверим результат повторным чтением");}
+  }
+  byte[] after=download(connect,logger);
+  if(!Arrays.equals(expected,after))throw new IOException("Повторное чтение не подтвердило изменение только компрессора");
+  return after;
+ }
+
+ static byte[] setVerifiedDelay(Connect connect,byte[] displayed,int channel,int value,Log logger)throws IOException{
+  WritePreview.Parameter parameter;
+  if(channel==8)parameter=WritePreview.Parameter.OUT1_DELAY;
+  else if(channel==9)parameter=WritePreview.Parameter.OUT2_DELAY;
+  else throw new IllegalArgumentException("Запись задержки доступна для выходов 1 и 2");
+  return setVerifiedScalar(connect,displayed,channel,Snapshot.Scalar.DELAY,value,WritePreview.raw(parameter,0x0a,value),logger);
+ }
+
+ static byte[] setChannelDelay(Connect connect,byte[] displayed,int channel,int samples,Log logger)throws IOException{
+  if(channel<0||channel>=16||samples<0||samples>980)throw new IllegalArgumentException("Задержка: 0–10,208 мс");
+  int address=Snapshot.channels(displayed)[channel].delayAddress;
+  byte[] request=scalarPacket(channel,Snapshot.gainOffset(channel)+12,address,4,samples,0x0a);
+  return setVerifiedScalar(connect,displayed,channel,Snapshot.Scalar.DELAY,samples,request,logger);
+ }
+
+ static byte[] setChannelGain(Connect connect,byte[] displayed,int channel,double db,Log logger)throws IOException{
+  if(channel<0||channel>=18)throw new IllegalArgumentException("Некорректный канал");
+  long raw=channelGainRaw(db);
+  byte[] request=scalarPacket(channel,Snapshot.gainOffset(channel)+2,Snapshot.gainAddress(channel),0x10,raw,0x0a);
+  return setVerifiedScalar(connect,displayed,channel,Snapshot.Scalar.GAIN,raw,request,logger);
+ }
+
+ private static long channelGainRaw(double db){
+  if(!Double.isFinite(db)||db< -40||db>15)throw new IllegalArgumentException("Усиление: −40…+15 дБ");
+  return db==3.0?IN1_GAIN_300:Snapshot.encode(db);
+ }
+
+ static byte[] setVerifiedOutputGain(Connect connect,byte[] displayed,int channel,double db,Log logger)throws IOException{
+  WritePreview.Parameter parameter;
+  if(channel==8)parameter=WritePreview.Parameter.OUT1_GAIN;
+  else if(channel==9)parameter=WritePreview.Parameter.OUT2_GAIN;
+  else throw new IllegalArgumentException("Запись Gain доступна для выходов 1 и 2");
+  long value;
+  if(db==1.75)value=0x0139241aL;
+  else if(db==2.00)value=0x014248f0L;
+  else throw new IllegalArgumentException("Для этого выхода доступны +1,75 и +2,00 дБ");
+  return setVerifiedScalar(connect,displayed,channel,Snapshot.Scalar.GAIN,value,WritePreview.raw(parameter,0x0a,value),logger);
+ }
+
+ private static byte[] setVerifiedScalar(Connect connect,byte[] displayed,int channel,Snapshot.Scalar field,long value,byte[] request,Log logger)throws IOException{
+  int offset=Snapshot.scalarOffset(displayed,channel,field);
+  int size=field.size;
+  String label=field.label;
+  byte[] before;
+  try(WriteSession session=openWriteSession(connect,logger)){
+   before=session.snapshot;
+   requireSameSlot(displayed,before);
+   long current=Snapshot.scalarValue(before,channel,field);
+   long previous=Snapshot.scalarValue(displayed,channel,field);
+   if(current!=previous)throw new IOException(label+" изменился. Считай настройки снова.");
+   if(current==value)return before;
+   send(session.output,request);
+   try{
+    byte[] reply=readFor(session.input,session.socket,2,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ на запись "+label);
+    log(logger,label+": ответ "+hex(reply));
+   }catch(IOException error){
+    log(logger,label+": ответ недоступен, проверяем чтением");
+   }
+  }
+  byte[] after=download(connect,logger);
+  requireSameSlot(before,after);
+  long observed=Snapshot.scalarValue(after,channel,field);
+  if(observed!=value)throw new IOException("Повторное чтение не подтвердило "+label);
+  requireOnlyRange(before,after,offset,size,label);
+  log(logger,label+": повторное чтение подтвердило "+observed);
+  return after;
+ }
+
+static byte[] setVerifiedFilter(Connect connect,byte[] displayed,int channel,boolean highPass,boolean enabled,double hz,Log logger)throws IOException{
+  return setVerifiedFilter(connect,displayed,channel,highPass,enabled,hz,4,logger);
+ }
+
+ static byte[] setVerifiedFilter(Connect connect,byte[] displayed,int channel,boolean highPass,boolean enabled,double hz,int order,Log logger)throws IOException{
+  return setVerifiedFilter(connect,displayed,channel,highPass,enabled,hz,OutputControl.BUTTERWORTH,order,logger);
+ }
+
+ static byte[] setVerifiedFilter(Connect connect,byte[] displayed,int channel,boolean highPass,boolean enabled,double hz,int family,int order,Log logger)throws IOException{
+  if(!OutputControl.filterSupported(displayed,channel,highPass))throw new IOException("Этот тип среза пока недоступен для записи");
+  byte[] request=OutputControl.filter(channel,highPass,enabled,hz,family,order);
+  log(logger,String.format(Locale.ROOT,"Срез OUT%d %s: %.6f Гц, порядок %d, включён=%s",channel-7,highPass?"HPF":"LPF",hz,order,enabled));log(logger,"Срез: пакет "+hex(request));
+  byte[] before;
+  try(WriteSession session=openWriteSession(connect,logger)){
+   before=session.snapshot;requireSameSlot(displayed,before);
+   if(!OutputControl.sameFilter(displayed,before,channel,highPass))throw new IOException("Срез изменился. Считай настройки снова.");
+   if(OutputControl.matchesFilter(before,request,channel,highPass)){log(logger,"Срез: уже установлено, запись не требовалась");return before;}
+   send(session.output,OutputControl.filterHeader());byte[] ready=readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность к записи среза");
+   log(logger,"Срез: READY "+hex(ready));if(ready[0]!=1)throw new IOException("A8 не готов к записи среза: "+hex(ready));
+   send(session.output,request);
+   try{byte[] ack=readFor(session.input,session.socket,1,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ на запись среза");log(logger,"Срез: ответ "+hex(ack));}
+   catch(IOException error){log(logger,"Срез: ответ недоступен, проверяем чтением");}
+  }
+  byte[] after=download(connect,logger);requireSameSlot(before,after);log(logger,"Срез: "+OutputControl.filterDifference(after,request,channel,highPass));
+  if(!OutputControl.matchesFilter(after,request,channel,highPass))throw new IOException("Повторное чтение не подтвердило срез: "+OutputControl.filterDifference(after,request,channel,highPass));
+  requireOnlyRange(before,after,OutputControl.offset(channel,highPass),93,"Срез");log(logger,"Срез: изменение подтверждено повторным чтением");return after;
+ }
+
+private static void requireOnlyRange(byte[] before,byte[] after,int offset,int size,String label)throws IOException{
+  int count=0,first=-1;
+  for(int i=0;i<before.length;i++)if((i<offset||i>=offset+size)&&before[i]!=after[i]){if(first<0)first=i;count++;}
+  if(count>0)throw new IOException(label+": изменились посторонние байты: "+count+", первое смещение "+first+". Проверь настройки перед дальнейшей записью.");
+ }
+
+ private static void requireSameSlot(byte[] before,byte[] after)throws IOException{
+  if(before[0]!=after[0]||before[1]!=after[1])throw new IOException("Активный слот изменился");
+ }
+
  public static byte[] download(Connect connect,Log l)throws IOException{
   return download(connect,l,IDENTIFY_TIMEOUT_MS,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS,DOWNLOAD_TOTAL_TIMEOUT_MS,3);
  }
@@ -186,13 +1227,24 @@ public final class Protocol {
  public static String[] presets(Connect connect)throws IOException{return presets(connect,null);}
  public static String[] presets(Connect connect,Log logger)throws IOException{return presets(connect,logger,PRESET_READY_TIMEOUT_MS,PRESET_DATA_TIMEOUT_MS);}
  static String[] presets(Connect connect,Log logger,int readyTimeoutMs,int responseTimeoutMs)throws IOException{
-  String stage="TCP-подключение";
   try(Socket s=connect.open()){
    log(logger,"Пресеты: TCP-соединение установлено");
+   return readPresetNames(s,logger,readyTimeoutMs,responseTimeoutMs);
+  }
+ }
+
+ private static String[] readPresetNames(Socket s,Log logger,int readyTimeoutMs,int responseTimeoutMs)throws IOException{
+  String stage="начало чтения";
+  try{
    DataInputStream in=new DataInputStream(s.getInputStream());OutputStream out=s.getOutputStream();
    stage="отправка команды 0x43";send(out,frame(0x43,new byte[0]));
    log(logger,"Пресеты: команда 0x43 отправлена; ожидание READY (1 байт), тайм-аут "+readyTimeoutMs+" мс");
    stage="ожидание READY";byte[] ready=readFor(in,s,1,readyTimeoutMs,Long.MAX_VALUE,stage);
+   if((ready[0]&255)==2){
+    log(logger,"Пресеты: получен 0x02, повторяем запрос один раз");
+    stage="повтор команды 0x43";send(out,frame(0x43,new byte[0]));
+    stage="ожидание READY после повтора";ready=readFor(in,s,1,readyTimeoutMs,Long.MAX_VALUE,stage);
+   }
    if((ready[0]&255)!=1)throw new IOException("READY списка пресетов: ожидался 0x01, получено 0x"+hex(ready));
    log(logger,"Пресеты: READY 0x01 получен");
    stage="отправка ACK READY";ack(out);
@@ -215,8 +1267,9 @@ public final class Protocol {
   byte[] info=identify(s,null,deadline,IDENTIFY_TIMEOUT_MS);
   byte[] result=settings(s,info,null,deadline,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS);
   DataInputStream in=new DataInputStream(s.getInputStream());OutputStream out=s.getOutputStream();
-  send(out,frame(0x24,new byte[]{0,0x43,3}));check(read(in,108));
+  send(out,frame(0x24,METER_REQUEST));check(read(in,108));
   try(FileOutputStream f=new FileOutputStream(new File(folder,"settings.bin"))){f.write(result);}
   return "KonturAudio A8 / "+result.length+" bytes / CRC OK";
  }
 }
+

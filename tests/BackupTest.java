@@ -12,6 +12,11 @@ public class BackupTest {
   try(java.util.zip.ZipInputStream zip=new java.util.zip.ZipInputStream(new ByteArrayInputStream(out.toByteArray()))){if(!zip.getNextEntry().getName().equals("original.bin")||!Arrays.equals(zip.readAllBytes(),a))throw new AssertionError();}
   Files.write(new File(dir,"original.bin").toPath(),b);
   try{Backup.load(dir);throw new AssertionError("Accepted corruption");}catch(IOException expected){}
+  Files.delete(new File(dir,"original.sha256").toPath());
+  try{Backup.preserveRead(dir,a);throw new AssertionError("Accepted incomplete original with different data");}catch(IOException expected){}
+  if(!Arrays.equals(b,Backup.preserveRead(dir,b)))throw new AssertionError("Missing digest was not repaired");
+  Files.delete(new File(dir,"original.bin").toPath());
+  if(!Arrays.equals(b,Backup.preserveRead(dir,b)))throw new AssertionError("Missing original was not repaired");
   System.out.println("PASS: mismatch, immutable original, ZIP export, corruption detection");
  }
 }

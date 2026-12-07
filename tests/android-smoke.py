@@ -1,0 +1,243 @@
+"""Exercise the APK on a fresh Android emulator in its offline demo mode."""
+
+import re
+import struct
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+
+def adb(*args, check=True):
+    return subprocess.run(['adb', *args], check=check, capture_output=True, timeout=30).stdout
+
+
+def hierarchy():
+    adb('shell', 'rm', '-f', '/sdcard/kontur-ui.xml')
+    adb('shell', 'uiautomator', 'dump', '/sdcard/kontur-ui.xml')
+    return ET.fromstring(adb('exec-out', 'cat', '/sdcard/kontur-ui.xml'))
+
+
+def find(value, prop='text', timeout=18):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            for node in hierarchy().iter('node'):
+                if node.get(prop) == value and bounds(node):
+                    return node
+        except (ET.ParseError, subprocess.CalledProcessError):
+            pass
+        time.sleep(0.35)
+    try:
+        visible = [n.get('text') or n.get('content-desc') for n in hierarchy().iter('node')]
+    except (ET.ParseError, subprocess.CalledProcessError):
+        visible = []
+    raise AssertionError(f'Could not find {prop} {value!r}. Visible: {visible}')
+
+
+def bounds(node):
+    rect = rectangle(node)
+    if not rect:
+        return None
+    x1, y1, x2, y2 = rect
+    return ((x1 + x2) // 2, (y1 + y2) // 2)
+
+
+def rectangle(node):
+    match = re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', node.get('bounds', ''))
+    if not match:
+        return None
+    x1, y1, x2, y2 = map(int, match.groups())
+    return (x1, y1, x2, y2) if x1 < x2 and y1 < y2 else None
+
+
+def scroll_to(value, prop='text', down=True):
+    for attempt in range(4):
+        screen = hierarchy()
+        scroll = next((node for node in screen.iter('node') if node.get('class') == 'android.widget.ScrollView'
+                       and rectangle(node)), None)
+        if scroll is None:
+            return find(value, prop)
+        x1, y1, x2, y2 = rectangle(scroll)
+        for node in screen.iter('node'):
+            rect = rectangle(node)
+            if node.get(prop) == value and rect and rect[3] - rect[1] >= 45:
+                return node
+        if attempt == 3:
+            break
+        x = x1 + (x2 - x1) // 10
+        top, bottom = y1 + (y2 - y1) // 5, y2 - (y2 - y1) // 5
+        start, end = (bottom, top) if down else (top, bottom)
+        adb('shell', 'input', 'swipe', str(x), str(start), str(x), str(end), '400')
+        time.sleep(0.35)
+    return find(value, prop)
+
+
+def tap(value, prop='text', scroll=None):
+    node = find(value, prop) if scroll is None else scroll_to(value, prop, down=scroll)
+    x, y = bounds(node)
+    print(f'Tap {value!r} at ({x}, {y})', flush=True)
+    adb('shell', 'input', 'tap', str(x), str(y))
+
+
+def screenshot(directory, name):
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / (name + '.png')).write_bytes(adb('exec-out', 'screencap', '-p'))
+
+
+def assert_blue(node):
+    x1, y1, x2, y2 = rectangle(node)
+    x, y = x1 + (x2 - x1) // 6, (y1 + y2) // 2
+    raw = adb('exec-out', 'screencap')
+    width, height, pixel_format, _ = struct.unpack_from('<4I', raw)
+    assert pixel_format in (1, 2) and len(raw) == 16 + width * height * 4
+    assert 0 <= x < width and 0 <= y < height
+    offset = 16 + (y * width + x) * 4
+    red, green, blue = raw[offset:offset+3]
+    assert red < 70 and red + 55 < blue and green < blue, (node.attrib, red, green, blue)
+
+
+def tools_menu():
+    for attempt in range(3):
+        tap('Ещё')
+        try:
+            find('Оформление', timeout=4)
+            break
+        except AssertionError:
+            if attempt == 2:
+                raise
+
+
+def appearance(mode):
+    tools_menu()
+    tap('Оформление')
+    tap(mode)
+
+
+def run(directory):
+    adb('shell', 'wm', 'size', '864x1728')
+    adb('shell', 'wm', 'density', '384')
+    adb('shell', 'wm', 'dismiss-keyguard', check=False)
+    print(adb('shell', 'am', 'start', '-W', '-n', 'local.kontur.remote/.MainActivity').decode(), flush=True)
+    find('Подключи свой A8')
+    time.sleep(2)
+
+    appearance('Светлое')
+    find('Подключи свой A8')
+    screenshot(directory, '01-home-light')
+    tap('Попробовать демо · без A8')
+    tap('Настроить каналы  ›')
+
+    audible = 'Вход 1. Звук включён. Отключить звук'
+    muted = 'Вход 1. Звук выключен. Включить звук'
+    for _ in range(2):
+        tap(audible, 'content-desc')
+        find(muted, 'content-desc')
+        tab = find('Входы')
+        assert tab.get('selected') == 'true' and tab.get('enabled') == 'true'
+        assert_blue(tab)
+        tap(muted, 'content-desc')
+        find(audible, 'content-desc')
+
+    tap('Настроить')
+    assert_blue(find('Полярность +'))
+    tap('Тип: PEQ ▾', scroll=True)
+    tap('Low-shelf')
+    find('Тип: Low-shelf ▾')
+    tap('Полоса включена', scroll=True)
+    find('Полоса выключена')
+    tap('Применить')
+    find('Изменения применены')
+    scroll_to('Тип: Low-shelf ▾')
+    scroll_to('Полоса выключена')
+    tap('Сбросить фильтры канала', scroll=True)
+    scroll_to('Тип: PEQ ▾', down=False)
+    scroll_to('Полоса включена', down=False)
+    tap('Применить')
+    find('Изменения применены')
+    assert_blue(scroll_to('Полоса включена'))
+    first_band = scroll_to('Полоса 1 из 10', 'content-desc', down=False)
+    assert first_band.get('selected') == 'true'
+    assert_blue(first_band)
+    screenshot(directory, '02-equalizer-light')
+
+    tap('Назад', 'content-desc')
+    tap('Выходы')
+    tap('Микшер')
+    level = find('Вход 1 · уровень маршрута, дБ', 'content-desc')
+    unit = find('дБ')
+    increase = find('Вход 1 · увеличить уровень маршрута', 'content-desc')
+    on = find('Вкл')
+    assert bounds(level)[0] < bounds(unit)[0] < bounds(increase)[0] < bounds(on)[0]
+    find('-40')
+    tap('Вход 1 · уменьшить уровень маршрута', 'content-desc')
+    tap('Применить')
+    find('Изменения применены')
+    assert find('Вход 1 · уровень маршрута, дБ', 'content-desc').get('text') == '-0.25'
+    tap('Вкл')
+    tap('Применить')
+    find('Изменения применены')
+    tap('Выкл')
+    assert find('Вход 1 · уровень маршрута, дБ', 'content-desc').get('text') == '-0.25'
+    tap('Применить')
+    find('Изменения применены')
+    screenshot(directory, '03-mixer-light')
+
+    tap('Назад', 'content-desc')
+    tap('Настройка')
+    try:
+        find('Срез включён', timeout=3)
+    except AssertionError:
+        tap('Срез выключен')
+        tap('Применить')
+        find('Изменения применены')
+    tap('Сбросить фильтры канала', scroll=True)
+    tap('Применить')
+    find('Изменения применены')
+    scroll_to('Срез включён', down=False)
+    tap('Назад', 'content-desc')
+    tap('Компрессор')
+    scroll_to('Время атаки, мс')
+    tap('Назад', 'content-desc')
+    tap('Назад', 'content-desc')
+    tools_menu()
+    tap('Журнал диагностики')
+    log = find('Записи диагностики', 'content-desc').get('text', '')
+    assert log.count('ожидание заголовка размера (4 байта)') == 1, log
+    find('Сохранить TXT')
+    find('Копировать')
+    screenshot(directory, '07-diagnostics-light')
+    tap('Вернуться на главный экран', 'content-desc')
+    appearance('Тёмное')
+    find('Демо-режим')
+    screenshot(directory, '04-home-dark')
+    tap('Настроить каналы  ›')
+    find('Входы')
+    screenshot(directory, '05-inputs-dark')
+    tap('Назад', 'content-desc')
+    adb('shell', 'wm', 'size', '768x1728')
+    adb('shell', 'settings', 'put', 'system', 'font_scale', '1.3')
+    time.sleep(2)
+    tap('Настроить каналы  ›')
+    tap('Выходы')
+    mixer = find('Микшер')
+    compressor = find('Компрессор')
+    assert rectangle(compressor)[1] > rectangle(mixer)[3]
+    tap('Микшер')
+    plus = find('Вход 1 · увеличить уровень маршрута', 'content-desc')
+    x1, y1, x2, y2 = rectangle(plus)
+    assert x2-x1 >= 115 and y2-y1 >= 115
+    assert rectangle(find('Вкл'))[1] > y2
+    screenshot(directory, '06-mixer-large-text')
+
+
+if __name__ == '__main__':
+    output = Path(sys.argv[1])
+    try:
+        run(output)
+        print('Android demo smoke passed')
+    except Exception:
+        screenshot(output, 'failure')
+        (output / 'failure.xml').write_bytes(ET.tostring(hierarchy(), encoding='utf-8'))
+        raise
