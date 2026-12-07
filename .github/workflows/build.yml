@@ -47,6 +47,12 @@ jobs:
       - name: Build APK
         run: gradle :app:assembleDebug --stacktrace
 
+      - name: Verify launcher icon
+        run: |
+          apk="app/build/outputs/apk/debug/app-debug.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/kontur-apk-badging.txt"
+          grep -E '^application-icon-[0-9]+:.*ic_launcher\.png' "$RUNNER_TEMP/kontur-apk-badging.txt"
+
       - name: Test channel controls on Android
         timeout-minutes: 12
         run: |
@@ -72,12 +78,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: KonturRemote-0.20-Android-screens
+          name: KonturRemote-0.21-Android-screens
           path: ${{ runner.temp }}/kontur-ui
           if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
         with:
-          name: KonturRemote-0.20-APK
+          name: KonturRemote-0.21-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
