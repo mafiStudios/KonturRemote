@@ -331,22 +331,43 @@ public class MainActivity extends Activity {
  }
 
  private void showJournal(){
-  TextView text=homeLabel(journalText(),12,colors.muted);
+  String journal=journalText();
+  LinearLayout layout=FriendlyUi.column(this);
+  android.app.Dialog screen=fullScreen(layout);
+  addToolbar(layout,screen,"Журнал диагностики");
+  TextView text=homeLabel(journal,12,colors.muted);
   text.setTypeface(android.graphics.Typeface.MONOSPACE);
   text.setTextIsSelectable(true);
+  text.setContentDescription("Записи диагностики");
   text.setPadding(dp(18),dp(10),dp(18),dp(10));
   ScrollView scroll=new ScrollView(this);scroll.addView(text);
-  android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle("Журнал диагностики").setView(scroll)
-   .setPositiveButton("Сохранить TXT",(d,w)->{
-    logToSave=journalText();
-    createFile("text/plain","KonturRemote-log.txt",SAVE_LOG);
-   }).setNeutralButton("Копировать",null).setNegativeButton("Закрыть",null).create();
-  dialog.setOnShowListener(v->dialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener(button->{
+  layout.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+  boolean stacked=getResources().getConfiguration().screenWidthDp<345||getResources().getConfiguration().fontScale>=1.2f;
+  LinearLayout actions=new LinearLayout(this);
+  actions.setOrientation(stacked?LinearLayout.VERTICAL:LinearLayout.HORIZONTAL);
+  actions.setPadding(dp(16),dp(8),dp(16),dp(12));
+  Button copy=homeButton("Копировать",false);
+  Button export=homeButton("Сохранить TXT",true);
+  copy.setOnClickListener(button->{
    ClipboardManager clipboard=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
-   clipboard.setPrimaryClip(ClipData.newPlainText("Kontur Remote",journalText()));
-   Toast.makeText(this,"Журнал скопирован",Toast.LENGTH_SHORT).show();
-  }));
-  dialog.show();
+   clipboard.setPrimaryClip(ClipData.newPlainText("Kontur Remote",journal));
+   toast("Журнал скопирован");
+  });
+  export.setOnClickListener(button->{
+   logToSave=journal;
+   createFile("text/plain","KonturRemote-log.txt",SAVE_LOG);
+  });
+  if(stacked){
+   actions.addView(copy,new LinearLayout.LayoutParams(-1,-2));
+   addHomeAction(actions,export);
+  }else{
+   actions.addView(copy,new LinearLayout.LayoutParams(0,-2,1));
+   LinearLayout.LayoutParams spacing=new LinearLayout.LayoutParams(0,-2,1);
+   spacing.setMarginStart(dp(8));
+   actions.addView(export,spacing);
+  }
+  layout.addView(actions);
+  showFullScreen(screen);
  }
 
  private int dp(int size){return FriendlyUi.dp(this,size);}
