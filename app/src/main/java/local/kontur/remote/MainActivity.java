@@ -10,9 +10,14 @@ import java.io.*;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import android.view.Gravity;
 import android.view.View;
 import static local.kontur.remote.FriendlyUi.*;
@@ -37,6 +42,13 @@ public class MainActivity extends Activity {
  private static final int JOURNAL_LIMIT=100000;
 
  private final ScheduledThreadPoolExecutor deviceWorker=new ScheduledThreadPoolExecutor(1);
+ private final ExecutorService fileWorker=Executors.newSingleThreadExecutor();
+ private interface FileTask<T>{T run()throws IOException;}
+ private interface FileResult<T>{void accept(T result);}
+ // Owned by deviceWorker. The UI receives copies of the latest settings.
+ private Protocol.LiveChannels live;
+ private DeviceTarget liveTarget,legacyTarget;
+ private final Map<Integer,Double> mixerMemory=new HashMap<>();
  private interface MeterUpdates {void update(Protocol.MeterReading sample);}
  private MeterMonitor monitor;
  private boolean foreground=true, channelWrite;
@@ -62,9 +74,10 @@ public class MainActivity extends Activity {
   final DemoDevice demo;
   final InetAddress address;
   final String journal;
+  final Map<Integer,Double> mixerMemory;
   LastSession(MainActivity activity){
    settings=activity.settings;presets=activity.presetNames;demo=activity.demo;address=activity.settingsAddress;
-   journal=activity.journalText();
+   journal=activity.journalText();mixerMemory=new HashMap<>(activity.mixerMemory);
   }
  }
 
@@ -178,6 +191,7 @@ public class MainActivity extends Activity {
    LastSession previous=(LastSession)retained;
    settings=previous.settings;presetNames=previous.presets;demo=previous.demo;settingsAddress=previous.address;
    journal.append(previous.journal);
+   mixerMemory.putAll(previous.mixerMemory);
    if(demo!=null){DemoDevice local=demo;settingsTarget=meters->local::open;}
    else if(settingsAddress!=null){InetAddress address=settingsAddress;settingsTarget=meters->connection(address,meters);}
    if(settings!=null){status.setText(demo==null?"Настройки считаны. Можно менять звук.":"Можно пробовать настройки и следить за уровнем тестового сигнала.");setPresetControls(true);}
@@ -242,6 +256,41 @@ public class MainActivity extends Activity {
  private void createFile(String mime,String name,int request){
   startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
    .setType(mime).putExtra(Intent.EXTRA_TITLE,name),request);
+ }
+
+ private <T> void fileJob(FileTask<T> task,FileResult<T> success,FileResult<IOException> failure){
+  fileWorker.execute(()->{
+   try{
+    T result=task.run();
+    runOnUiThread(()->{if(!closing)success.accept(result);});
+   }catch(IOException|SecurityException error){
+    IOException problem=error instanceof IOException?(IOException)error:new IOException("Android не дал доступ к файлу",error);
+    runOnUiThread(()->{if(!closing)failure.accept(problem);});
+   }
+  });
+ }
+
+ private void fileError(IOException error){
+  Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();
+ }
+
+ private byte[][] readPresets(android.net.Uri uri)throws IOException{
+  try(InputStream input=getContentResolver().openInputStream(uri)){
+   if(input==null)throw new IOException("Не удалось открыть файл");
+   byte[][] records=PresetArchive.read(input);
+   for(byte[] record:records)Snapshot.channels(record);
+   return records;
+  }
+ }
+
+ private void saveBytes(android.net.Uri uri, byte[] bytes, Runnable saved){
+  fileJob(()->{
+   try(OutputStream out=getContentResolver().openOutputStream(uri)){
+    if(out==null)throw new IOException("Не удалось открыть файл");
+    out.write(bytes);
+   }
+   return null;
+  },result->saved.run(),this::fileError);
  }
 
  private void showTools(android.view.View anchor){
@@ -382,7 +431,7 @@ public class MainActivity extends Activity {
    LinearLayout layout=new LinearLayout(this);
    android.app.Dialog screen=fullScreen(layout);
    ChannelPanel panel=new ChannelPanel(this,snapshot,channels,target==null?null:
-    (view,operation)->writeOutput(view,target,operation),screen::dismiss,demo!=null&&target!=null,title);
+    (view,before,operation,fast)->writeOutput(view,target,before,operation,fast),screen::dismiss,demo!=null&&target!=null,title,mixerMemory);
    screen.setOnKeyListener((dialog,key,event)->key==android.view.KeyEvent.KEYCODE_BACK
     &&event.getAction()==android.view.KeyEvent.ACTION_UP&&panel.backToChannels());
    layout.addView(panel,new LinearLayout.LayoutParams(-1,0,1));
@@ -456,11 +505,16 @@ public class MainActivity extends Activity {
   private void poll(){
    if(paused||stopped||android.os.SystemClock.elapsedRealtime()<nextAttempt)return;
    try{
-    if(session==null)session=new Protocol.MeterSession(target.connect(true));
-    Protocol.MeterReading reading=session.poll();
+    Protocol.MeterReading reading;
+    if(live!=null&&liveTarget==target)reading=live.poll();
+    else{
+     if(session==null)session=new Protocol.MeterSession(target.connect(true));
+     reading=session.poll();
+    }
     unavailable=false;
     publish(reading);
    }catch(IOException|RuntimeException error){
+    if(liveTarget==target)closeLive();
     disconnect();
     nextAttempt=android.os.SystemClock.elapsedRealtime()+1800;
     if(!unavailable){
@@ -504,7 +558,7 @@ public class MainActivity extends Activity {
   }
  }
 
- private void writeOutput(ChannelPanel panel,DeviceTarget target,ChannelPanel.Operation operation){
+ private void writeOutput(ChannelPanel panel,DeviceTarget target,byte[] before,ChannelPanel.Operation operation,ChannelPanel.FastEdit fast){
   if(channelWrite)return;
   channelWrite=true;
   setPresetControls(false);
@@ -512,22 +566,34 @@ public class MainActivity extends Activity {
   MeterMonitor active=monitor;
   Runnable work=()->{
    try{
-    byte[] result=operation.write(target.connect(false),this::line);
-    runOnUiThread(()->{
-     if(closing)return;
-     try{
-      panel.showResult(result);
-      settings=result;
-      status.setText("Готово · изменение проверено");
-      setPresetControls(true);
-     }catch(IOException error){
-      channelError(panel,error);
-     }finally{
-      channelWrite=false;
-      if(foreground&&active!=null)active.resume();
+    Protocol.LiveChannels session=preferredSession(target);
+    if(session==null){
+     if(operation==null)throw new IOException("Сеанс изменился. Проверь параметры перед повтором.");
+     finishChannelWrite(panel,operation.write(target.connect(false),this::line),null,null,active);
+     return;
+    }
+    byte[] fresh=session.snapshot();
+    if(!Arrays.equals(before,fresh)){
+     finishChannelWrite(panel,fresh,null,"Настройки A8 обновились. Проверь значения перед записью.",active);
+     return;
+    }
+    Protocol.ChannelChanges edits=session.edit();
+    fast.prepare(edits);
+    try{
+     finishChannelWrite(panel,session.apply(edits),null,null,active);
+    }catch(IOException uncertain){
+     line("Быстрая запись: "+uncertain.getMessage());
+     closeLive();
+     byte[] observed=readChannels(target);
+     Protocol.Recovery result=edits.recover(observed);
+     if(result==Protocol.Recovery.COMPLETE)finishChannelWrite(panel,observed,null,null,active);
+     else if(result==Protocol.Recovery.RETRYABLE)
+      finishChannelWrite(panel,observed,live!=null?fast:null,"Запись прервалась. Показаны фактические настройки A8.",active);
+     else{
+      finishChannelWrite(panel,observed,null,"Настройки A8 изменились. Проверь значения перед записью.",active);
      }
-    });
-   }catch(IOException|IllegalArgumentException error){
+    }
+   }catch(IOException|RuntimeException error){
     line("Запись параметра: "+error.getMessage());
     runOnUiThread(()->{
      if(closing)return;
@@ -539,6 +605,63 @@ public class MainActivity extends Activity {
   };
   if(active!=null)active.runWrite(work);
   else deviceWorker.execute(work);
+ }
+
+ private void finishChannelWrite(ChannelPanel panel,byte[] result,ChannelPanel.FastEdit pending,String message,MeterMonitor active){
+  runOnUiThread(()->{
+   if(closing)return;
+   try{
+    if(message==null)panel.showResult(result);
+    else panel.showRecovered(result,pending,message);
+    settings=result;
+    status.setText(message==null?"Готово · изменение проверено":message);
+    setPresetControls(true);
+   }catch(IOException error){
+    channelError(panel,error);
+   }finally{
+    channelWrite=false;
+    if(foreground&&active!=null)active.resume();
+   }
+  });
+ }
+
+ private void closeLive(){
+  if(live!=null){try{live.close();}catch(IOException ignored){}}
+  live=null;liveTarget=null;
+ }
+
+ private Protocol.LiveChannels preferredSession(DeviceTarget target){
+  if(live!=null&&liveTarget==target)return live;
+  closeLive();
+  if(legacyTarget==target)return null;
+  try{
+   live=new Protocol.LiveChannels(target.connect(false),this::line);
+   liveTarget=target;
+   return live;
+  }catch(IOException error){
+   closeLive();
+   legacyTarget=target;
+   line("Совместимый обмен: "+error.getMessage());
+   return null;
+  }
+ }
+
+ private byte[] readChannels(DeviceTarget target)throws IOException{
+  Protocol.LiveChannels session=preferredSession(target);
+  return session!=null?session.snapshot():Protocol.download(target.connect(false),this::line);
+ }
+
+ private String[] readChannelPresetNames(DeviceTarget target)throws IOException{
+  if(live!=null&&liveTarget==target){
+   try{return live.presets(this::line);}
+   catch(IOException error){closeLive();line("Список пресетов по отдельному соединению: "+error.getMessage());}
+  }
+  return Protocol.presets(target.connect(false),this::line);
+ }
+
+ private Protocol.Connect exclusiveConnection(DeviceTarget target)throws IOException{
+  closeLive();
+  return target.connect(false);
  }
 
  private void channelError(ChannelPanel panel,Exception error){
@@ -586,11 +709,13 @@ public class MainActivity extends Activity {
    Toast.makeText(this,"Считай настройки A8 повторно перед записью",Toast.LENGTH_LONG).show();
    return;
   }
-  try(InputStream input=getContentResolver().openInputStream(uri)){
-   if(input==null)throw new IOException("Не удалось открыть файл");
-   byte[][] slots=PresetArchive.read(input);
+  byte[] before=settings;
+  fileJob(()->{
+   byte[][] slots=readPresets(uri);
    if(slots.length!=PresetArchive.SLOT_COUNT)throw new IOException("Выбери KAPA с десятью пресетами");
-   for(byte[] slot:slots)Snapshot.channels(slot);
+   return slots;
+  },slots->{
+   if(settings!=before||presetNames==null){fileError(new IOException("Настройки изменились. Выбери файл ещё раз."));return;}
    int active=Protocol.activeSlot(settings);
    StringBuilder names=new StringBuilder("Будут заменены:\n");
    for(int slot=2;slot<=slots.length;slot++){
@@ -601,10 +726,11 @@ public class MainActivity extends Activity {
    names.append("\nСлот 1 и активный слот пропускаются. Перед каждой перезаписью сохраняется копия ASW.");
    new android.app.AlertDialog.Builder(this).setTitle("Восстановить слоты из KAPA?")
     .setMessage(names.toString()).setNegativeButton("Отмена",null)
-    .setPositiveButton("Восстановить",(dialog,which)->restoreArchive(slots)).show();
-  }catch(IOException error){
-   Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();
-  }
+    .setPositiveButton("Восстановить",(dialog,which)->{
+     if(settings==before)restoreArchive(slots);
+     else fileError(new IOException("Настройки изменились. Выбери файл ещё раз."));
+    }).show();
+  },this::fileError);
  }
 
  private void restoreArchive(byte[][] slots){
@@ -619,7 +745,7 @@ public class MainActivity extends Activity {
    java.util.List<Integer> confirmed=new java.util.ArrayList<>();
    int current=0;
    try{
-    Protocol.Connect connect=target.connect(false);
+    Protocol.Connect connect=exclusiveConnection(target);
     int active=Protocol.activeSlot(displayed);
     for(int slot=2;slot<=slots.length;slot++){
      if(slot==active)continue;
@@ -665,25 +791,26 @@ public class MainActivity extends Activity {
    Toast.makeText(this,"Считай настройки A8 повторно перед записью",Toast.LENGTH_LONG).show();
    return;
   }
-  try(InputStream input=getContentResolver().openInputStream(uri)){
-   if(input==null)throw new IOException("Не удалось открыть файл");
-   byte[][] presets=PresetArchive.read(input);
-   if(presets.length==1){confirmRestore(slot,presets[0]);return;}
+  byte[] before=settings;
+  fileJob(()->readPresets(uri),presets->{
+   if(settings!=before){fileError(new IOException("Настройки изменились. Выбери файл ещё раз."));return;}
+   if(presets.length==1){confirmRestore(slot,presets[0],before);return;}
    String[] names=new String[presets.length];
    for(int i=0;i<names.length;i++)names[i]=(i+1)+" · "+Snapshot.name(presets[i],2,32);
    new android.app.AlertDialog.Builder(this).setTitle("Пресет из файла")
-    .setItems(names,(dialog,which)->confirmRestore(slot,presets[which])).setNegativeButton("Отмена",null).show();
-  }catch(IOException error){
-   Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();
-  }
+    .setItems(names,(dialog,which)->confirmRestore(slot,presets[which],before)).setNegativeButton("Отмена",null).show();
+  },this::fileError);
  }
 
- private void confirmRestore(int slot,byte[] preset){
+ private void confirmRestore(int slot,byte[] preset,byte[] before){
   boolean active=slot==0;
   new android.app.AlertDialog.Builder(this).setTitle(active?"Применить файл к активным настройкам?":"Перезаписать слот "+slot+"?")
    .setMessage(Snapshot.name(preset,2,32)+(active?"\nНастройки звука изменятся сразу. Прежние настройки будут сохранены в ASW."
     :"\nТекущее содержимое слота будет сохранено в резервную копию ASW."))
-   .setNegativeButton("Отмена",null).setPositiveButton("Перезаписать",(dialog,which)->restorePreset(slot,preset)).show();
+   .setNegativeButton("Отмена",null).setPositiveButton("Перезаписать",(dialog,which)->{
+    if(settings==before)restorePreset(slot,preset);
+    else fileError(new IOException("Настройки изменились. Выбери файл ещё раз."));
+   }).show();
  }
 
  private void restorePreset(int slot,byte[] preset){
@@ -696,7 +823,7 @@ public class MainActivity extends Activity {
   status.setText(slot==0?"Применение активных настроек…":"Запись пресета "+slot+"…");
   deviceWorker.execute(()->{
    try{
-    Protocol.Connect connect=target.connect(false);
+    Protocol.Connect connect=exclusiveConnection(target);
     byte[] active=slot==0?Protocol.restoreActivePreset(connect,displayed,preset,backups,this::line):displayed;
     if(slot!=0)Protocol.restorePreset(connect,displayed,slot,previousName,preset,backups,this::line);
     String[] updated=Protocol.presets(connect,this::line);
@@ -704,6 +831,7 @@ public class MainActivity extends Activity {
      if(closing)return;
      presetNames=updated;
      settings=active;
+     if(slot==0)mixerMemory.clear();
      setPresetControls(true);
      status.setText(slot==0?"Активные настройки проверены чтением":"Слот "+slot+" записан и проверен чтением");
     });
@@ -765,7 +893,7 @@ public class MainActivity extends Activity {
   status.setText("Переименование пресета…");
   deviceWorker.execute(()->{
    try{
-    String[] updated=Protocol.renamePreset(target.connect(false),displayed,names,slot,name,this::line);
+    String[] updated=Protocol.renamePreset(exclusiveConnection(target),displayed,names,slot,name,this::line);
     runOnUiThread(()->{
      if(closing)return;
      presetNames=updated;
@@ -791,7 +919,7 @@ public class MainActivity extends Activity {
   status.setText("Чтение 10 пресетов…");
   deviceWorker.execute(()->{
    try{
-    byte[] archive=Protocol.exportPresets(target.connect(false),displayed,this::line);
+    byte[] archive=Protocol.exportPresets(exclusiveConnection(target),displayed,this::line);
     runOnUiThread(()->{
      if(closing)return;
      kapaToSave=archive;
@@ -829,7 +957,7 @@ public class MainActivity extends Activity {
   status.setText("Переключение пресета…");
   deviceWorker.execute(()->{
    try{
-    byte[] result=Protocol.switchPreset(target.connect(false),displayed,slot,this::line);
+    byte[] result=Protocol.switchPreset(exclusiveConnection(target),displayed,slot,this::line);
     runOnUiThread(()->{
      if(closing)return;
      settings=result;
@@ -884,6 +1012,7 @@ public class MainActivity extends Activity {
 
  private void enterDemo(){
   demo=new DemoDevice();
+  mixerMemory.clear();
   settingsAddress=null;
   DemoDevice local=demo;
   settingsTarget=meters->local::open;
@@ -901,13 +1030,14 @@ public class MainActivity extends Activity {
   status.setText("Загружаем тестовые каналы…");
   deviceWorker.execute(()->{
    try{
-    Protocol.Connect connect=target.connect(false);
-    byte[] result=Protocol.download(connect,null);
-    String[] names=Protocol.presets(connect);
+    closeLive();
+    legacyTarget=null;
+    byte[] result=readChannels(target);
+    String[] names=readChannelPresetNames(target);
     File folder=backupFolder(true);
     boolean canExportOriginal=false;
     try{
-     if(!new File(folder,"original.bin").exists())Backup.preserve(folder,result,result);
+     Backup.preserveRead(folder,result);
      Backup.load(folder);
      canExportOriginal=true;
     }catch(IOException error){line("Исходный снимок демо: "+error.getMessage());}
@@ -932,7 +1062,9 @@ public class MainActivity extends Activity {
  }
 
  private void exitDemo(){
+  deviceWorker.execute(this::closeLive);
   demo=null;
+  mixerMemory.clear();
   settingsAddress=null;
   settingsTarget=null;
   settings=null;
@@ -949,6 +1081,8 @@ public class MainActivity extends Activity {
   String host=ip;
   final InetAddress target;
   try{target=Ipv4Address.parse(host);}catch(IOException invalid){status.setText(invalid.getMessage());return;}
+  if(!target.equals(settingsAddress))mixerMemory.clear();
+  DeviceTarget device=meters->connection(target,meters);
   getPreferences(MODE_PRIVATE).edit().putString("address",host).apply();
   settings=null;presetNames=null;settingsTarget=null;settingsAddress=null;clearJournal();setPresetControls(false);
   connecting.setVisibility(View.VISIBLE);status.setText("Подключаемся к A8…");
@@ -958,18 +1092,14 @@ public class MainActivity extends Activity {
    try{
     line("========== НОВОЕ ЧТЕНИЕ KONTUR A8 ==========");
     line("Цель: "+host+":7001; тайм-аут TCP "+Protocol.TCP_CONNECT_TIMEOUT_MS+" мс");
-    Protocol.Connect connect=connection(target);
+    closeLive();
+    legacyTarget=null;
     runOnUiThread(()->{if(!closing)status.setText("Считывание настроек…");});
-    byte[] result=Protocol.download(connect,this::line);
+    byte[] result=readChannels(device);
     line("Основные настройки считаны: "+result.length+" байт");
     File folder=getFilesDir();
-    if(!new File(folder,"original.bin").exists()&&!new File(folder,"original.sha256").exists()){
-     line("Создание исходного снимка: выполняется контрольное второе чтение");
-     try{byte[] second=Protocol.download(connect,this::line);Backup.preserve(folder,result,second);line("Исходный снимок сохранён и проверен");}
-     catch(IOException backupError){line("ПРЕДУПРЕЖДЕНИЕ: исходный снимок пока не создан: "+backupError.getClass().getSimpleName()+": "+backupError.getMessage());}
-    }
     byte[] initial=null;
-    try{initial=Backup.load(folder);line("Исходный снимок доступен; SHA-256 "+Protocol.hash(initial));}
+    try{initial=Backup.preserveRead(folder,result);line("Исходный снимок доступен; SHA-256 "+Protocol.hash(initial));}
     catch(IOException backupError){line("Исходный снимок недоступен для сравнения: "+backupError.getMessage());}
     if(initial!=null){
      int differences=0;for(int i=0;i<result.length;i++)if(result[i]!=initial[i])differences++;
@@ -977,7 +1107,7 @@ public class MainActivity extends Activity {
     }else line("Сравнение с исходным снимком пропущено");
     line("========== ЧТЕНИЕ СПИСКА ПРЕСЕТОВ ==========");
     try{
-     names=Protocol.presets(connect,this::line);presetsAvailable=true;
+     names=readChannelPresetNames(device);presetsAvailable=true;
      line("СПИСОК ПРЕСЕТОВ ДОСТУПЕН: получено "+names.length+" названий");
      for(int i=0;i<names.length;i++)line("Слот "+(i+1)+": "+names[i]);
     }catch(IOException e){
@@ -986,8 +1116,9 @@ public class MainActivity extends Activity {
     try{line(Snapshot.describe(result));if(initial!=null)line(Snapshot.compare(initial,result));}
     catch(IOException unknown){line("Декодирование части настроек недоступно: "+unknown.getMessage());}
     final boolean presetResult=presetsAvailable;
+    final boolean backupAvailable=initial!=null;
     final String[] presetResultNames=names;
-    runOnUiThread(()->{if(closing)return;settings=result;settingsAddress=target;settingsTarget=meters->connection(target,meters);presetNames=presetResultNames;connecting.setVisibility(View.GONE);status.setText(presetResult?"Настройки считаны. Можно менять звук.":"Каналы доступны. Список пресетов не считан.");original.setEnabled(true);setPresetControls(true);});
+    runOnUiThread(()->{if(closing)return;settings=result;settingsAddress=target;settingsTarget=device;presetNames=presetResultNames;connecting.setVisibility(View.GONE);status.setText(presetResult?"Настройки считаны. Можно менять звук.":"Каналы доступны. Список пресетов не считан.");original.setEnabled(backupAvailable);setPresetControls(true);});
     line("========== ИТОГ: ЧТЕНИЕ НАСТРОЕК УСПЕШНО ==========");
    }catch(Exception e){
     String message=e.getClass().getSimpleName()+": "+(e.getMessage()==null?"без дополнительной информации":e.getMessage());
@@ -999,90 +1130,88 @@ public class MainActivity extends Activity {
  }
  @Override protected void onActivityResult(int request,int result,Intent data){
   super.onActivityResult(request,result,data);
-  if(request==OPEN_KAPA_BATCH){
-   if(result==RESULT_OK&&data!=null&&data.getData()!=null)confirmArchiveRestore(data.getData());
-   return;
-  }
+  android.net.Uri uri=result==RESULT_OK&&data!=null?data.getData():null;
   if(request==OPEN_PRESET){
    int slot=restoreSlot;
    restoreSlot=-1;
-   if(result==RESULT_OK&&data!=null&&data.getData()!=null&&slot>=0)
-    choosePresetFromFile(slot,data.getData());
-   return;
-  }
-  if(request==SAVE_PRESET_BACKUP){
-   String backup=backupToSave;
-   backupToSave=null;
-   if(result==RESULT_OK&&data!=null&&backup!=null){
-    try(InputStream input=new FileInputStream(new File(backupFolder(demoFileToSave),backup));OutputStream out=getContentResolver().openOutputStream(data.getData())){
-     if(out==null)throw new IOException("Нет файла");
-     byte[] buffer=new byte[4096];
-     for(int n;(n=input.read(buffer))!=-1;)out.write(buffer,0,n);
-     Toast.makeText(this,"Резервная копия сохранена",Toast.LENGTH_SHORT).show();
-    }catch(IOException error){
-     Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();
-    }
-   }
+   if(uri!=null&&slot>=0)choosePresetFromFile(slot,uri);
    return;
   }
   if(request==SAVE_KAPA){
-   byte[] archive=kapaToSave;
-   kapaToSave=null;
-   if(result==RESULT_OK&&data!=null&&archive!=null){
-    try(OutputStream out=getContentResolver().openOutputStream(data.getData())){
-     if(out==null)throw new IOException("Нет файла");
-     out.write(archive);
-     status.setText("Экспортировано 10 пресетов");
-    }catch(IOException error){
-     line("Экспорт KAPA: "+error.getMessage());
-     status.setText("Не удалось сохранить файл KAPA");
-    }
-   }else status.setText("Сохранение KAPA отменено");
-   setPresetControls(settings!=null);
-   allowSessionChoice();
+   byte[] archive=kapaToSave;kapaToSave=null;
+   if(uri!=null&&archive!=null)saveBytes(uri,archive,()->toast("Экспортировано 10 пресетов"));
+   else status.setText("Сохранение KAPA отменено");
+   setPresetControls(settings!=null);allowSessionChoice();
    return;
   }
-  if(request==OPEN_BIN&&result==RESULT_OK&&data!=null&&data.getData()!=null){
-   try(InputStream input=getContentResolver().openInputStream(data.getData())){
-    if(input==null)throw new IOException("Не удалось открыть файл");
-    byte[][] records=PresetArchive.read(input);
-    if(records.length==1)showSnapshot(records[0],"Настройки из файла",null);
-    else{
+  if(request==SAVE_LOG){
+   String journal=logToSave;logToSave=null;
+   if(uri!=null&&journal!=null)saveBytes(uri,journal.getBytes(java.nio.charset.StandardCharsets.UTF_8),()->toast("Журнал сохранён"));
+   return;
+  }
+  if(request==SAVE_PRESET_BACKUP){
+   String name=backupToSave;backupToSave=null;
+   if(uri!=null&&name!=null){
+    File source=new File(backupFolder(demoFileToSave),name);
+    fileJob(()->{
+     try(InputStream input=new FileInputStream(source);OutputStream out=getContentResolver().openOutputStream(uri)){
+      if(out==null)throw new IOException("Не удалось открыть файл");
+      byte[] buffer=new byte[4096];
+      for(int n;(n=input.read(buffer))!=-1;)out.write(buffer,0,n);
+     }
+     return null;
+    },unused->toast("Резервная копия сохранена"),this::fileError);
+   }
+   return;
+  }
+  if(uri==null)return;
+  switch(request){
+   case OPEN_KAPA_BATCH:confirmArchiveRestore(uri);break;
+   case OPEN_BIN:
+    fileJob(()->readPresets(uri),records->{
+     if(records.length==1){showSnapshot(records[0],"Настройки из файла",null);return;}
      String[] presets=new String[records.length];
      for(int i=0;i<records.length;i++)presets[i]=(i+1)+" · "+Snapshot.name(records[i],2,32);
      new android.app.AlertDialog.Builder(this).setTitle("Пресеты из KAPA")
       .setItems(presets,(dialog,slot)->showSnapshot(records[slot],"Настройки из файла",null)).show();
-    }
-   }catch(IOException error){Toast.makeText(this,"Не удалось открыть файл: "+error.getMessage(),Toast.LENGTH_LONG).show();}
+    },this::fileError);
+    break;
+   case ORIGINAL:
+    File folder=backupFolder(demoFileToSave);
+    fileJob(()->{
+     byte[] initial=Backup.load(folder);
+     try(OutputStream out=getContentResolver().openOutputStream(uri)){
+      if(out==null)throw new IOException("Не удалось открыть файл");
+      Backup.export(out,initial);
+     }
+     return null;
+    },unused->toast("Исходный ZIP сохранён"),this::fileError);
+    break;
+   case COMPARE:
+    byte[] snapshot=settings;
+    if(snapshot==null){toast("Сначала считай настройки процессора");return;}
+    fileJob(()->{
+     try(InputStream in=getContentResolver().openInputStream(uri);ByteArrayOutputStream out=new ByteArrayOutputStream()){
+      if(in==null)throw new IOException("Не удалось открыть BIN-файл");
+      byte[] buffer=new byte[4096];
+      for(int n;(n=in.read(buffer))!=-1;){
+       if(out.size()+n>Protocol.SIZE)throw new IOException("Файл больше "+Protocol.SIZE+" байт");
+       out.write(buffer,0,n);
+      }
+      return Snapshot.compare(out.toByteArray(),snapshot);
+     }
+    },difference->{
+     line("Сравнение внешнего BIN с текущим");
+     line(difference);
+     toast("Сравнение добавлено в журнал");
+    },this::fileError);
+    break;
+   case SAVE:
+    if(settings!=null)saveBytes(uri,settings,()->toast("BIN сохранён"));
+    break;
   }
-  if(request==SAVE_LOG){
-   String journal=logToSave;logToSave=null;
-   if(result==RESULT_OK&&data!=null&&data.getData()!=null&&journal!=null){
-    try(OutputStream out=getContentResolver().openOutputStream(data.getData())){
-     if(out==null)throw new IOException("Не удалось открыть файл");
-     out.write(journal.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-     Toast.makeText(this,"Журнал сохранён",Toast.LENGTH_SHORT).show();
-    }catch(IOException error){line("Ошибка экспорта журнала: "+error.getMessage());}
-   }
-  }
-  if(request==ORIGINAL&&result==RESULT_OK&&data!=null){try{byte[] initial=Backup.load(backupFolder(demoFileToSave));try(OutputStream out=getContentResolver().openOutputStream(data.getData())){if(out==null)throw new IOException("Нет файла");Backup.export(out,initial);}Toast.makeText(this,"Исходный ZIP сохранён",Toast.LENGTH_LONG).show();}catch(Exception e){line(e.toString());}}
-  if(request==COMPARE&&result==RESULT_OK&&data!=null){
-   if(settings==null){Toast.makeText(this,"Сначала считай настройки процессора",Toast.LENGTH_LONG).show();return;}
-   try(InputStream in=getContentResolver().openInputStream(data.getData());ByteArrayOutputStream out=new ByteArrayOutputStream()){
-    if(in==null)throw new IOException("Не удалось открыть BIN-файл");
-    byte[] buffer=new byte[4096];int n;
-    while((n=in.read(buffer))!=-1){if(out.size()+n>Protocol.SIZE)throw new IOException("Файл больше "+Protocol.SIZE+" байт");out.write(buffer,0,n);}
-    byte[] reference=out.toByteArray();
-    if(reference.length!=Protocol.SIZE)throw new IOException("Неверный размер BIN: "+reference.length+" байт, ожидалось "+Protocol.SIZE);
-    line("========== СРАВНЕНИЕ ВНЕШНЕГО BIN С ТЕКУЩИМ ==========");
-    line("Файл: "+data.getData());
-    line(Snapshot.compare(reference,settings));
-    line("========== СРАВНЕНИЕ ЗАВЕРШЕНО ==========");
-    Toast.makeText(this,"Сравнение добавлено в журнал",Toast.LENGTH_LONG).show();
-   }catch(Exception e){line("Ошибка сравнения BIN: "+e.getClass().getSimpleName()+": "+e.getMessage());Toast.makeText(this,"Не удалось сравнить BIN: "+e.getMessage(),Toast.LENGTH_LONG).show();}
-  }
-  if(request==SAVE&&result==RESULT_OK&&data!=null&&settings!=null){try(OutputStream out=getContentResolver().openOutputStream(data.getData())){if(out==null)throw new IOException("Нет файла");out.write(settings);Toast.makeText(this,"BIN сохранён",Toast.LENGTH_SHORT).show();}catch(Exception e){line(e.toString());}}
  }
+ private void toast(String message){Toast.makeText(this,message,Toast.LENGTH_SHORT).show();}
  @Override protected void onStart(){
   super.onStart();foreground=true;
   if(monitor!=null&&!channelWrite)monitor.resume();
@@ -1095,7 +1224,9 @@ public class MainActivity extends Activity {
  @Override protected void onDestroy(){
   closing=true;
   if(monitor!=null){monitor.stop();monitor=null;}
+  deviceWorker.execute(this::closeLive);
   deviceWorker.shutdown();
+  fileWorker.shutdown();
   super.onDestroy();
  }
 }

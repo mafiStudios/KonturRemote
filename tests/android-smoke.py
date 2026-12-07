@@ -53,16 +53,25 @@ def rectangle(node):
 
 
 def scroll_to(value, prop='text', down=True):
-    try:
-        return find(value, prop, timeout=3)
-    except AssertionError:
-        scroll = find('android.widget.ScrollView', 'class')
+    for attempt in range(4):
+        screen = hierarchy()
+        scroll = next((node for node in screen.iter('node') if node.get('class') == 'android.widget.ScrollView'
+                       and rectangle(node)), None)
+        if scroll is None:
+            return find(value, prop)
         x1, y1, x2, y2 = rectangle(scroll)
-        x = (x1 + x2) // 2
-        top, bottom = y1 + (y2 - y1) // 6, y2 - (y2 - y1) // 6
+        for node in screen.iter('node'):
+            rect = rectangle(node)
+            if node.get(prop) == value and rect and rect[3] - rect[1] >= 45:
+                return node
+        if attempt == 3:
+            break
+        x = x1 + (x2 - x1) // 10
+        top, bottom = y1 + (y2 - y1) // 5, y2 - (y2 - y1) // 5
         start, end = (bottom, top) if down else (top, bottom)
-        adb('shell', 'input', 'swipe', str(x), str(start), str(x), str(end), '350')
-        return find(value, prop)
+        adb('shell', 'input', 'swipe', str(x), str(start), str(x), str(end), '400')
+        time.sleep(0.35)
+    return find(value, prop)
 
 
 def tap(value, prop='text', scroll=None):
@@ -143,8 +152,8 @@ def run(directory):
     scroll_to('Полоса включена')
     tap('Применить')
     find('Изменения применены')
-    assert_blue(find('Полоса включена'))
-    first_band = find('Полоса 1 из 10', 'content-desc')
+    assert_blue(scroll_to('Полоса включена'))
+    first_band = scroll_to('Полоса 1 из 10', 'content-desc', down=False)
     assert first_band.get('selected') == 'true'
     assert_blue(first_band)
     screenshot(directory, '02-equalizer-light')
@@ -158,10 +167,17 @@ def run(directory):
     on = find('Вкл')
     assert bounds(level)[0] < bounds(unit)[0] < bounds(increase)[0] < bounds(on)[0]
     find('-40')
+    tap('Вход 1 · уменьшить уровень маршрута', 'content-desc')
+    tap('Применить')
+    find('Изменения применены')
+    assert find('Вход 1 · уровень маршрута, дБ', 'content-desc').get('text') == '-0.25'
     tap('Вкл')
     tap('Применить')
     find('Изменения применены')
-    find('Выкл')
+    tap('Выкл')
+    assert find('Вход 1 · уровень маршрута, дБ', 'content-desc').get('text') == '-0.25'
+    tap('Применить')
+    find('Изменения применены')
     screenshot(directory, '03-mixer-light')
 
     tap('Назад', 'content-desc')
@@ -187,6 +203,21 @@ def run(directory):
     tap('Настроить каналы  ›')
     find('Входы')
     screenshot(directory, '05-inputs-dark')
+    tap('Назад', 'content-desc')
+    adb('shell', 'wm', 'size', '768x1728')
+    adb('shell', 'settings', 'put', 'system', 'font_scale', '1.3')
+    time.sleep(2)
+    tap('Настроить каналы  ›')
+    tap('Выходы')
+    mixer = find('Микшер')
+    compressor = find('Компрессор')
+    assert rectangle(compressor)[1] > rectangle(mixer)[3]
+    tap('Микшер')
+    plus = find('Вход 1 · увеличить уровень маршрута', 'content-desc')
+    x1, y1, x2, y2 = rectangle(plus)
+    assert x2-x1 >= 115 and y2-y1 >= 115
+    assert rectangle(find('Вкл'))[1] > y2
+    screenshot(directory, '06-mixer-large-text')
 
 
 if __name__ == '__main__':

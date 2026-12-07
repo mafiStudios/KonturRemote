@@ -156,7 +156,11 @@ public final class Snapshot {
  public static Channel[] channels(byte[] b)throws IOException{
   if(b==null||b.length!=Protocol.SIZE)throw new IOException("Unknown snapshot size");
   Channel[] result=new Channel[OFF.length];
-  for(int i=0;i<OFF.length;i++){
+  for(int i=0;i<OFF.length;i++)result[i]=channel(b,i);
+  return result;
+ }
+ static Channel channel(byte[] b,int i)throws IOException{
+   if(b==null||b.length!=Protocol.SIZE||i<0||i>=OFF.length)throw new IOException("Unknown channel or snapshot size");
    int p=OFF[i];
    if(u(b,p)!=0x10||id(b,p+2)!=GAIN[i]||u(b,p-9)!=0x11||id(b,p-7)!=MUTE[i]||(u(b,p-5)>1&&(u(b,p-5)!=255||u(b,p-1)!=1)))
     throw new IOException("Unknown gain/mute record for channel "+(i+1));
@@ -190,17 +194,16 @@ public final class Snapshot {
     }
    }
    String group=i<8?"Входы":i<16?"Выходы":"TOSLINK";
-   result[i]=new Channel(group,name(b,p-43,32),value(b,p+4),u(b,p-5),u(b,p-1)==1,hasDelay,delay,delayAddress,eq,eqLayoutRecognized,hasFilterCandidates,filterA,filterB);
+   Channel result=new Channel(group,name(b,p-43,32),value(b,p+4),u(b,p-5),u(b,p-1)==1,hasDelay,delay,delayAddress,eq,eqLayoutRecognized,hasFilterCandidates,filterA,filterB);
    if(hasFilterCandidates){
     int startAddress=0x6007+40*(i-8);
     if(id(b,p+747)==startAddress&&id(b,p+840)==startAddress+20){
      List<int[]> stages=new ArrayList<>(8);
-     result[i].highPassActive=addEnabledStages(b,p+749,p+829,stages);
-     result[i].lowPassActive=addEnabledStages(b,p+842,p+922,stages);
-     result[i].crossover=stages.toArray(new int[0][]);
+     result.highPassActive=addEnabledStages(b,p+749,p+829,stages);
+     result.lowPassActive=addEnabledStages(b,p+842,p+922,stages);
+     result.crossover=stages.toArray(new int[0][]);
     }
    }
-  }
   return result;
  }
  private static String region(byte[] data,int offset){
@@ -372,7 +375,7 @@ public final class Snapshot {
  }
 
  static byte[] editPeqPreview(byte[] source,int channel,int band,double hz,double q,double db,PeqPreview.Type type,boolean bypass)throws IOException{
-  Channel selected=channels(source)[channel];
+  Channel selected=channel(source,channel);
   if(band<1||band>selected.eqBands.length||!selected.eqBands[band-1].flagsKnown)
    throw new IOException("Эта полоса пока недоступна для правки");
   byte[] result=source.clone();

@@ -89,7 +89,49 @@ public final class DemoDeviceTest {
    Files.delete(backups.toPath());
   }
   require(Arrays.equals(initial,Protocol.download(new DemoDevice()::open,null)),"new demo starts fresh");
+  liveChannels();
   System.out.println("DemoDeviceTest passed");
+ }
+
+ private static void liveChannels()throws Exception{
+  DemoDevice device=new DemoDevice();
+  int[] connections={0},reads={0};
+  Protocol.Connect connect=()->{connections[0]++;return device.open();};
+  Protocol.Log count=message->{if(message.contains("0x41")&&message.contains("(4 байта)"))reads[0]++;};
+  byte[] confirmed;
+  try(Protocol.LiveChannels session=new Protocol.LiveChannels(connect,count)){
+   byte[] initial=session.snapshot();
+   require(session.presets(null).length==10,"preset names share the live endpoint");
+   Protocol.ChannelChanges mute=session.edit();
+   mute.mute(0,true);
+   require(Snapshot.channels(session.apply(mute))[0].isMuted(),"live Mute");
+   require(session.poll().levels[0]==Double.NEGATIVE_INFINITY,"meter after live Mute");
+   try{session.apply(mute);throw new AssertionError("stale batch accepted");}
+   catch(java.io.IOException expected){}
+   Protocol.ChannelChanges batch=session.edit();
+   batch.gain(8,3);
+   batch.delay(8,96);
+   batch.polarity(8,true);
+   batch.equalizer(8,new Protocol.PeqEdit(2,1200,2,3,PeqPreview.Type.LOW_SHELF,false));
+   batch.filter(8,true,true,110,OutputControl.LINKWITZ,2);
+   long[] levels=Snapshot.mixerLevels(initial,8);
+   levels[1]=Snapshot.encode(-2);
+   batch.mixer(8,levels);
+   batch.compressor(8,new Protocol.CompressorSettings(10,4,19));
+   batch.compressorTime(8,new double[]{20,90,0.2});
+   batch.rename(0,"Микрофон");
+   batch.digitalInput(true);
+   confirmed=session.apply(batch);
+   require(Snapshot.channels(confirmed)[8].delayRaw==96,"live batch delay");
+   require(batch.recover(confirmed)==Protocol.Recovery.COMPLETE,"full read can verify a missing final answer");
+   byte[] partial=confirmed.clone();
+   partial[Snapshot.muteOffset(8)+4]=initial[Snapshot.muteOffset(8)+4];
+   require(batch.recover(partial)==Protocol.Recovery.RETRYABLE,"partial write can preserve remaining changes");
+   partial[0]++;
+   require(batch.recover(partial)==Protocol.Recovery.CONFLICT,"preset changes prevent retry");
+   require(connections[0]==1&&reads[0]==1,"one live connection and one full snapshot");
+  }
+  require(Arrays.equals(confirmed,Protocol.download(device::open,null)),"confirmed live snapshot matches independent read");
  }
 
  private static void newChannelControls(Protocol.Connect connect,byte[] before)throws Exception{

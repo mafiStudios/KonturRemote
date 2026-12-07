@@ -260,6 +260,26 @@ public class OutputWriteAudit{
   assertSessionPrefix(noAck,OutputControl.mute(8,1));
   System.out.println("PASS: captured RMS telemetry, polling, CRC, and bounded optional ACK with independent readback");
  }
+ private static void checkLiveSessionFailure(byte[] baseline)throws Exception{
+  byte[] before=baseline.clone();
+  before[Snapshot.muteOffset(0)]=1;
+  before[Snapshot.muteOffset(0)+4]=0;
+  for(byte[] reply:new byte[][]{new byte[0],new byte[]{1,0x33}}){
+   Session wire=writeSession(before,reply);
+   try(Protocol.LiveChannels live=new Protocol.LiveChannels(()->wire,null)){
+    Protocol.ChannelChanges edits=live.edit();
+    edits.mute(0,true);
+    edits.gain(0,5);
+    try{live.apply(edits);throw new AssertionError("unconfirmed write reported as successful");}
+    catch(IOException expected){}
+    try{live.snapshot();throw new AssertionError("stale snapshot delivered as confirmed");}
+    catch(IOException expected){}
+    require(wire.isClosed(),"uncertain stream must be closed");
+    assertSessionPrefix(wire,Protocol.mutePacket(0,0,0x0a));
+   }
+  }
+ }
+
  public static void main(String[] args)throws Exception{
   byte[] orig=snapshot(args[0]);exact("7b289c72de0f8700000087000000000000000000000000000000000000000000",OutputControl.filterHeader());exact("7b281b835c313c0000003c000000000000000000000000000000000000000000",PeqPreview.header());exact("7b24b03a32790043030000000000000000000000000000000000000000000000",Protocol.frame(0x24,new byte[]{0,0x43,3}));
   exact("d880abeced140405600000ff3b27fe0189b300ff3b27ff01891b01fe75b60000600700000005600000000000000000000100000000000000000000000000600c000000056000000000000000000001000000000000000000000000006011000000056000000000000000000001000000000000000000000000006016000000050001024050400000000000",OutputControl.filter(8,true,true,65,2));
@@ -383,6 +403,7 @@ public class OutputWriteAudit{
    cn->Protocol.setVerifiedPeq(cn,orig,0,1,1000,inputQ,1,null));
   checkChannelWrites(orig);
   checkMetersAndOptionalAck(orig);
+  checkLiveSessionFailure(orig);
   testPresetManagement(displayed);
   testPresetRestore(displayed);
   testActiveRestore(displayed);
