@@ -98,7 +98,7 @@ def assert_blue(node):
     assert red < 70 and red + 55 < blue and green < blue, (node.attrib, red, green, blue)
 
 
-def appearance(mode):
+def tools_menu():
     for attempt in range(3):
         tap('Ещё')
         try:
@@ -107,6 +107,10 @@ def appearance(mode):
         except AssertionError:
             if attempt == 2:
                 raise
+
+
+def appearance(mode):
+    tools_menu()
     tap('Оформление')
     tap(mode)
 
@@ -197,6 +201,11 @@ def run(directory):
     scroll_to('Время атаки, мс')
     tap('Назад', 'content-desc')
     tap('Назад', 'content-desc')
+    tools_menu()
+    tap('Журнал диагностики')
+    log = ''.join(n.get('text', '') for n in hierarchy().iter('node'))
+    assert log.count('ожидание заголовка размера (4 байта)') == 1, log
+    tap('Закрыть')
     appearance('Тёмное')
     find('Демо-режим')
     screenshot(directory, '04-home-dark')

@@ -190,7 +190,9 @@ final class ChannelPanel extends LinearLayout {
    }
    MuteButton mute=new MuteButton(getContext());mutes[c]=mute;
    mute.setOnClickListener(v->{
+    if(!editable())return;
     byte[] before=snapshot;int value=channels[c].isMuted()?1:0;
+    mute.pending(channelLabel(c));
     write((conn,log)->Protocol.setVerifiedMute(conn,before,c,value,log),changes->changes.mute(c,value==0));
    });
    top.addView(mute,new LayoutParams(dp(48),dp(48)));
@@ -294,8 +296,8 @@ final class ChannelPanel extends LinearLayout {
    TextView unit=label("дБ",13,colors.muted,false);
    unit.setPadding(0,0,dp(6),0);
    faders[i].line.addView(unit,2);
-   if(narrow(345))addSpaced(card,toggle,-1,dp(48),8);
-   else{
+   boolean stacked=narrow(345);
+   if(!stacked){
     LayoutParams toggleSize=new LayoutParams(dp(60),dp(48));toggleSize.setMarginStart(dp(8));
     faders[i].line.addView(toggle,toggleSize);
    }
@@ -305,6 +307,7 @@ final class ChannelPanel extends LinearLayout {
     mark.setGravity(tick==Protocol.MIXER_MIN_DB?Gravity.START:tick==0?Gravity.END:Gravity.CENTER);
     scale.addView(mark,new LayoutParams(0,-2,1));
    }
+   if(stacked)addSpaced(card,toggle,-1,dp(48),8);
    toggle.setOnClickListener(v->{
     if(!editable())return;
     if(enabled[i]){
@@ -800,9 +803,13 @@ final class ChannelPanel extends LinearLayout {
  private static final class MuteButton extends FriendlyUi.StyledButton {
   private final FriendlyUi.Colors colors;
   private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
-  private boolean muted,initialized;
+  private boolean muted,initialized,pending;
   MuteButton(Context context){super(context);colors=FriendlyUi.colors(context);setStateListAnimator(null);}
+  void pending(String name){
+   pending=true;setText("…");setContentDescription(name+". Отправка команды звука");invalidate();
+  }
   void bind(String name,boolean next,boolean enabled){
+   if(pending){pending=false;setText("");invalidate();}
    if(!initialized||muted!=next){
     initialized=true;muted=next;
     if(muted)FriendlyUi.paintButton(this,colors.rose,colors.rose,colors.red,colors.line);
@@ -814,6 +821,7 @@ final class ChannelPanel extends LinearLayout {
   }
   @Override protected void onDraw(Canvas canvas){
    super.onDraw(canvas);
+   if(pending)return;
    float scale=getResources().getDisplayMetrics().density;
    canvas.save();canvas.translate(getWidth()/2f-12*scale,getHeight()/2f-12*scale);canvas.scale(scale,scale);
    paint.setColor(!isEnabled()?colors.muted:muted?colors.red:FriendlyUi.WHITE);
