@@ -2,6 +2,11 @@ name: Build Android APK
 
 on:
   workflow_dispatch:
+    inputs:
+      apk_only:
+        description: Build the experimental APK without running tests
+        type: boolean
+        default: false
   pull_request:
     branches: [main, master]
   push:
@@ -10,6 +15,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      APK_ONLY: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/experimental/0.131-phone' && inputs.apk_only }}
 
     steps:
       - uses: actions/checkout@v4
@@ -28,6 +35,7 @@ jobs:
           gradle-version: '8.9'
 
       - name: Test protocol
+        if: env.APK_ONLY != 'true'
         run: |
           javac -encoding UTF-8 -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/Protocol.java app/src/main/java/local/kontur/remote/Backup.java app/src/main/java/local/kontur/remote/Snapshot.java app/src/main/java/local/kontur/remote/PeqPreview.java app/src/main/java/local/kontur/remote/OutputControl.java app/src/main/java/local/kontur/remote/WritePreview.java app/src/main/java/local/kontur/remote/Ipv4Address.java tests/Ipv4AddressTest.java tests/WritePreviewTest.java app/src/main/java/local/kontur/remote/PresetArchive.java tests/PresetArchiveTest.java tests/PresetTest.java tests/In1GainTest.java tests/DiagnosticsTest.java tests/SnapshotTest.java tests/BackupTest.java tests/PhoneReplay.java tests/RecoveryReplay.java tests/OutputWriteAudit.java tests/Replay.java
           javac -encoding UTF-8 -cp /tmp/kontur-tests -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/DemoDevice.java tests/DemoDeviceTest.java
@@ -48,12 +56,14 @@ jobs:
         run: gradle :app:assembleDebug --stacktrace
 
       - name: Verify launcher icon
+        if: env.APK_ONLY != 'true'
         run: |
           apk="app/build/outputs/apk/debug/app-debug.apk"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/kontur-apk-badging.txt"
           grep -E '^application-icon-[0-9]+:.*ic_launcher\.png' "$RUNNER_TEMP/kontur-apk-badging.txt"
 
       - name: Test channel controls on Android
+        if: env.APK_ONLY != 'true'
         timeout-minutes: 12
         run: |
           sdk_tools="$ANDROID_HOME/cmdline-tools/latest/bin"
@@ -76,14 +86,14 @@ jobs:
           python3 tests/android-smoke.py "$RUNNER_TEMP/kontur-ui"
 
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && env.APK_ONLY != 'true'
         with:
-          name: KonturRemote-0.21-Android-screens
+          name: KonturRemote-0.22-Android-screens
           path: ${{ runner.temp }}/kontur-ui
           if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
         with:
-          name: KonturRemote-0.21-APK
+          name: KonturRemote-0.22-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

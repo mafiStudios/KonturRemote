@@ -366,11 +366,6 @@ final class ChannelPanel extends LinearLayout {
   }
   LinearLayout gainDelay=card(body);
   Numeric gain=new Numeric(gainDelay,"Усиление, дБ",round(selected.gainDb,0.01),-40,15,0.25,2,false,editable,refresh);
-  Button reset=null;
-  if(channel<16){
-   reset=button("Сбросить фильтры канала",false);
-   addSpaced(gainDelay,reset,-1,dp(48),8);
-  }
   Numeric delay=selected.hasDelay?new Numeric(gainDelay,"Задержка, мс",round(selected.delayRaw/96.0,0.001),0,10.208,1/96.0,3,false,editable,refresh):null;
   Button polarity=null;
   if(channel<16){
@@ -382,16 +377,15 @@ final class ChannelPanel extends LinearLayout {
    });
    polarity=toggle;
   }
-  buildEqualizer(selected,plot,filters,refresh,gain,delay,polarity,reset);
+  buildEqualizer(selected,plot,filters,refresh,gain,delay,polarity);
  }
 
- private void buildEqualizer(Snapshot.Channel selected,Graph plot,Filter[] filters,Runnable refresh,Numeric gain,Numeric delay,Button polarity,Button reset){
+ private void buildEqualizer(Snapshot.Channel selected,Graph plot,Filter[] filters,Runnable refresh,Numeric gain,Numeric delay,Button polarity){
   int channel=index;
   Snapshot.EqBand[] bands=selected.eqBands;
   BandDraft[] drafts=new BandDraft[bands.length];
   for(int i=0;i<bands.length;i++)drafts[i]=new BandDraft(bands[i]);
   Numeric[] values=new Numeric[3];
-  Runnable updateSelection=()->{};
   if(bands.length>0){
    LinearLayout eq=card(body);
    eq.addView(label("Эквалайзер · "+bands.length+" полос",16,colors.ink,true));
@@ -447,11 +441,9 @@ final class ChannelPanel extends LinearLayout {
    }
    if(bandIndex>=bands.length)bandIndex=0;
    bindBand.run();
-   updateSelection=bindBand;
-  }
-  if(reset!=null){
-   Runnable bindBand=updateSelection;
-   reset.setEnabled(editable()&&bands.length>0);
+   Button reset=button("Сбросить фильтры канала",false);
+   addSpaced(eq,reset,-1,dp(48),8);
+   reset.setEnabled(editable());
    reset.setOnClickListener(v->{
     if(!editable())return;
     for(int i=0;i<drafts.length;i++)if(Snapshot.supportsLivePeq(channel,bands[i]))drafts[i].reset();
