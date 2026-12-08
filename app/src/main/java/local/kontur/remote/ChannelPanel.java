@@ -35,7 +35,7 @@ final class ChannelPanel extends LinearLayout {
  private interface Edit {byte[] write(Protocol.Connect connect,byte[] before,Protocol.Log log)throws IOException;}
 
  private enum Page {
-  CHANNELS("Контур"), MIXER("Микшер"), SETTINGS("Настройка"), COMPRESSOR("Компрессор");
+  CHANNELS("Kontur Remote"), MIXER("Микшер"), SETTINGS("Настройка"), COMPRESSOR("Компрессор");
   final String label;
   Page(String label){this.label=label;}
  }

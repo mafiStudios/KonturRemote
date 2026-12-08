@@ -109,7 +109,7 @@ public class MainActivity extends Activity {
 
   LinearLayout header=new LinearLayout(this);
   header.setGravity(Gravity.CENTER_VERTICAL);
-  TextView brand=homeLabel("Контур",24,colors.ink);
+  TextView brand=homeLabel("Kontur Remote",24,colors.ink);
   header.addView(brand,new LinearLayout.LayoutParams(0,-2,1));
   Button options=homeButton("Ещё",false);
   options.setContentDescription("Ещё: оформление, файлы и диагностика");

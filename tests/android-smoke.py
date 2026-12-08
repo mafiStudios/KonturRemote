@@ -122,6 +122,7 @@ def run(directory):
     print(adb('shell', 'am', 'start', '-W', '-n', 'local.kontur.remote/.MainActivity').decode(), flush=True)
     find('Подключи Контур')
     find('Подключиться')
+    find('Kontur Remote')
     time.sleep(2)
 
     appearance('Светлое')
