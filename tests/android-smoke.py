@@ -24,7 +24,7 @@ def find(value, prop='text', timeout=18):
     while time.monotonic() < end:
         try:
             for node in hierarchy().iter('node'):
-                if node.get(prop) == value and bounds(node):
+                if node.get(prop, '').casefold() == value.casefold() and bounds(node):
                     return node
         except (ET.ParseError, subprocess.CalledProcessError):
             pass
@@ -62,7 +62,7 @@ def scroll_to(value, prop='text', down=True):
         x1, y1, x2, y2 = rectangle(scroll)
         for node in screen.iter('node'):
             rect = rectangle(node)
-            if node.get(prop) == value and rect and rect[3] - rect[1] >= 45:
+            if node.get(prop, '').casefold() == value.casefold() and rect and rect[3] - rect[1] >= 45:
                 return node
         if attempt == 3:
             break
