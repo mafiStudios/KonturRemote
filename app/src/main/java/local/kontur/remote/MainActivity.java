@@ -59,7 +59,7 @@ public class MainActivity extends Activity {
  private String[] presetNames;
  private volatile boolean closing;
 
- private static final String APPEARANCE="appearance", THEME_MODE="themeMode";
+ private static final String APPEARANCE="appearance", THEME_MODE="themeMode", TABLET_MODE="tabletMode";
 
  @Override protected void attachBaseContext(Context base){
   int mode=base.getSharedPreferences(APPEARANCE,MODE_PRIVATE).getInt(THEME_MODE,0);
@@ -109,7 +109,7 @@ public class MainActivity extends Activity {
 
   LinearLayout header=new LinearLayout(this);
   header.setGravity(Gravity.CENTER_VERTICAL);
-  TextView brand=homeLabel("Контур DSP",24,colors.ink);
+  TextView brand=homeLabel("Контур",24,colors.ink);
   header.addView(brand,new LinearLayout.LayoutParams(0,-2,1));
   Button options=homeButton("Ещё",false);
   options.setContentDescription("Ещё: оформление, файлы и диагностика");
@@ -122,7 +122,7 @@ public class MainActivity extends Activity {
   LinearLayout device=homeSection(homeColumns,"");
   device.setPadding(dp(18),dp(16),dp(18),dp(16));
   device.setBackground(FriendlyUi.gradient(this,colors.tint,colors.surface,12,colors.line));
-  homeTitle=homeLabel("Подключи свой A8",29,colors.ink);
+  homeTitle=homeLabel("Подключи Контур",29,colors.ink);
   device.addView(homeTitle);
   activePreset=homeLabel("",15,colors.accent);
   activePreset.setPadding(0,dp(3),0,0);
@@ -134,7 +134,7 @@ public class MainActivity extends Activity {
   connecting=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
   connecting.setIndeterminate(true);
   connecting.setVisibility(View.GONE);
-  connecting.setContentDescription("Чтение настроек A8");
+  connecting.setContentDescription("Чтение настроек");
   device.addView(connecting,new LinearLayout.LayoutParams(-1,dp(6)));
 
   firstConnection=FriendlyUi.column(this);
@@ -184,10 +184,10 @@ public class MainActivity extends Activity {
   original=homeButton("Экспорт исходного ZIP",false);
   compareFile=homeButton("Сравнить с текущим снимком",false);
   for(Button action:new Button[]{save,original,compareFile})action.setEnabled(false);
-  save.setOnClickListener(v->createFile("application/octet-stream",demo==null?"KonturA8_settings.bin":"KonturA8_Demo_settings.bin",SAVE));
+  save.setOnClickListener(v->createFile("application/octet-stream",demo==null?"Kontur_settings.bin":"Kontur_Demo_settings.bin",SAVE));
   original.setOnClickListener(v->{
    demoFileToSave=demo!=null;
-   createFile("application/zip",demoFileToSave?"KonturA8_Demo_ORIGINAL.zip":"KonturA8_ORIGINAL.zip",ORIGINAL);
+   createFile("application/zip",demoFileToSave?"Kontur_Demo_ORIGINAL.zip":"Kontur_ORIGINAL.zip",ORIGINAL);
   });
   compareFile.setOnClickListener(v->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
    .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),COMPARE));
@@ -219,13 +219,13 @@ public class MainActivity extends Activity {
  private void refreshHome(){
   boolean ready=settings!=null;
   boolean preview=demo!=null;
-  homeTitle.setText(preview?"Демо-режим":ready?"Твой звук A8":"Подключи свой A8");
+  homeTitle.setText(preview?"Демо-режим":ready?"Твой звук":"Подключи Контур");
   firstConnection.setVisibility(ready||preview?View.GONE:View.VISIBLE);
   activePreset.setVisibility(ready?View.VISIBLE:View.GONE);
   homeActions.setVisibility(ready?View.VISIBLE:View.GONE);
   read.setText(preview?"Обновить демо":ready?"Обновить настройки":"Подключиться");
   FriendlyUi.styleButton(read,!ready);
-  demoMode.setText(preview?"Выйти из демо":"Попробовать демо · без A8");
+  demoMode.setText(preview?"Выйти из демо":"Попробовать демо · без процессора");
   if(ready){
    int slot=Protocol.activeSlot(settings);
    String name=slot>=1&&presetNames!=null&&slot<=presetNames.length?presetNames[slot-1]:
@@ -238,7 +238,7 @@ public class MainActivity extends Activity {
  private void showAddress(){
   LinearLayout form=FriendlyUi.column(this);
   form.setPadding(dp(24),dp(8),dp(24),0);
-  form.addView(homeLabel("По умолчанию используется 192.168.1.10. Измени адрес, если он другой у твоего A8.",14,colors.muted));
+  form.addView(homeLabel("По умолчанию используется 192.168.1.10. Измени адрес, если он другой у твоего процессора.",14,colors.muted));
   EditText address=new EditText(this);
   address.setSingleLine(true);
   address.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);
@@ -301,13 +301,14 @@ public class MainActivity extends Activity {
  private void showTools(android.view.View anchor){
   PopupMenu menu=new PopupMenu(this,anchor);
   String[] labels={"Открыть BIN / ASW / KAPA","Экспорт текущего BIN","Экспорт исходного ZIP",
-   "Сравнить с текущим снимком","Резервные копии","Журнал диагностики","Адрес процессора","Оформление"};
+   "Сравнить с текущим снимком","Резервные копии","Журнал диагностики","Адрес процессора","Оформление","Режим планшета"};
   for(int i=0;i<labels.length;i++)menu.getMenu().add(0,i,i,labels[i]);
   menu.getMenu().findItem(1).setEnabled(save.isEnabled());
   menu.getMenu().findItem(2).setEnabled(original.isEnabled());
   menu.getMenu().findItem(3).setEnabled(compareFile.isEnabled());
   menu.getMenu().findItem(6).setEnabled(demo==null);
   menu.getMenu().findItem(7).setEnabled(read.isEnabled());
+  menu.getMenu().findItem(8).setCheckable(true).setChecked(tabletMode());
   menu.setOnMenuItemClickListener(item->{
    switch(item.getItemId()){
     case 0:startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),OPEN_BIN);break;
@@ -318,11 +319,21 @@ public class MainActivity extends Activity {
     case 5:showJournal();break;
     case 6:showAddress();break;
     case 7:showAppearance();break;
+    case 8:setTabletMode(!tabletMode());break;
     default:return false;
    }
    return true;
   });
   menu.show();
+ }
+
+ private boolean tabletMode(){
+  return getSharedPreferences(APPEARANCE,MODE_PRIVATE).getBoolean(TABLET_MODE,false);
+ }
+
+ private void setTabletMode(boolean enabled){
+  getSharedPreferences(APPEARANCE,MODE_PRIVATE).edit().putBoolean(TABLET_MODE,enabled).apply();
+  if(homeColumns!=null)layoutHomeColumns();
  }
 
  private void showAppearance(){
@@ -384,7 +395,7 @@ public class MainActivity extends Activity {
 
  private void layoutHomeColumns(){
   android.content.res.Configuration config=getResources().getConfiguration();
-  boolean wide=config.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE
+  boolean wide=tabletMode()&&config.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE
    &&config.screenWidthDp>=600;
   homeColumns.setOrientation(wide?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
   for(int i=0;i<homeColumns.getChildCount();i++){
@@ -476,7 +487,7 @@ public class MainActivity extends Activity {
    LinearLayout layout=new LinearLayout(this);
    android.app.Dialog screen=fullScreen(layout);
    ChannelPanel panel=new ChannelPanel(this,snapshot,channels,target==null?null:
-    (view,before,operation,fast)->writeOutput(view,target,before,operation,fast),screen::dismiss,demo!=null&&target!=null,title,mixerMemory,demo!=null?"demo":settingsAddress==null?"offline":settingsAddress.getHostAddress());
+    (view,before,operation,fast)->writeOutput(view,target,before,operation,fast),screen::dismiss,demo!=null&&target!=null,title,mixerMemory,demo!=null?"demo":settingsAddress==null?"offline":settingsAddress.getHostAddress(),tabletMode());
    screen.setOnKeyListener((dialog,key,event)->key==android.view.KeyEvent.KEYCODE_BACK
     &&event.getAction()==android.view.KeyEvent.ACTION_UP&&panel.backToChannels());
    layout.addView(panel,new LinearLayout.LayoutParams(-1,0,1));
@@ -494,7 +505,7 @@ public class MainActivity extends Activity {
    LinearLayout layout=new LinearLayout(this);
    android.app.Dialog screen=fullScreen(layout);
    boolean preview=demo!=null;
-   addToolbar(layout,screen,preview?"Уровни · Демо":"Уровни A8");
+   addToolbar(layout,screen,preview?"Уровни · Демо":"Уровни сигнала");
    ScrollView scroll=new ScrollView(this);
    LinearLayout body=new LinearLayout(this);
    body.setOrientation(LinearLayout.VERTICAL);
@@ -613,13 +624,13 @@ public class MainActivity extends Activity {
    try{
     Protocol.LiveChannels session=preferredSession(target);
     if(session==null){
-     if(operation==null)throw new IOException("Для связанных каналов нужен постоянный сеанс A8. Проверь соединение и обнови настройки.");
+     if(operation==null)throw new IOException("Для связанных каналов нужен постоянный соединение с процессором. Проверь соединение и обнови настройки.");
      finishChannelWrite(panel,operation.write(target.connect(false),this::line),null,null,active);
      return;
     }
     byte[] fresh=session.snapshot();
     if(!Arrays.equals(before,fresh)){
-     finishChannelWrite(panel,fresh,null,"Настройки A8 обновились. Проверь значения перед записью.",active);
+     finishChannelWrite(panel,fresh,null,"Настройки процессора обновились. Проверь значения перед записью.",active);
      return;
     }
     Protocol.ChannelChanges edits=session.edit();
@@ -633,9 +644,9 @@ public class MainActivity extends Activity {
      Protocol.Recovery result=edits.recover(observed);
      if(result==Protocol.Recovery.COMPLETE)finishChannelWrite(panel,observed,null,null,active);
      else if(result==Protocol.Recovery.RETRYABLE)
-      finishChannelWrite(panel,observed,live!=null?fast:null,"Запись прервалась. Показаны фактические настройки A8.",active);
+      finishChannelWrite(panel,observed,live!=null?fast:null,"Запись прервалась. Показаны фактические настройки процессора.",active);
      else{
-      finishChannelWrite(panel,observed,null,"Настройки A8 изменились. Проверь значения перед записью.",active);
+      finishChannelWrite(panel,observed,null,"Настройки процессора изменились. Проверь значения перед записью.",active);
      }
     }
    }catch(IOException|RuntimeException error){
@@ -751,7 +762,7 @@ public class MainActivity extends Activity {
 
  private void confirmArchiveRestore(android.net.Uri uri){
   if(settings==null||settingsTarget==null||presetNames==null){
-   Toast.makeText(this,"Считай настройки A8 повторно перед записью",Toast.LENGTH_LONG).show();
+   Toast.makeText(this,"Считай настройки процессора повторно перед записью",Toast.LENGTH_LONG).show();
    return;
   }
   byte[] before=settings;
@@ -833,7 +844,7 @@ public class MainActivity extends Activity {
 
  private void choosePresetFromFile(int slot,android.net.Uri uri){
   if(settings==null||settingsTarget==null||presetNames==null){
-   Toast.makeText(this,"Считай настройки A8 повторно перед записью",Toast.LENGTH_LONG).show();
+   Toast.makeText(this,"Считай настройки процессора повторно перед записью",Toast.LENGTH_LONG).show();
    return;
   }
   byte[] before=settings;
@@ -893,7 +904,8 @@ public class MainActivity extends Activity {
  }
 
  private void showPresetBackups(){
-  File[] files=backupFolder(demo!=null).listFiles((dir,name)->(name.startsWith("KonturA8-slot-")||name.startsWith("KonturA8-active-"))&&name.endsWith(".asw"));
+  File[] files=backupFolder(demo!=null).listFiles((dir,name)->(name.startsWith("Kontur-slot-")||name.startsWith("Kontur-active-")
+   ||name.startsWith("KonturA8-slot-")||name.startsWith("KonturA8-active-"))&&name.endsWith(".asw"));
   if(files==null||files.length==0){
    Toast.makeText(this,"Резервные копии пока отсутствуют",Toast.LENGTH_SHORT).show();
    return;
@@ -970,7 +982,7 @@ public class MainActivity extends Activity {
      kapaToSave=archive;
      status.setText("Выбери файл для сохранения KAPA");
      startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-      .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,demo==null?"KonturA8.kapa":"KonturA8_Demo.kapa"),SAVE_KAPA);
+      .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,demo==null?"Kontur.kapa":"Kontur_Demo.kapa"),SAVE_KAPA);
     });
    }catch(IOException error){
     line("Экспорт KAPA: "+error.getMessage());
@@ -1039,8 +1051,8 @@ public class MainActivity extends Activity {
   if(best!=null&&!ambiguous){if(!quiet)line("Выбрана Wi-Fi сеть с наиболее точным маршрутом к DSP: "+best+" (/ "+bestPrefix+")");return best;}
   if(ambiguous)throw new IOException("Несколько Wi-Fi сетей имеют одинаковый маршрут к "+target.getHostAddress()+". Отключи лишнюю Wi-Fi сеть.");
   if(wifiCount==1){if(!quiet)line("Предупреждение: точный маршрут не найден; используется единственная Wi-Fi сеть.");return onlyWifi;}
-  if(wifiCount==0)throw new IOException("Wi-Fi не подключён. Подключись к точке доступа Kontur A8.");
-  throw new IOException("Не удалось выбрать Wi-Fi сеть для "+target.getHostAddress()+". Подключись к Kontur A8 и отключи другие Wi-Fi сети.");
+  if(wifiCount==0)throw new IOException("Wi-Fi не подключён. Подключись к точке доступа Контур.");
+  throw new IOException("Не удалось выбрать Wi-Fi сеть для "+target.getHostAddress()+". Подключись к Контур и отключи другие Wi-Fi сети.");
  }
  private Protocol.Connect connection(InetAddress target)throws IOException{return connection(target,false);}
  private Protocol.Connect connection(InetAddress target,boolean meters)throws IOException{
@@ -1130,12 +1142,12 @@ public class MainActivity extends Activity {
   DeviceTarget device=meters->connection(target,meters);
   getPreferences(MODE_PRIVATE).edit().putString("address",host).apply();
   settings=null;presetNames=null;settingsTarget=null;settingsAddress=null;clearJournal();setPresetControls(false);
-  connecting.setVisibility(View.VISIBLE);status.setText("Подключаемся к A8…");
+  connecting.setVisibility(View.VISIBLE);status.setText("Подключаемся к Контуру…");
   deviceWorker.execute(()->{
    boolean presetsAvailable=false;
    String[] names=null;
    try{
-    line("========== НОВОЕ ЧТЕНИЕ KONTUR A8 ==========");
+    line("========== НОВОЕ ЧТЕНИЕ КОНТУР ==========");
     line("Цель: "+host+":7001; тайм-аут TCP "+Protocol.TCP_CONNECT_TIMEOUT_MS+" мс");
     closeLive();
     legacyTarget=null;

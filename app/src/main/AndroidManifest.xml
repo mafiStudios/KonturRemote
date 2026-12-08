@@ -4,7 +4,7 @@
     <application
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
-        android:label="Kontur Remote"
+        android:label="Контур"
         android:theme="@style/Theme.KonturRemote">
         <activity
             android:name=".MainActivity"

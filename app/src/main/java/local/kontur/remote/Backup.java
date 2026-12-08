@@ -50,7 +50,7 @@ public final class Backup {
   try(ZipOutputStream zip=new ZipOutputStream(out)){
    zip.putNextEntry(new ZipEntry("original.bin"));zip.write(b);zip.closeEntry();
    zip.putNextEntry(new ZipEntry("SHA256.txt"));zip.write((Protocol.hash(b)+"  original.bin\n").getBytes(StandardCharsets.US_ASCII));zip.closeEntry();
-   zip.putNextEntry(new ZipEntry("README.txt"));zip.write("KonturAudio A8, read-only snapshot (0x41). Restore format NOT verified. Do not upload this file to the DSP or rename it as a vendor preset. Keep a separate official preset export.\n".getBytes(StandardCharsets.UTF_8));zip.closeEntry();
+   zip.putNextEntry(new ZipEntry("README.txt"));zip.write("Kontur, read-only snapshot (0x41). Restore format NOT verified. Do not upload this file to the DSP or rename it as a vendor preset. Keep a separate official preset export.\n".getBytes(StandardCharsets.UTF_8));zip.closeEntry();
   }
  }
 }

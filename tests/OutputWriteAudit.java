@@ -132,7 +132,7 @@ public class OutputWriteAudit{
    require(Arrays.equals(Arrays.copyOfRange(payload,4,payload.length),Arrays.copyOfRange(replacement,2,replacement.length)),"active restore payload");
    try(java.util.stream.Stream<Path> files=Files.list(folder)){
     Path backup=files.findFirst().orElseThrow();
-    require(backup.getFileName().toString().startsWith("KonturA8-active-"),"active backup name");
+    require(backup.getFileName().toString().startsWith("Kontur-active-"),"active backup name");
     require(Arrays.equals(Files.readAllBytes(backup),Arrays.copyOfRange(active,2,active.length)),"active backup content");
    }
    Session stale=writeSession(replacement,new byte[0]);

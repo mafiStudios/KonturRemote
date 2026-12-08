@@ -75,9 +75,9 @@ public final class Protocol {
     finishStaleTransfer(in,out,socket,info,l,operationDeadline,timeoutMs);
     throw new IOException("Остаток старой передачи завершён; требуется новое чтение");
    }
-   throw new IOException("Устройство ответило, но модель KonturAudio A8 не подтверждена: "+hex(info));
+   throw new IOException("Устройство ответило, но совместимость не подтверждена. Ответ: "+hex(info));
   }
-  log(l,"Идентификация: модель KonturAudio A8 подтверждена");
+  log(l,"Идентификация: устройство Контур распознано");
   return info;
  }
  private static int blockNumber(byte[] b){return (b[4]&255)|((b[5]&255)<<8);}
@@ -268,13 +268,13 @@ public final class Protocol {
      if(packet.header!=null){
       send(link.output,packet.header);
       if(readFor(link.input,link.socket,1,PRESET_READY_TIMEOUT_MS,Long.MAX_VALUE,"готовность к записи канала")[0]!=1)
-       throw new IOException("A8 не готов принять параметры канала");
+       throw new IOException("Контур не готов принять параметры канала");
      }
      send(link.output,packet.payload);
      int size=packet.sequence<0?1:2;
      byte[] reply=readFor(link.input,link.socket,size,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"подтверждение записи канала");
      boolean accepted=packet.sequence<0?reply[0]==1:WritePreview.ackMatches(reply,packet.sequence);
-     if(!accepted)throw new IOException("A8 не подтвердил запись параметра канала");
+     if(!accepted)throw new IOException("Контур не подтвердил запись параметра канала");
     }
    }catch(IOException error){throw closeOnFailure(error);}
    confirmed=changes.expected.clone();
@@ -536,7 +536,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
     if(packet==null)continue;
     send(session.output,PeqPreview.header());
     byte[] ready=readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность к записи EQ");
-    if(ready[0]!=1)throw new IOException("A8 не готов к записи EQ: "+hex(ready));
+    if(ready[0]!=1)throw new IOException("Контур не готов к записи EQ: "+hex(ready));
     send(session.output,packet);
     try{log(logger,"EQ: ответ "+hex(readFor(session.input,session.socket,1,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ на запись EQ")));}
     catch(IOException error){log(logger,"EQ: ответ недоступен, проверяем чтением");}
@@ -556,7 +556,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
    byte[] snapshot=transferSettings(session.socket,null,logger,SETTINGS_HEADER_TIMEOUT_MS,
     SETTINGS_BLOCK_TIMEOUT_MS,deadlineAfter(SETTINGS_TOTAL_TIMEOUT_MS),0x45,new byte[]{(byte)slot});
    Snapshot.channels(snapshot);
-   if(activeSlot(snapshot)!=slot)throw new IOException("A8 вернул другой активный слот");
+   if(activeSlot(snapshot)!=slot)throw new IOException("Контур вернул другой активный слот");
    return snapshot;
   }
  }
@@ -609,7 +609,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   }
   try(WriteSession session=openWriteSession(connect,logger)){
    requireSameSlot(displayed,session.snapshot);
-   if(!Arrays.equals(activeBefore,session.snapshot))throw new IOException("Изменились активные настройки A8");
+   if(!Arrays.equals(activeBefore,session.snapshot))throw new IOException("Изменились активные настройки процессора");
    byte[] after=transferSettings(session.socket,null,logger,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,
     earlier(deadline,deadlineAfter(SETTINGS_TOTAL_TIMEOUT_MS)),0x41,new byte[]{(byte)slot,0});
    requireSameSlot(before,after);
@@ -642,7 +642,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
  }
 
  private static void backupPreset(byte[] snapshot,String label,File directory,Log logger)throws IOException{
-  File backup=File.createTempFile("KonturA8-"+label+"-", ".asw",directory);
+  File backup=File.createTempFile("Kontur-"+label+"-", ".asw",directory);
   try(FileOutputStream file=new FileOutputStream(backup)){
    file.write(snapshot,2,SIZE-2);
    file.getFD().sync();
@@ -660,7 +660,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
    send(session.output,header);
    ready=readFor(session.input,session.socket,1,5000,deadline,"повтор готовности к записи слота");
   }
-  if(ready[0]!=1)throw new IOException("A8 не готов принять сохранённый пресет");
+  if(ready[0]!=1)throw new IOException("Контур не готов принять сохранённый пресет");
   byte[] payload=new byte[SIZE+2];
   payload[0]=(byte)payload.length;payload[1]=(byte)(payload.length>>>8);
   System.arraycopy(imported,2,payload,4,SIZE-2);
@@ -673,9 +673,9 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
    for(int i=0;i<4;i++)packet[i]=(byte)(checksum>>>(i*8));
    send(session.output,packet);
    if(readFor(session.input,session.socket,1,5000,deadline,"ACK блока "+block)[0]!=1)
-    throw new IOException("A8 не подтвердил блок "+block);
+    throw new IOException("Контур не подтвердил блок "+block);
   }
-  log(logger,"A8 подтвердил приём 30 блоков");
+  log(logger,"Контур подтвердил приём 30 блоков");
  }
 
  static byte[] presetNameHeader(int slot){
@@ -701,7 +701,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
    if(names[slot-1].equals(expected))return names;
    send(session.output,header);
    if(readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность к записи имени пресета")[0]!=1)
-    throw new IOException("A8 не готов принять имя пресета");
+    throw new IOException("Контур не готов принять имя пресета");
    send(session.output,packet);
    try{log(logger,"Имя пресета: ответ "+hex(readFor(session.input,session.socket,1,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ на запись имени пресета")));}
    catch(IOException error){log(logger,"Имя пресета: проверим результат повторным чтением");}
@@ -839,7 +839,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
    if(Snapshot.name(before,offset,32).equals(Snapshot.name(packet,6,32)))return before;
    send(session.output,commandFrame(0x47,new byte[]{0x22,0,0,0,0x22,0}));
    if(readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность к записи имени")[0]!=1)
-    throw new IOException("A8 не готов принять имя");
+    throw new IOException("Контур не готов принять имя");
    send(session.output,packet);
    try{log(logger,"Имя канала: ответ "+hex(readFor(session.input,session.socket,1,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ на запись имени")));}
    catch(IOException error){log(logger,"Имя канала: проверим результат повторным чтением");}
@@ -1072,7 +1072,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
    if(Arrays.equals(expected,before))return before;
    send(session.output,compressorHeader());
    if(readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность компрессора")[0]!=1)
-    throw new IOException("A8 не готов принять параметры компрессора");
+    throw new IOException("Контур не готов принять параметры компрессора");
    send(session.output,packet);
    try{log(logger,"Компрессор: ответ "+hex(readFor(session.input,session.socket,1,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ компрессора")));}
    catch(IOException error){log(logger,"Компрессор: проверим результат повторным чтением");}
@@ -1168,7 +1168,7 @@ static byte[] setVerifiedFilter(Connect connect,byte[] displayed,int channel,boo
    if(!OutputControl.sameFilter(displayed,before,channel,highPass))throw new IOException("Срез изменился. Считай настройки снова.");
    if(OutputControl.matchesFilter(before,request,channel,highPass)){log(logger,"Срез: уже установлено, запись не требовалась");return before;}
    send(session.output,OutputControl.filterHeader());byte[] ready=readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность к записи среза");
-   log(logger,"Срез: READY "+hex(ready));if(ready[0]!=1)throw new IOException("A8 не готов к записи среза: "+hex(ready));
+   log(logger,"Срез: READY "+hex(ready));if(ready[0]!=1)throw new IOException("Контур не готов к записи среза: "+hex(ready));
    send(session.output,request);
    try{byte[] ack=readFor(session.input,session.socket,1,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ на запись среза");log(logger,"Срез: ответ "+hex(ack));}
    catch(IOException error){log(logger,"Срез: ответ недоступен, проверяем чтением");}
@@ -1269,7 +1269,7 @@ private static void requireOnlyRange(byte[] before,byte[] after,int offset,int s
   DataInputStream in=new DataInputStream(s.getInputStream());OutputStream out=s.getOutputStream();
   send(out,frame(0x24,METER_REQUEST));check(read(in,108));
   try(FileOutputStream f=new FileOutputStream(new File(folder,"settings.bin"))){f.write(result);}
-  return "KonturAudio A8 / "+result.length+" bytes / CRC OK";
+  return "Контур / "+result.length+" bytes / CRC OK";
  }
 }
 

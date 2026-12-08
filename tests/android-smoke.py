@@ -120,14 +120,14 @@ def run(directory):
     adb('shell', 'wm', 'density', '384')
     adb('shell', 'wm', 'dismiss-keyguard', check=False)
     print(adb('shell', 'am', 'start', '-W', '-n', 'local.kontur.remote/.MainActivity').decode(), flush=True)
-    find('Подключи свой A8')
+    find('Подключи Контур')
     find('Подключиться')
     time.sleep(2)
 
     appearance('Светлое')
-    find('Подключи свой A8')
+    find('Подключи Контур')
     screenshot(directory, '01-home-light')
-    tap('Попробовать демо · без A8')
+    tap('Попробовать демо · без процессора')
     tap('Настроить каналы  ›')
 
     audible = 'Вход 1. Звук включён. Отключить звук'
@@ -241,23 +241,35 @@ def run(directory):
     screenshot(directory, '06-mixer-large-text')
     tap('Назад', 'content-desc')
     tap('Назад', 'content-desc')
-    # Changing the system font scale recreates the activity. Reopen channels
-    # after that change so orientation is tested without a second event.
+    # Use a realistic tablet viewport, then check all ten output cards.
     adb('shell', 'settings', 'put', 'system', 'font_scale', '1.0')
-    adb('shell', 'wm', 'size', '864x1728')
-    tap('Настроить каналы  ›')
-    tap('Выходы')
+    adb('shell', 'wm', 'size', '1200x1920')
+    adb('shell', 'wm', 'density', '320')
     adb('shell', 'wm', 'user-rotation', 'lock', '1')
     try:
-        # The first two outputs share a row in landscape.
-        first, second = find('Выход 1'), find('Выход 2')
-        assert abs(bounds(first)[1] - bounds(second)[1]) < 12
-        assert bounds(first)[0] < bounds(second)[0]
+        tools_menu()
+        tap('Режим планшета')
+        tap('Настроить каналы  ›')
+        tap('Выходы')
+        first, sixth = find('Выход 1'), find('Выход 6')
+        assert abs(bounds(first)[1] - bounds(sixth)[1]) < 12
+        assert bounds(first)[0] < bounds(sixth)[0]
+        visible = {node.get('text') for node in hierarchy().iter('node') if rectangle(node)}
+        assert all(f'Выход {number}' in visible for number in range(1, 11)), visible
+        screenshot(directory, '08-tablet-outputs')
+        tap('Микшер')
+        find('Вход 8 · регулятор уровня маршрута', 'content-desc')
+        screenshot(directory, '09-tablet-mixer')
+        tap('Назад', 'content-desc')
         tap('Настройка')
         graph = find('Амплитудно-частотная характеристика', 'content-desc')
         filters = find('Кроссовер')
         assert rectangle(graph)[2] <= rectangle(filters)[0]
-        screenshot(directory, '08-settings-landscape')
+        screenshot(directory, '10-tablet-settings')
+        tap('Назад', 'content-desc')
+        tap('Компрессор')
+        find('Кривая компрессии: вход и выход', 'content-desc')
+        screenshot(directory, '11-tablet-compressor')
     except Exception:
         screenshot(directory, 'landscape-failure')
         (directory / 'landscape-failure.xml').write_bytes(ET.tostring(hierarchy(), encoding='utf-8'))
