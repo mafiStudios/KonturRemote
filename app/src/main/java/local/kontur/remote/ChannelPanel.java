@@ -511,7 +511,7 @@ final class ChannelPanel extends LinearLayout {
   if(channel<16){
    Button toggle=button(selected.inverted?"Полярность −":"Полярность +",!selected.inverted);
    toggle.setTag(selected.inverted);toggle.setEnabled(editable);
-   addSpaced(gainDelay,toggle,wide?-2:-1,controlSize(),8);
+   addSpaced(gainDelay,toggle,-1,controlSize(),8);
    toggle.setOnClickListener(v->{
     if(!editable())return;
     boolean next=!(boolean)toggle.getTag();toggle.setTag(next);toggle.setText(next?"Полярность −":"Полярность +");style(toggle,!next);changed();
@@ -923,7 +923,10 @@ final class ChannelPanel extends LinearLayout {
     View title=line.getChildAt(0);
     title.setLayoutParams(new LayoutParams(0,-2,1));
    }
-   line.addView(slider,position,new LayoutParams(0,controlSize(),2));
+   LayoutParams sliderSize=new LayoutParams(0,controlSize(),2);
+   sliderSize.setMarginStart(dp(8));
+   sliderSize.setMarginEnd(dp(8));
+   line.addView(slider,position,sliderSize);
   }
   void allow(boolean allowed){field.setEnabled(allowed);minus.setEnabled(allowed);plus.setEnabled(allowed);if(slider!=null)slider.setEnabled(allowed);}
   void setText(String value){
@@ -1057,7 +1060,7 @@ final class ChannelPanel extends LinearLayout {
    styleCard(graphCard);
    ((LinearLayout)graphCard.getParent()).removeView(graphCard);
    (wide?graphPane:body).addView(graphCard,0,new LayoutParams(-1,-2));
-   graphCard.getChildAt(0).getLayoutParams().height=dp(wide?Math.max(150,Math.min(260,(int)(getHeight()/getResources().getDisplayMetrics().density/2))):page==Page.COMPRESSOR?220:190);
+   graphCard.getChildAt(0).getLayoutParams().height=dp(wide?Math.max(150,Math.min(page==Page.SETTINGS?230:260,(int)(getHeight()/getResources().getDisplayMetrics().density/2))):page==Page.COMPRESSOR?220:190);
   }
   if(channelControls!=null){
    ((LinearLayout)channelControls.getParent()).removeView(channelControls);
