@@ -429,6 +429,15 @@ final class ChannelPanel extends LinearLayout {
    TextView unit=label("дБ",13,colors.muted,false);
    unit.setPadding(0,0,dp(6),0);
    faders[i].line.addView(unit,2);
+   if(wide){
+    Numeric fader=faders[i];
+    LayoutParams fieldSize=(LayoutParams)fader.field.getLayoutParams();
+    fieldSize.width=dp(49);fieldSize.weight=0;
+    fader.field.setLayoutParams(fieldSize);
+    card.removeView(fader.slider);
+    fader.slider.setPadding(dp(6),0,dp(6),0);
+    fader.line.addView(fader.slider,3,new LayoutParams(0,controlSize(),1));
+   }
    boolean stacked=!wide&&narrow(345);
    if(!stacked){
     LayoutParams toggleSize=new LayoutParams(dp(wide?46:60),controlSize());toggleSize.setMarginStart(dp(8));
