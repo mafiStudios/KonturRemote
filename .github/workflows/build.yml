@@ -10,7 +10,7 @@ on:
   pull_request:
     branches: [main, master]
   push:
-    branches: [main, master, 'experimental/0.131-phone', 'experimental/1.0', 'experimental/1.1-tablet-preview']
+    branches: [main, master, 'experimental/0.131-phone', 'experimental/1.0', 'experimental/1.1-tablet-preview', 'experimental/1.1']
 
 jobs:
   build:
@@ -55,7 +55,13 @@ jobs:
           java -cp /tmp/kontur-tests local.kontur.remote.PhoneReplay
           java -cp /tmp/kontur-tests local.kontur.remote.Replay tests/replay.txt
       - name: Build APK
-        run: gradle :app:assembleDebug --stacktrace
+        id: apk
+        run: |
+          gradle :app:assembleDebug --stacktrace
+          version="$(sed -n "s/.*versionName '\([^']*\)'.*/\1/p" app/build.gradle)"
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          cp app/build/outputs/apk/debug/app-debug.apk "app/build/outputs/apk/debug/KonturRemote-$version.apk"
 
       - name: Verify launcher icon
         if: env.APK_ONLY != 'true'
@@ -90,13 +96,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && env.APK_ONLY != 'true'
         with:
-          name: ${{ github.ref == 'refs/heads/experimental/1.1-tablet-preview' && 'KonturRemote-tablet-review' || 'KonturRemote-1.0-Android-screens' }}
+          name: ${{ github.ref == 'refs/heads/experimental/1.1-tablet-preview' && 'KonturRemote-tablet-review' || format('KonturRemote-{0}-Android-screens', steps.apk.outputs.version) }}
           path: ${{ runner.temp }}/kontur-ui
           if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
         if: github.ref != 'refs/heads/experimental/1.1-tablet-preview'
         with:
-          name: KonturRemote-1.0-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: KonturRemote-${{ steps.apk.outputs.version }}-APK
+          path: app/build/outputs/apk/debug/KonturRemote-${{ steps.apk.outputs.version }}.apk
           if-no-files-found: error
