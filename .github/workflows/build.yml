@@ -10,13 +10,13 @@ on:
   pull_request:
     branches: [main, master]
   push:
-    branches: [main, master, 'experimental/0.131-phone']
+    branches: [main, master, 'experimental/0.131-phone', 'experimental/1.0']
 
 jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      APK_ONLY: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/experimental/0.131-phone' && inputs.apk_only }}
+      APK_ONLY: ${{ github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/experimental/') && inputs.apk_only }}
 
     steps:
       - uses: actions/checkout@v4
@@ -39,6 +39,8 @@ jobs:
         run: |
           javac -encoding UTF-8 -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/Protocol.java app/src/main/java/local/kontur/remote/Backup.java app/src/main/java/local/kontur/remote/Snapshot.java app/src/main/java/local/kontur/remote/PeqPreview.java app/src/main/java/local/kontur/remote/OutputControl.java app/src/main/java/local/kontur/remote/WritePreview.java app/src/main/java/local/kontur/remote/Ipv4Address.java tests/Ipv4AddressTest.java tests/WritePreviewTest.java app/src/main/java/local/kontur/remote/PresetArchive.java tests/PresetArchiveTest.java tests/PresetTest.java tests/In1GainTest.java tests/DiagnosticsTest.java tests/SnapshotTest.java tests/BackupTest.java tests/PhoneReplay.java tests/RecoveryReplay.java tests/OutputWriteAudit.java tests/Replay.java
           javac -encoding UTF-8 -cp /tmp/kontur-tests -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/DemoDevice.java tests/DemoDeviceTest.java
+          javac -encoding UTF-8 -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/ChannelLinks.java tests/ChannelLinksTest.java
+          java -cp /tmp/kontur-tests local.kontur.remote.ChannelLinksTest
           java -cp /tmp/kontur-tests local.kontur.remote.DemoDeviceTest
           java -cp /tmp/kontur-tests local.kontur.remote.Ipv4AddressTest
           java -cp /tmp/kontur-tests local.kontur.remote.WritePreviewTest
@@ -88,12 +90,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && env.APK_ONLY != 'true'
         with:
-          name: KonturRemote-0.22-Android-screens
+          name: KonturRemote-1.0-Android-screens
           path: ${{ runner.temp }}/kontur-ui
           if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
         with:
-          name: KonturRemote-0.22-APK
+          name: KonturRemote-1.0-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

@@ -121,6 +121,7 @@ def run(directory):
     adb('shell', 'wm', 'dismiss-keyguard', check=False)
     print(adb('shell', 'am', 'start', '-W', '-n', 'local.kontur.remote/.MainActivity').decode(), flush=True)
     find('Подключи свой A8')
+    find('Подключиться')
     time.sleep(2)
 
     appearance('Светлое')
@@ -140,6 +141,20 @@ def run(directory):
         tap(muted, 'content-desc')
         find(audible, 'content-desc')
 
+    tap('Синхронизация')
+    tap('Добавить связь')
+    for channel in (1, 2):
+        choice = next(n.get('text') for n in hierarchy().iter('node')
+                      if n.get('text', '').startswith(f'Вход {channel} · '))
+        tap(choice)
+    tap('Mute', scroll=True)
+    tap('Сохранить')
+    tap(audible, 'content-desc')
+    find(muted, 'content-desc')
+    find('Вход 2. Звук выключен. Включить звук', 'content-desc')
+    tap(muted, 'content-desc')
+    find('Вход 2. Звук включён. Отключить звук', 'content-desc')
+
     tap('Настроить')
     assert_blue(find('Полярность +'))
     tap('Тип: PEQ ▾', scroll=True)
@@ -147,14 +162,13 @@ def run(directory):
     find('Тип: Low-shelf ▾')
     tap('Полоса включена', scroll=True)
     find('Полоса выключена')
-    tap('Применить')
     find('Изменения применены')
+    assert not any(n.get('text') == 'Применить' for n in hierarchy().iter('node'))
     scroll_to('Тип: Low-shelf ▾')
     scroll_to('Полоса выключена')
     tap('Сбросить фильтры канала', scroll=True)
     scroll_to('Тип: PEQ ▾', down=False)
     scroll_to('Полоса включена', down=False)
-    tap('Применить')
     find('Изменения применены')
     assert_blue(scroll_to('Полоса включена'))
     first_band = scroll_to('Полоса 1 из 10', 'content-desc', down=False)
@@ -172,15 +186,12 @@ def run(directory):
     assert bounds(level)[0] < bounds(unit)[0] < bounds(increase)[0] < bounds(on)[0]
     find('-40')
     tap('Вход 1 · уменьшить уровень маршрута', 'content-desc')
-    tap('Применить')
     find('Изменения применены')
     assert find('Вход 1 · уровень маршрута, дБ', 'content-desc').get('text') == '-0.25'
     tap('Вкл')
-    tap('Применить')
     find('Изменения применены')
     tap('Выкл')
     assert find('Вход 1 · уровень маршрута, дБ', 'content-desc').get('text') == '-0.25'
-    tap('Применить')
     find('Изменения применены')
     screenshot(directory, '03-mixer-light')
 
@@ -190,10 +201,8 @@ def run(directory):
         find('Срез включён', timeout=3)
     except AssertionError:
         tap('Срез выключен')
-        tap('Применить')
         find('Изменения применены')
     tap('Сбросить фильтры канала', scroll=True)
-    tap('Применить')
     find('Изменения применены')
     scroll_to('Срез включён', down=False)
     tap('Назад', 'content-desc')
@@ -230,6 +239,22 @@ def run(directory):
     assert x2-x1 >= 115 and y2-y1 >= 115
     assert rectangle(find('Вкл'))[1] > y2
     screenshot(directory, '06-mixer-large-text')
+    tap('Назад', 'content-desc')
+    adb('shell', 'settings', 'put', 'system', 'font_scale', '1.0')
+    adb('shell', 'wm', 'size', '864x1728')
+    adb('shell', 'wm', 'user-rotation', 'lock', '1')
+    try:
+        # The first two outputs share a row in landscape.
+        first, second = find('Выход 1'), find('Выход 2')
+        assert abs(bounds(first)[1] - bounds(second)[1]) < 12
+        assert bounds(first)[0] < bounds(second)[0]
+        tap('Настройка')
+        graph = find('Амплитудно-частотная характеристика', 'content-desc')
+        filters = find('Кроссовер')
+        assert rectangle(graph)[2] <= rectangle(filters)[0]
+        screenshot(directory, '08-settings-landscape')
+    finally:
+        adb('shell', 'wm', 'user-rotation', 'free')
 
 
 if __name__ == '__main__':

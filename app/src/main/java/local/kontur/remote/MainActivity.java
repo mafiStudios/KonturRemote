@@ -29,6 +29,7 @@ public class MainActivity extends Activity {
  private interface DeviceTarget {Protocol.Connect connect(boolean meters)throws IOException;}
  private DeviceTarget settingsTarget;
  private InetAddress settingsAddress;
+ private LinearLayout homeColumns;
  private DemoDevice demo;
  private String logToSave;
  private byte[] kapaToSave;
@@ -115,7 +116,10 @@ public class MainActivity extends Activity {
   header.addView(options,new LinearLayout.LayoutParams(-2,dp(48)));
   root.addView(header);
 
-  LinearLayout device=homeSection(root,"");
+  homeColumns=FriendlyUi.column(this);
+  homeColumns.setGravity(android.view.Gravity.TOP);
+  root.addView(homeColumns);
+  LinearLayout device=homeSection(homeColumns,"");
   device.setPadding(dp(18),dp(16),dp(18),dp(16));
   device.setBackground(FriendlyUi.gradient(this,colors.tint,colors.surface,12,colors.line));
   homeTitle=homeLabel("Подключи свой A8",29,colors.ink);
@@ -143,14 +147,15 @@ public class MainActivity extends Activity {
   device.addView(firstConnection);
   ip=getPreferences(MODE_PRIVATE).getString("address","192.168.1.10");
 
-  read=homeButton("Подключиться к A8",true);
+  read=homeButton("Подключиться",true);
   addHomeAction(device,read);
   read.setOnClickListener(v->{if(demo==null)start();else loadDemo();});
   demoMode=homeButton("Попробовать демо",false);
   addHomeAction(device,demoMode);
   demoMode.setOnClickListener(v->{if(demo==null)enterDemo();else exitDemo();});
 
-  homeActions=homeSection(root,"Настройка звука");
+  homeActions=homeSection(homeColumns,"Настройка звука");
+  layoutHomeColumns();
   TextView description=homeLabel("Выбери канал, чтобы настроить усиление, эквалайзер и срезы.",15,colors.muted);
   description.setPadding(0,dp(3),0,dp(8));
   homeActions.addView(description);
@@ -218,7 +223,7 @@ public class MainActivity extends Activity {
   firstConnection.setVisibility(ready||preview?View.GONE:View.VISIBLE);
   activePreset.setVisibility(ready?View.VISIBLE:View.GONE);
   homeActions.setVisibility(ready?View.VISIBLE:View.GONE);
-  read.setText(preview?"Обновить демо":ready?"Обновить настройки":"Подключиться к A8");
+  read.setText(preview?"Обновить демо":ready?"Обновить настройки":"Подключиться");
   FriendlyUi.styleButton(read,!ready);
   demoMode.setText(preview?"Выйти из демо":"Попробовать демо · без A8");
   if(ready){
@@ -372,6 +377,25 @@ public class MainActivity extends Activity {
 
  private int dp(int size){return FriendlyUi.dp(this,size);}
 
+ @Override public void onConfigurationChanged(android.content.res.Configuration config){
+  super.onConfigurationChanged(config);
+  if(homeColumns!=null)layoutHomeColumns();
+ }
+
+ private void layoutHomeColumns(){
+  android.content.res.Configuration config=getResources().getConfiguration();
+  boolean wide=config.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE
+   &&config.screenWidthDp>=600;
+  homeColumns.setOrientation(wide?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
+  for(int i=0;i<homeColumns.getChildCount();i++){
+   View card=homeColumns.getChildAt(i);
+   LinearLayout.LayoutParams size=(LinearLayout.LayoutParams)card.getLayoutParams();
+   size.width=wide?0:-1;size.weight=wide?1:0;
+   size.setMarginStart(wide&&i>0?dp(12):0);
+   card.setLayoutParams(size);
+  }
+ }
+
  private LinearLayout homeSection(LinearLayout root,String label){
   LinearLayout section=new LinearLayout(this);
   section.setOrientation(LinearLayout.VERTICAL);
@@ -452,7 +476,7 @@ public class MainActivity extends Activity {
    LinearLayout layout=new LinearLayout(this);
    android.app.Dialog screen=fullScreen(layout);
    ChannelPanel panel=new ChannelPanel(this,snapshot,channels,target==null?null:
-    (view,before,operation,fast)->writeOutput(view,target,before,operation,fast),screen::dismiss,demo!=null&&target!=null,title,mixerMemory);
+    (view,before,operation,fast)->writeOutput(view,target,before,operation,fast),screen::dismiss,demo!=null&&target!=null,title,mixerMemory,demo!=null?"demo":settingsAddress==null?"offline":settingsAddress.getHostAddress());
    screen.setOnKeyListener((dialog,key,event)->key==android.view.KeyEvent.KEYCODE_BACK
     &&event.getAction()==android.view.KeyEvent.ACTION_UP&&panel.backToChannels());
    layout.addView(panel,new LinearLayout.LayoutParams(-1,0,1));
@@ -589,7 +613,7 @@ public class MainActivity extends Activity {
    try{
     Protocol.LiveChannels session=preferredSession(target);
     if(session==null){
-     if(operation==null)throw new IOException("Сеанс изменился. Проверь параметры перед повтором.");
+     if(operation==null)throw new IOException("Для связанных каналов нужен постоянный сеанс A8. Проверь соединение и обнови настройки.");
      finishChannelWrite(panel,operation.write(target.connect(false),this::line),null,null,active);
      return;
     }
