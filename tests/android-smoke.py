@@ -258,6 +258,10 @@ def run(directory):
         filters = find('Кроссовер')
         assert rectangle(graph)[2] <= rectangle(filters)[0]
         screenshot(directory, '08-settings-landscape')
+    except Exception:
+        screenshot(directory, 'landscape-failure')
+        (directory / 'landscape-failure.xml').write_bytes(ET.tostring(hierarchy(), encoding='utf-8'))
+        raise
     finally:
         adb('shell', 'wm', 'user-rotation', 'free')
 

@@ -130,7 +130,6 @@ final class ChannelPanel extends LinearLayout {
   scroll.addView(body);
   workspace.addView(scroll,new LayoutParams(0,-1,1.45f));
   addView(workspace,new LayoutParams(-1,0,1));
-  wide=wideLayout();
 
   retryButton=button("Повторить отправку",false);
   LayoutParams footer=new LayoutParams(-1,dp(52));
@@ -944,15 +943,15 @@ final class ChannelPanel extends LinearLayout {
  private String channelLabel(int channel){return channel<8?"Вход "+(channel+1):"Выход "+(channel-7);}
  private String name(int channel){return channels[channel].name.isEmpty()?channelLabel(channel):channels[channel].name;}
  private int dp(int value){return FriendlyUi.dp(getContext(),value);}
- private boolean wideLayout(){
-  android.content.res.Configuration config=getResources().getConfiguration();
-  return config.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE&&config.screenWidthDp>=600;
- }
- @Override protected void onConfigurationChanged(android.content.res.Configuration config){
-  super.onConfigurationChanged(config);
-  if(wide==wideLayout())return;
-  wide=wideLayout();
-  if(page==Page.CHANNELS)render(scroll.getScrollY());else positionGraph();
+ @Override protected void onSizeChanged(int width,int height,int oldWidth,int oldHeight){
+  super.onSizeChanged(width,height,oldWidth,oldHeight);
+  if(width==oldWidth)return;
+  post(()->{
+   boolean next=getWidth()>=dp(600);
+   if(wide==next)return;
+   wide=next;
+   if(page==Page.CHANNELS)render(scroll.getScrollY());else positionGraph();
+  });
  }
  private void positionGraph(){
   if(graphCard!=null){
@@ -964,7 +963,8 @@ final class ChannelPanel extends LinearLayout {
  }
  private boolean narrow(int width){
   android.content.res.Configuration config=getResources().getConfiguration();
-  int available=wide&&graphCard!=null?(int)(config.screenWidthDp*1.45f/2.45f):config.screenWidthDp;
+  int widthDp=getWidth()>0?Math.round(getWidth()/getResources().getDisplayMetrics().density):config.screenWidthDp;
+  int available=wide&&graphCard!=null?(int)(widthDp*1.45f/2.45f):widthDp;
   return available<width||config.fontScale>=1.2f;
  }
  private void addSpaced(LinearLayout parent,View child,int width,int height,int gap){
