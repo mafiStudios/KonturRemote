@@ -240,8 +240,13 @@ def run(directory):
     assert rectangle(find('Вкл'))[1] > y2
     screenshot(directory, '06-mixer-large-text')
     tap('Назад', 'content-desc')
+    tap('Назад', 'content-desc')
+    # Changing the system font scale recreates the activity. Reopen channels
+    # after that change so orientation is tested without a second event.
     adb('shell', 'settings', 'put', 'system', 'font_scale', '1.0')
     adb('shell', 'wm', 'size', '864x1728')
+    tap('Настроить каналы  ›')
+    tap('Выходы')
     adb('shell', 'wm', 'user-rotation', 'lock', '1')
     try:
         # The first two outputs share a row in landscape.
