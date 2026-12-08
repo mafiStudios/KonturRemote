@@ -18,24 +18,26 @@ final class FriendlyUi {
  static final class Colors {
   final boolean dark;
   final int paper,surface,cardEnd,ink,muted,accent,line,tint,red,rose,graph,track;
-  Colors(boolean dark){
+  Colors(boolean dark){this(dark,false);}
+  Colors(boolean dark,boolean tablet){
    this.dark=dark;
-   paper=dark?0xff0f1723:0xffedf2f7;
-   surface=dark?0xff1d2b3e:0xffffffff;
-   cardEnd=dark?0xff172335:0xffedf2f7;
+   paper=tablet?0xff0f2136:dark?0xff0f1723:0xffedf2f7;
+   surface=tablet?0xff1d3854:dark?0xff1d2b3e:0xffffffff;
+   cardEnd=tablet?0xff152c45:dark?0xff172335:0xffedf2f7;
    ink=dark?0xffedf4ff:0xff101f36;
    muted=dark?0xffb5c5d8:0xff4b6076;
    accent=dark?0xff83c4ff:BLUE;
-   line=dark?0xff3b506b:0xffcbd6e3;
-   tint=dark?0xff233e60:0xffdceeff;
+   line=tablet?0xff3d6080:dark?0xff3b506b:0xffcbd6e3;
+   tint=tablet?0xff284f75:dark?0xff233e60:0xffdceeff;
    red=dark?0xffffa6b0:0xffa4283b;
    rose=dark?0xff502936:0xfffde8ec;
-   graph=dark?0xff142133:0xfff8fbff;
-   track=dark?0xff344861:0xffd4dee8;
+   graph=tablet?0xff152b45:dark?0xff142133:0xfff8fbff;
+   track=tablet?0xff35536f:dark?0xff344861:0xffd4dee8;
   }
  }
 
  private static final Colors LIGHT=new Colors(false), DARK=new Colors(true);
+ static final Colors TABLET_DARK=new Colors(true,true);
 
  static class StyledButton extends Button {
   StyledButton(Context context){super(context);}

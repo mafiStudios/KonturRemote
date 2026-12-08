@@ -228,7 +228,7 @@ final class ChannelPanel extends LinearLayout {
     name.setOnClickListener(v->rename(c));
     badge.setOnClickListener(v->rename(c));
    }
-   MuteButton mute=new MuteButton(getContext());mutes[c]=mute;
+   MuteButton mute=new MuteButton(getContext(),activeColors(),wide);mutes[c]=mute;
    mute.setOnClickListener(v->{
     if(!editable())return;
     byte[] before=snapshot;int value=channels[c].isMuted()?1:0;
@@ -239,9 +239,9 @@ final class ChannelPanel extends LinearLayout {
    });
    if(!wide)top.addView(mute,new LayoutParams(controlSize(),controlSize()));
 
-   Meter meter=new Meter(getContext());
+   Meter meter=new Meter(getContext(),activeColors());
    meters[c]=meter;
-   if(wide)top.addView(meter,new LayoutParams(dp(narrow(780)?75:120),dp(20)));
+   if(wide)top.addView(meter,new LayoutParams(dp(narrow(780)?100:180),dp(20)));
    else card.addView(meter,new LayoutParams(-1,dp(25)));
    meter.show(sample,c);
    LinearLayout links=row();addSpaced(card,links,-1,-2,4);
@@ -973,6 +973,8 @@ final class ChannelPanel extends LinearLayout {
  }
  private int controlSize(){return dp(wide?36:48);}
  private void sizeHeader(){
+  setBackgroundColor(activeColors().paper);
+  style(back,false);
   header.setPadding(dp(12),dp(wide?4:8),dp(12),dp(wide?4:8));
   groups.setPadding(dp(12),0,dp(12),dp(wide?4:8));
   back.setLayoutParams(new LayoutParams(controlSize(),controlSize()));
@@ -992,6 +994,8 @@ final class ChannelPanel extends LinearLayout {
 
  private void positionGraph(){
   if(graphCard!=null){
+   ((Graph)graphCard.getChildAt(0)).colors=activeColors();
+   styleCard(graphCard);
    ((LinearLayout)graphCard.getParent()).removeView(graphCard);
    (wide?graphPane:body).addView(graphCard,0,new LayoutParams(-1,-2));
    graphCard.getChildAt(0).getLayoutParams().height=dp(wide?Math.max(150,Math.min(260,(int)(getHeight()/getResources().getDisplayMetrics().density/2))):page==Page.COMPRESSOR?220:190);
@@ -1011,8 +1015,13 @@ final class ChannelPanel extends LinearLayout {
  private LinearLayout row(){LinearLayout row=new LinearLayout(getContext());row.setGravity(Gravity.CENTER_VERTICAL);return row;}
  private LinearLayout card(LinearLayout parent){
   LinearLayout card=column();card.setPadding(dp(wide?7:9),dp(wide?3:8),dp(wide?7:9),dp(wide?3:8));
-  card.setBackground(FriendlyUi.gradient(getContext(),colors.surface,colors.cardEnd,11,colors.line));
+  styleCard(card);
   LayoutParams lp=new LayoutParams(-1,-2);lp.bottomMargin=dp(wide?4:7);parent.addView(card,lp);return card;
+ }
+ private FriendlyUi.Colors activeColors(){return wide&&colors.dark?FriendlyUi.TABLET_DARK:colors;}
+ private void styleCard(LinearLayout card){
+  FriendlyUi.Colors palette=activeColors();
+  card.setBackground(FriendlyUi.gradient(getContext(),palette.surface,palette.cardEnd,11,palette.line));
  }
  private TextView label(String value,int size,int color,boolean bold){
   TextView text=FriendlyUi.text(getContext(),value,size,color);
@@ -1020,7 +1029,7 @@ final class ChannelPanel extends LinearLayout {
  }
  private EditText input(String description){
   EditText view=new EditText(getContext());view.setSingleLine(true);view.setTextColor(colors.ink);view.setSelectAllOnFocus(true);
-  view.setContentDescription(description);view.setBackground(FriendlyUi.surface(getContext(),colors.surface,6,colors.line));
+  view.setContentDescription(description);view.setBackground(FriendlyUi.surface(getContext(),activeColors().cardEnd,6,activeColors().line));
   view.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL|InputType.TYPE_NUMBER_FLAG_SIGNED);return view;
  }
  private Button action(LinearLayout parent,String text,boolean prominent,float weight){
@@ -1029,9 +1038,14 @@ final class ChannelPanel extends LinearLayout {
  }
  private Button button(String text,boolean primary){
   Button button=FriendlyUi.button(getContext(),text,primary);button.setTextSize(wide?12:13);
-  button.setPadding(dp(3),dp(2),dp(3),dp(2));button.setMinHeight(0);return button;
+  button.setPadding(dp(3),dp(2),dp(3),dp(2));button.setMinHeight(0);style(button,primary);return button;
  }
- private void style(Button button,boolean primary){FriendlyUi.styleButton(button,primary);}
+ private void style(Button button,boolean primary){
+  if(!wide){FriendlyUi.styleButton(button,primary);return;}
+  FriendlyUi.Colors palette=activeColors();
+  FriendlyUi.paintButton(button,primary?0xff167fd9:palette.surface,primary?0xff085d9c:palette.cardEnd,
+   primary?FriendlyUi.WHITE:palette.ink,primary?0xff2589d6:palette.line);
+ }
  private static double parse(String text){
   try{double value=Double.parseDouble(text.trim().replace(',','.'));if(Double.isFinite(value))return value;}
   catch(NumberFormatException ignored){}
@@ -1044,7 +1058,10 @@ final class ChannelPanel extends LinearLayout {
   private final FriendlyUi.Colors colors;
   private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
   private boolean muted,initialized,pending;
-  MuteButton(Context context){super(context);colors=FriendlyUi.colors(context);setStateListAnimator(null);}
+  private final boolean compact;
+  MuteButton(Context context,FriendlyUi.Colors colors,boolean compact){
+   super(context);this.colors=colors;this.compact=compact;setStateListAnimator(null);
+  }
   void pending(String name){
    pending=true;setText("…");setContentDescription(name+". Отправка команды звука");invalidate();
   }
@@ -1053,6 +1070,7 @@ final class ChannelPanel extends LinearLayout {
    if(!initialized||muted!=next){
     initialized=true;muted=next;
     if(muted)FriendlyUi.paintButton(this,colors.rose,colors.rose,colors.red,colors.line);
+    else if(compact)FriendlyUi.paintButton(this,colors.surface,colors.cardEnd,colors.ink,colors.line);
     else FriendlyUi.styleButton(this,true);
     invalidate();
    }
@@ -1064,7 +1082,7 @@ final class ChannelPanel extends LinearLayout {
    if(pending)return;
    float scale=getResources().getDisplayMetrics().density;
    canvas.save();canvas.translate(getWidth()/2f-12*scale,getHeight()/2f-12*scale);canvas.scale(scale,scale);
-   paint.setColor(!isEnabled()?colors.muted:muted?colors.red:FriendlyUi.WHITE);
+   paint.setColor(!isEnabled()?colors.muted:muted?colors.red:compact?colors.ink:FriendlyUi.WHITE);
    paint.setStyle(Paint.Style.FILL);
    Path speaker=new Path();speaker.moveTo(2,9);speaker.lineTo(6,9);speaker.lineTo(11,5);speaker.lineTo(11,19);
    speaker.lineTo(6,15);speaker.lineTo(2,15);speaker.close();canvas.drawPath(speaker,paint);
@@ -1080,7 +1098,7 @@ final class ChannelPanel extends LinearLayout {
   private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
   private final float scale;
   private double db=Double.NaN;
-  Meter(Context context){super(context);colors=FriendlyUi.colors(context);scale=context.getResources().getDisplayMetrics().density;setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);}
+  Meter(Context context,FriendlyUi.Colors colors){super(context);this.colors=colors;scale=context.getResources().getDisplayMetrics().density;setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);}
   void show(Protocol.MeterReading sample,int index){db=sample==null?Double.NaN:sample.levels[index];invalidate();}
   @Override protected void onDraw(Canvas canvas){
    super.onDraw(canvas);
@@ -1099,7 +1117,7 @@ final class ChannelPanel extends LinearLayout {
  }
 
  private static final class Graph extends View {
-  private final FriendlyUi.Colors colors;
+  private FriendlyUi.Colors colors;
   private final boolean dynamics;
   private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
   private final float scale;
