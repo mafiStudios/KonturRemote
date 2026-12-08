@@ -245,8 +245,16 @@ def run(directory):
     adb('shell', 'settings', 'put', 'system', 'font_scale', '1.0')
     adb('shell', 'wm', 'size', '1200x1920')
     adb('shell', 'wm', 'density', '320')
-    adb('shell', 'wm', 'user-rotation', 'lock', '1')
     try:
+        # Density changes can overlap Android's rotation request. Wait for a
+        # landscape framebuffer before interacting with the tablet window.
+        for _ in range(6):
+            adb('shell', 'wm', 'user-rotation', 'lock', '1')
+            time.sleep(1)
+            width, height = struct.unpack_from('>2I', adb('exec-out', 'screencap', '-p'), 16)
+            if width > height:
+                break
+        assert width > height, (width, height)
         tools_menu()
         tap('Режим планшета')
         tap('Настроить каналы  ›')
@@ -265,10 +273,20 @@ def run(directory):
         graph = find('Амплитудно-частотная характеристика', 'content-desc')
         filters = find('Кроссовер')
         assert rectangle(graph)[2] <= rectangle(filters)[0]
+        for label in ('Уровень сигнала', 'Усиление, дБ', 'Задержка, мс',
+                      'Полярность +', 'Добротность Q', 'Сбросить фильтры канала'):
+            find(label)
+        find('Полоса 15 из 15', 'content-desc')
+        filter_switch = find('ФВЧ · Срез включён', 'content-desc')
+        assert filter_switch.get('checked') == 'true'
         screenshot(directory, '10-tablet-settings')
         tap('Назад', 'content-desc')
         tap('Компрессор')
         find('Кривая компрессии: вход и выход', 'content-desc')
+        find('Уровень сигнала')
+        for label in ('Порог, dBu', 'Степень сжатия', 'Плавно / резко',
+                      'Время атаки, мс', 'Время удержания, мс', 'Время отпускания, мс'):
+            find(label, 'content-desc')
         screenshot(directory, '11-tablet-compressor')
     except Exception:
         screenshot(directory, 'landscape-failure')

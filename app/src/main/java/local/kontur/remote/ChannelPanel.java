@@ -53,7 +53,8 @@ final class ChannelPanel extends LinearLayout {
  private final TextView title,subtitle,feedback;
  private final LinearLayout header,groups,body,workspace,graphPane;
  private final View headerSpacer;
- private LinearLayout graphCard;
+ private LinearLayout graphCard,channelControls;
+ private int channelControlsPosition;
  private boolean wide;
  private final ScrollView scroll;
  private final Button inputs,outputs,retryButton;
@@ -184,7 +185,7 @@ final class ChannelPanel extends LinearLayout {
   subtitle.setVisibility(subtitle.length()==0?GONE:VISIBLE);
   groups.setVisibility(list?VISIBLE:GONE);
   sizeHeader();
-  body.removeAllViews();graphPane.removeAllViews();graphCard=null;
+  body.removeAllViews();graphPane.removeAllViews();graphCard=null;channelControls=null;
   java.util.Arrays.fill(meters,null);java.util.Arrays.fill(mutes,null);java.util.Arrays.fill(channelNames,null);digitalSource=null;
   commit=null;
   switch(page){
@@ -431,12 +432,7 @@ final class ChannelPanel extends LinearLayout {
    faders[i].line.addView(unit,2);
    if(wide){
     Numeric fader=faders[i];
-    LayoutParams fieldSize=(LayoutParams)fader.field.getLayoutParams();
-    fieldSize.width=dp(49);fieldSize.weight=0;
-    fader.field.setLayoutParams(fieldSize);
-    card.removeView(fader.slider);
-    fader.slider.setPadding(dp(6),0,dp(6),0);
-    fader.line.addView(fader.slider,3,new LayoutParams(0,controlSize(),1));
+    fader.inlineSlider(3,true);
    }
    boolean stacked=!wide&&narrow(345);
    if(!stacked){
@@ -483,10 +479,8 @@ final class ChannelPanel extends LinearLayout {
   int channel=index;
   Snapshot.Channel selected=channels[channel];
   boolean editable=editable();
-  graphCard=card(body);
-  Graph plot=new Graph(getContext(),false);
+  Graph plot=channelGraph(false);
   plot.channel=selected;plot.gainDb=selected.gainDb;
-  graphCard.addView(plot,new LayoutParams(-1,dp(190)));
   Filter[] filters=new Filter[2];
   Runnable refresh=()->{
    changed();
@@ -509,13 +503,15 @@ final class ChannelPanel extends LinearLayout {
     filters[i]=new Filter(cell,channel,hp,refresh);
    }
   }
-  LinearLayout gainDelay=card(body);
+  LinearLayout gainDelay=card(body);channelControls=gainDelay;
+  channelControlsPosition=body.indexOfChild(gainDelay);
   Numeric gain=new Numeric(gainDelay,"Усиление, дБ",round(selected.gainDb,0.01),-40,15,0.25,2,false,editable,refresh);
   Numeric delay=selected.hasDelay?new Numeric(gainDelay,"Задержка, мс",round(selected.delayRaw/96.0,0.001),0,10.208,1/96.0,3,false,editable,refresh):null;
   Button polarity=null;
   if(channel<16){
    Button toggle=button(selected.inverted?"Полярность −":"Полярность +",!selected.inverted);
-   toggle.setTag(selected.inverted);toggle.setEnabled(editable);addSpaced(gainDelay,toggle,-1,controlSize(),8);
+   toggle.setTag(selected.inverted);toggle.setEnabled(editable);
+   addSpaced(gainDelay,toggle,wide?-2:-1,controlSize(),8);
    toggle.setOnClickListener(v->{
     if(!editable())return;
     boolean next=!(boolean)toggle.getTag();toggle.setTag(next);toggle.setText(next?"Полярность −":"Полярность +");style(toggle,!next);changed();
@@ -546,9 +542,23 @@ final class ChannelPanel extends LinearLayout {
    String[] names={"Частота, Гц","Добротность Q","Усиление, дБ"};
    double[] lows={PeqPreview.MIN_HZ,PeqPreview.MIN_Q,PeqPreview.MIN_GAIN};
    double[] highs={PeqPreview.MAX_HZ,PeqPreview.MAX_Q,PeqPreview.MAX_GAIN},steps={1,0.1,0.25};
-   for(int f=0;f<3;f++)values[f]=new Numeric(eq,names[f],0,lows[f],highs[f],steps[f],f==0?1:f==1?3:2,false,false,()->{
-    drafts[bandIndex].read(values);refresh.run();
-   });
+   boolean inline=wide&&!narrow(400);
+   LinearLayout parameters=inline?row():eq;
+   if(inline){parameters.setGravity(Gravity.TOP);addSpaced(eq,parameters,-1,-2,4);}
+   for(int f=0;f<values.length;f++){
+    LinearLayout fieldGroup=eq;
+    if(inline){
+     fieldGroup=column();
+     fieldGroup.addView(label(names[f],12,colors.muted,true));
+     LayoutParams size=new LayoutParams(0,-2,1);
+     if(f>0)size.setMarginStart(dp(6));
+     parameters.addView(fieldGroup,size);
+    }
+    values[f]=new Numeric(fieldGroup,inline?"":names[f],0,lows[f],highs[f],steps[f],f==0?1:f==1?3:2,false,false,()->{
+     drafts[bandIndex].read(values);refresh.run();
+    });
+    if(inline)values[f].field.setContentDescription(names[f]+" · полоса эквалайзера");
+   }
    List<Button> selectors=new ArrayList<>();
    Runnable bindBand=()->{
     BandDraft draft=drafts[bandIndex];
@@ -581,7 +591,8 @@ final class ChannelPanel extends LinearLayout {
    for(int b=0;b<bands.length;b++){
     final int number=b;
     Button key=button(Integer.toString(b+1),false);key.setContentDescription("Полоса "+(b+1)+" из "+bands.length);
-    LayoutParams lp=new LayoutParams(controlSize(),controlSize());lp.setMarginEnd(dp(8));keys.addView(key,lp);selectors.add(key);
+    LayoutParams lp=new LayoutParams(wide?dp(30):controlSize(),controlSize());
+    lp.setMarginEnd(dp(wide?3:8));keys.addView(key,lp);selectors.add(key);
     key.setOnClickListener(v->{requestFocus();bandIndex=number;bindBand.run();});
    }
    if(bandIndex>=bands.length)bandIndex=0;
@@ -688,9 +699,7 @@ final class ChannelPanel extends LinearLayout {
   int channel=index;
   Protocol.CompressorSettings current=Protocol.compressorSettings(snapshot,channel);
   if(current==null){notice("Параметры компрессора этого выхода не распознаны");return;}
-  Graph plot=new Graph(getContext(),true);
-  graphCard=card(body);
-  graphCard.addView(plot,new LayoutParams(-1,dp(220)));
+  Graph plot=channelGraph(true);
   LinearLayout sliders=card(body);
   Numeric[] controls=new Numeric[3];
   Runnable redraw=()->{
@@ -706,6 +715,10 @@ final class ChannelPanel extends LinearLayout {
   String[] names={"Время атаки, мс","Время удержания, мс","Время отпускания, мс"};
   Numeric[] timing=new Numeric[times.length];
   for(int i=0;i<times.length;i++)timing[i]=new Numeric(sliders,names[i],times[i],0.1,1000,10,1,true,editable(),this::changed);
+  if(wide&&!narrow(365)){
+   for(Numeric control:controls)control.inlineSlider(3,false);
+   for(Numeric control:timing)control.inlineSlider(3,false);
+  }
   commit=()->validated(()->{
    byte[] before=snapshot;
    Protocol.CompressorSettings actual=Protocol.compressorSettings(before,channel);
@@ -739,6 +752,8 @@ final class ChannelPanel extends LinearLayout {
   private final Numeric hz;
   private final boolean hp,available;
   private final Button toggle,kind;
+  private final android.widget.Switch cutoffSwitch;
+  private final String filterLabel;
   private boolean edited;
   private int type;
   private boolean on;
@@ -752,7 +767,8 @@ final class ChannelPanel extends LinearLayout {
    int family=OutputControl.filterFamily(snapshot,channel,hp),order=OutputControl.filterOrder(snapshot,channel,hp);
    type=!available?-1:family==OutputControl.LINKWITZ?3+order/2:family==OutputControl.BESSEL?6+order:order-1;
    on=OutputControl.filterEnabled(snapshot,channel,hp);
-   cell.addView(label(hp?"ФВЧ":"ФНЧ",14,colors.ink,true));
+   filterLabel=hp?"ФВЧ":"ФНЧ";
+   cell.addView(label(filterLabel,14,colors.ink,true));
    kind=button(available?types[type]+" ▾":"Другой тип",false);
    kind.setTextSize(12);kind.setEnabled(editable);addSpaced(cell,kind,-1,controlSize(),4);
    kind.setOnClickListener(v->{
@@ -765,11 +781,31 @@ final class ChannelPanel extends LinearLayout {
    addSpaced(cell,label("Частота, Гц",12,colors.muted,false),-1,-2,8);
    hz=new Numeric(cell,"",original,PeqPreview.MIN_HZ,PeqPreview.MAX_HZ,1,1,false,editable,refresh);
    hz.field.setContentDescription((hp?"ФВЧ":"ФНЧ")+" · частота, Гц");
-   toggle=button("",on);refreshToggle();toggle.setEnabled(editable);addSpaced(cell,toggle,-1,controlSize(),8);
-   toggle.setOnClickListener(v->{if(ChannelPanel.this.editable()){on=!on;edited=true;refreshToggle();refresh.run();}});
+   View.OnClickListener changeEnabled=v->{
+    if(ChannelPanel.this.editable()){on=!on;edited=true;refreshToggle();refresh.run();}
+   };
+   if(wide&&!narrow(385)){
+    toggle=null;
+    cutoffSwitch=new android.widget.Switch(getContext());
+    cutoffSwitch.setShowText(false);cutoffSwitch.setEnabled(editable);
+    LayoutParams size=new LayoutParams(-2,controlSize());size.setMarginStart(dp(5));
+    hz.line.addView(cutoffSwitch,size);
+    cutoffSwitch.setOnClickListener(changeEnabled);
+   }else{
+    cutoffSwitch=null;
+    toggle=button("",on);toggle.setEnabled(editable);addSpaced(cell,toggle,-1,controlSize(),8);
+    toggle.setOnClickListener(changeEnabled);
+   }
+   refreshToggle();
   }
 
-  private void refreshToggle(){toggle.setText(on?"Срез включён":"Срез выключен");style(toggle,on);}
+  private void refreshToggle(){
+   String state=on?"Срез включён":"Срез выключен";
+   if(cutoffSwitch!=null){
+    cutoffSwitch.setChecked(on);
+    cutoffSwitch.setContentDescription(filterLabel+" · "+state);
+   }else{toggle.setText(state);style(toggle,on);}
+  }
   boolean changed(){return available&&(edited||hz.wasEdited());}
   int family(){return type>=8?OutputControl.BESSEL:type>=4?OutputControl.LINKWITZ:OutputControl.BUTTERWORTH;}
   int order(){return type>=8?type-6:type>=4?2*(type-3):type+1;}
@@ -876,6 +912,18 @@ final class ChannelPanel extends LinearLayout {
     ChannelPanel.this.requestFocus();hideKeyboard();flushSoon();return true;
    });
    minus.setOnClickListener(v->bump(-step));plus.setOnClickListener(v->bump(step));allow(allowed);
+  }
+  void inlineSlider(int position,boolean compactField){
+   LayoutParams fieldSize=(LayoutParams)field.getLayoutParams();
+   fieldSize.width=dp(compactField?49:62);fieldSize.weight=0;
+   field.setLayoutParams(fieldSize);
+   ((LinearLayout)slider.getParent()).removeView(slider);
+   slider.setPadding(dp(6),0,dp(6),0);
+   if(!compactField){
+    View title=line.getChildAt(0);
+    title.setLayoutParams(new LayoutParams(0,-2,1));
+   }
+   line.addView(slider,position,new LayoutParams(0,controlSize(),2));
   }
   void allow(boolean allowed){field.setEnabled(allowed);minus.setEnabled(allowed);plus.setEnabled(allowed);if(slider!=null)slider.setEnabled(allowed);}
   void setText(String value){
@@ -992,6 +1040,17 @@ final class ChannelPanel extends LinearLayout {
   return new LinearLayout[]{left,right};
  }
 
+ private Graph channelGraph(boolean dynamics){
+  graphCard=card(body);
+  Graph plot=new Graph(getContext(),dynamics);
+  graphCard.addView(plot,new LayoutParams(-1,dp(dynamics?220:190)));
+  graphCard.addView(label("Уровень сигнала",13,colors.ink,true));
+  Meter level=new Meter(getContext(),activeColors());
+  graphCard.addView(level,new LayoutParams(-1,dp(24)));
+  meters[index]=level;level.show(sample,index);
+  return plot;
+ }
+
  private void positionGraph(){
   if(graphCard!=null){
    ((Graph)graphCard.getChildAt(0)).colors=activeColors();
@@ -999,6 +1058,13 @@ final class ChannelPanel extends LinearLayout {
    ((LinearLayout)graphCard.getParent()).removeView(graphCard);
    (wide?graphPane:body).addView(graphCard,0,new LayoutParams(-1,-2));
    graphCard.getChildAt(0).getLayoutParams().height=dp(wide?Math.max(150,Math.min(260,(int)(getHeight()/getResources().getDisplayMetrics().density/2))):page==Page.COMPRESSOR?220:190);
+  }
+  if(channelControls!=null){
+   ((LinearLayout)channelControls.getParent()).removeView(channelControls);
+   int position=wide?graphPane.getChildCount():Math.min(channelControlsPosition,body.getChildCount());
+   LinearLayout parent=wide?graphPane:body;
+   LayoutParams size=new LayoutParams(-1,-2);size.bottomMargin=dp(wide?4:7);
+   parent.addView(channelControls,position,size);
   }
   graphPane.setVisibility(wide&&graphCard!=null?VISIBLE:GONE);
  }
@@ -1100,6 +1166,7 @@ final class ChannelPanel extends LinearLayout {
   private double db=Double.NaN;
   Meter(Context context,FriendlyUi.Colors colors){super(context);this.colors=colors;scale=context.getResources().getDisplayMetrics().density;setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);}
   void show(Protocol.MeterReading sample,int index){db=sample==null?Double.NaN:sample.levels[index];invalidate();}
+  private String reading(){return Double.isNaN(db)?"—":Double.isFinite(db)?format(db,1)+" dBu":"−∞ dBu";}
   @Override protected void onDraw(Canvas canvas){
    super.onDraw(canvas);
    int count=27;
@@ -1111,8 +1178,7 @@ final class ChannelPanel extends LinearLayout {
     canvas.drawRoundRect(i*segment,y-3.5f*scale,(i+1)*segment-gap,y+3.5f*scale,1.5f*scale,1.5f*scale,paint);
    }
    paint.setColor(colors.muted);paint.setTextSize(11*scale);paint.setTextAlign(Paint.Align.RIGHT);
-   String value=Double.isNaN(db)?"—":Double.isFinite(db)?format(db,1)+" dBu":"−∞ dBu";
-   canvas.drawText(value,getWidth(),y+4*scale,paint);
+   canvas.drawText(reading(),getWidth(),y+4*scale,paint);
   }
  }
 
