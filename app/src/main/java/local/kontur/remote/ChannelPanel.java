@@ -92,7 +92,7 @@ final class ChannelPanel extends LinearLayout {
   this.linkKey=linkKey;this.tabletMode=tabletMode;this.c8=c8;
   linkPreferences=context.getSharedPreferences("channel-links",Context.MODE_PRIVATE);
   links=new ChannelLinks(linkPreferences.getString(linkKey,""));
-  listTitle=apply==null?title:Page.CHANNELS.label;
+  listTitle=apply==null||c8?title:Page.CHANNELS.label;
   setOrientation(VERTICAL);
   setBackgroundColor(colors.paper);
   setFocusableInTouchMode(true);
@@ -629,7 +629,7 @@ final class ChannelPanel extends LinearLayout {
      if(draft.changed()&&Snapshot.supportsLivePeq(channel,bands[i]))
      {
       if(preview==snapshot)preview=snapshot.clone();
-      PeqPreview.applyPacket(preview,PeqPreview.bandPayload(channel,i+1,draft.value(0),draft.value(1),draft.value(2),draft.type,draft.bypassed));
+      PeqPreview.applyPacket(preview,PeqPreview.bandPayload(channel,i+1,draft.value(0),draft.value(1),draft.value(2),draft.type,draft.bypassed,c8));
      }
     }
     for(Filter filter:filters){
@@ -652,7 +652,7 @@ final class ChannelPanel extends LinearLayout {
     if(!Snapshot.supportsLivePeq(channel,before)||!draft.changed())continue;
     Protocol.PeqEdit edit=new Protocol.PeqEdit(before.number,draft.value(0),draft.value(1),draft.value(2),draft.type,draft.bypassed);
     if(eqPreview==null)eqPreview=snapshot.clone();
-    PeqPreview.applyPacket(eqPreview,edit.packet(channel));
+    PeqPreview.applyPacket(eqPreview,edit.packet(channel,c8));
     if(!Snapshot.samePeqBand(snapshot,eqPreview,channel,edit.band))eqEdits.add(edit);
    }
    if(!eqEdits.isEmpty()){
@@ -734,17 +734,17 @@ final class ChannelPanel extends LinearLayout {
   }
   commit=()->validated(()->{
    byte[] before=snapshot;
-   Protocol.CompressorSettings actual=Protocol.compressorSettings(before,channel);
-   double[] actualTimes=Protocol.compressorTimes(before,channel);
+   Protocol.CompressorSettings actual=Protocol.compressorSettings(before,channel,c8);
+   double[] actualTimes=Protocol.compressorTimes(before,channel,c8);
    double knee=controls[2].value();
    if(knee!=Math.rint(knee))throw new IllegalArgumentException("Мягкость задаётся целым числом");
    Protocol.CompressorSettings next=new Protocol.CompressorSettings(controls[0].value(),controls[1].value(),(int)knee);
    boolean curveChanged=next.threshold!=actual.threshold||next.ratio!=actual.ratio||next.knee!=actual.knee;
-   if(curveChanged)Protocol.compressorPacket(before,channel,next);
+   if(curveChanged)Protocol.compressorPacket(before,channel,next,c8);
    double[] selected=actualTimes.clone();
    for(int i=0;i<timing.length;i++)if(timing[i].wasEdited())selected[i]=timing[i].value();
    if(selected.length==3){
-    try{Protocol.compressorTimingPackets(before,channel,selected);}
+    try{Protocol.compressorTimingPackets(before,channel,selected,c8);}
     catch(IOException error){throw new IllegalArgumentException(error.getMessage());}
    }
    boolean timesChanged=!java.util.Arrays.equals(actualTimes,selected);
@@ -822,18 +822,18 @@ final class ChannelPanel extends LinearLayout {
   boolean changed(){return available&&(edited||hz.wasEdited());}
   int family(){return type>=8?OutputControl.BESSEL:type>=4?OutputControl.LINKWITZ:OutputControl.BUTTERWORTH;}
   int order(){return type>=8?type-6:type>=4?2*(type-3):type+1;}
-  byte[] packet(int channel){return OutputControl.filter(channel,hp,on,hz.value(),family(),order());}
+  byte[] packet(int channel){return OutputControl.filter(channel,hp,on,hz.value(),family(),order(),c8);}
 
   boolean append(List<Edit> edits,List<FastEdit> fast,int channel){
    if(!changed())return false;
    double cutoff=hz.value();boolean enabled=on;
    int family=family(),order=order();
-   try{if(OutputControl.matchesFilter(snapshot,packet(channel),channel,hp))return false;}
+   try{if(OutputControl.matchesFilter(snapshot,packet(channel),channel,hp,c8))return false;}
    catch(IOException error){throw new IllegalArgumentException(error.getMessage());}
    edits.add((conn,base,log)->Protocol.setVerifiedFilter(conn,base,channel,hp,enabled,cutoff,family,order,log));
    byte[] before=snapshot;
    return linked(channel,Parameter.CROSSOVER,(batch,target)->{
-    if(OutputControl.filterSupported(before,target,hp))batch.filter(target,hp,enabled,cutoff,family,order);
+    if(OutputControl.filterSupported(before,target,hp,c8))batch.filter(target,hp,enabled,cutoff,family,order);
    },fast);
   }
  }
@@ -994,7 +994,7 @@ final class ChannelPanel extends LinearLayout {
  void showResult(byte[] actual)throws IOException{
   channels=Snapshot.channels(actual,c8);snapshot=actual;
   busy=false;stale=false;
-  if(page==Page.CHANNELS){updateChannelRows();if(c8)showFeedback("Mute подтверждён повторным чтением");return;}
+  if(page==Page.CHANNELS){updateChannelRows();if(c8)showFeedback("Изменения подтверждены повторным чтением");return;}
   if(dirty)flushSoon();else{showFeedback("Изменения применены");finishNavigation();}
  }
 
