@@ -27,9 +27,13 @@ final class OutputControl {
  }
 
  static boolean filterSupported(byte[] snapshot,int channel,boolean highPass){
+  return filterSupported(snapshot,channel,highPass,false);
+ }
+
+ static boolean filterSupported(byte[] snapshot,int channel,boolean highPass,boolean c8){
   if(!supported(channel))return false;
   int offset=offset(channel,highPass);
-  int address=0x6007+40*(channel-8)+(highPass?0:20);
+  int address=(c8?Snapshot.C8_CROSSOVER[channel-8]:0x6007+40*(channel-8))+(highPass?0:20);
   return Snapshot.id(snapshot,offset)==address&&Snapshot.u(snapshot,offset+82)<=1
    &&supportedFilterType(filterFamily(snapshot,channel,highPass),filterOrder(snapshot,channel,highPass));
  }

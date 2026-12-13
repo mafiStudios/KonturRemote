@@ -27,7 +27,8 @@ public class MainActivity extends Activity {
  private String ip;
  private FriendlyUi.Colors colors;
  private interface DeviceTarget {Protocol.Connect connect(boolean meters)throws IOException;}
- private DeviceTarget settingsTarget;
+ private DeviceTarget settingsTarget,readOnlyTarget;
+ private boolean c8ReadOnly;
  private InetAddress settingsAddress;
  private LinearLayout homeColumns;
  private DemoDevice demo;
@@ -71,12 +72,14 @@ public class MainActivity extends Activity {
 
  private static final class LastSession {
   final byte[] settings;
+  final boolean c8ReadOnly;
   final String[] presets;
   final DemoDevice demo;
   final InetAddress address;
   final String journal;
   final Map<Integer,Double> mixerMemory;
   LastSession(MainActivity activity){
+   c8ReadOnly=activity.c8ReadOnly;
    settings=activity.settings;presets=activity.presetNames;demo=activity.demo;address=activity.settingsAddress;
    journal=activity.journalText();mixerMemory=new HashMap<>(activity.mixerMemory);
   }
@@ -194,12 +197,17 @@ public class MainActivity extends Activity {
   Object retained=getLastNonConfigurationInstance();
   if(retained instanceof LastSession){
    LastSession previous=(LastSession)retained;
+   c8ReadOnly=previous.c8ReadOnly;
    settings=previous.settings;presetNames=previous.presets;demo=previous.demo;settingsAddress=previous.address;
    journal.append(previous.journal);
    mixerMemory.putAll(previous.mixerMemory);
    if(demo!=null){DemoDevice local=demo;settingsTarget=meters->local::open;}
-   else if(settingsAddress!=null){InetAddress address=settingsAddress;settingsTarget=meters->connection(address,meters);}
-   if(settings!=null){status.setText(demo==null?"Настройки считаны. Можно менять звук.":"Можно пробовать настройки и следить за уровнем тестового сигнала.");setPresetControls(true);}
+   else if(settingsAddress!=null){
+    InetAddress address=settingsAddress;
+    DeviceTarget target=meters->connection(address,meters);
+    if(c8ReadOnly)readOnlyTarget=target;else settingsTarget=target;
+   }
+   if(settings!=null){status.setText(c8ReadOnly?"C8 подключён · только чтение":demo==null?"Настройки считаны. Можно менять звук.":"Можно пробовать настройки и следить за уровнем тестового сигнала.");setPresetControls(true);}
   }
   try{Backup.load(backupFolder(demo!=null));original.setEnabled(true);}catch(IOException ignored){}
   options.setOnClickListener(v->showTools(options));
@@ -328,7 +336,7 @@ public class MainActivity extends Activity {
  }
 
  private boolean tabletMode(){
-  return getSharedPreferences(APPEARANCE,MODE_PRIVATE).getBoolean(TABLET_MODE,false);
+  return getSharedPreferences(APPEARANCE,MODE_PRIVATE).getBoolean(TABLET_MODE,true);
  }
 
  private void setTabletMode(boolean enabled){
@@ -439,7 +447,7 @@ public class MainActivity extends Activity {
  }
 
  private void showSettings(){
-  if(settings!=null)showSnapshot(settings,"Настройка звука",settingsTarget);
+  if(settings!=null)showSnapshot(settings,"Настройка звука",viewTarget());
  }
 
  private android.app.Dialog fullScreen(LinearLayout layout){
@@ -483,11 +491,12 @@ public class MainActivity extends Activity {
 
  private void showSnapshot(byte[] snapshot,String title,DeviceTarget target){
   try{
-   Snapshot.Channel[] channels=Snapshot.channels(snapshot);
+   boolean c8=target!=null&&c8ReadOnly;
+   Snapshot.Channel[] channels=Snapshot.channels(snapshot,c8);
    LinearLayout layout=new LinearLayout(this);
    android.app.Dialog screen=fullScreen(layout);
-   ChannelPanel panel=new ChannelPanel(this,snapshot,channels,target==null?null:
-    (view,before,operation,fast)->writeOutput(view,target,before,operation,fast),screen::dismiss,demo!=null&&target!=null,title,mixerMemory,demo!=null?"demo":settingsAddress==null?"offline":settingsAddress.getHostAddress(),tabletMode());
+   ChannelPanel panel=new ChannelPanel(this,snapshot,channels,target==null||c8?null:
+    (view,before,operation,fast)->writeOutput(view,target,before,operation,fast),screen::dismiss,demo!=null&&target!=null,c8?"C8 · только чтение":title,mixerMemory,demo!=null?"demo":settingsAddress==null?"offline":settingsAddress.getHostAddress(),tabletMode(),c8);
    screen.setOnKeyListener((dialog,key,event)->key==android.view.KeyEvent.KEYCODE_BACK
     &&event.getAction()==android.view.KeyEvent.ACTION_UP&&panel.backToChannels());
    layout.addView(panel,new LinearLayout.LayoutParams(-1,0,1));
@@ -498,10 +507,13 @@ public class MainActivity extends Activity {
   }
  }
 
+ private DeviceTarget viewTarget(){return c8ReadOnly?readOnlyTarget:settingsTarget;}
+
  private void showLevels(){
-  if(settings==null||settingsTarget==null)return;
+  DeviceTarget target=viewTarget();
+  if(settings==null||target==null)return;
   try{
-   Snapshot.Channel[] channels=Snapshot.channels(settings);
+   Snapshot.Channel[] channels=Snapshot.channels(settings,c8ReadOnly);
    LinearLayout layout=new LinearLayout(this);
    android.app.Dialog screen=fullScreen(layout);
    boolean preview=demo!=null;
@@ -525,7 +537,7 @@ public class MainActivity extends Activity {
    scroll.addView(body);
    layout.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
    showFullScreen(screen);
-   attachMeters(screen,settingsTarget,reading->{
+   attachMeters(screen,target,reading->{
     state.setText(reading==null?"Нет свежих показаний":preview?"Тестовый сигнал · RMS, dBu":"Уровень RMS · dBu");
     for(int i=0;i<bars.length;i++)bars[i].update(reading,i);
    });
@@ -998,7 +1010,7 @@ public class MainActivity extends Activity {
 
  private void setPresetControls(boolean enabled){
   read.setEnabled(enabled);demoMode.setEnabled(enabled);showSettings.setEnabled(enabled);showLevels.setEnabled(enabled);
-  showPresets.setEnabled(enabled&&presetNames!=null);save.setEnabled(enabled);compareFile.setEnabled(enabled);
+  showPresets.setEnabled(enabled&&!c8ReadOnly&&presetNames!=null);save.setEnabled(enabled);compareFile.setEnabled(enabled&&!c8ReadOnly);
   refreshHome();
  }
 
@@ -1072,6 +1084,8 @@ public class MainActivity extends Activity {
   mixerMemory.clear();
   settingsAddress=null;
   DemoDevice local=demo;
+  c8ReadOnly=false;
+  readOnlyTarget=null;
   settingsTarget=meters->local::open;
   settings=null;
   presetNames=null;
@@ -1141,7 +1155,7 @@ public class MainActivity extends Activity {
   if(!target.equals(settingsAddress))mixerMemory.clear();
   DeviceTarget device=meters->connection(target,meters);
   getPreferences(MODE_PRIVATE).edit().putString("address",host).apply();
-  settings=null;presetNames=null;settingsTarget=null;settingsAddress=null;clearJournal();setPresetControls(false);
+  settings=null;presetNames=null;settingsTarget=null;readOnlyTarget=null;settingsAddress=null;c8ReadOnly=false;clearJournal();setPresetControls(false);
   connecting.setVisibility(View.VISIBLE);status.setText("Подключаемся к Контуру…");
   deviceWorker.execute(()->{
    boolean presetsAvailable=false;
@@ -1152,7 +1166,19 @@ public class MainActivity extends Activity {
     closeLive();
     legacyTarget=null;
     runOnUiThread(()->{if(!closing)status.setText("Считывание настроек…");});
-    byte[] result=readChannels(device);
+    Protocol.LiveChannels session=preferredSession(device);
+    Protocol.ReadSnapshot observed=session==null?Protocol.downloadForDisplay(device.connect(false),this::line)
+     :new Protocol.ReadSnapshot(session.snapshot(),false);
+    byte[] result=observed.data;
+    if(observed.c8){
+     Snapshot.channels(result,true);
+     runOnUiThread(()->{
+      if(closing)return;
+      c8ReadOnly=true;settings=result;settingsAddress=target;readOnlyTarget=device;
+      connecting.setVisibility(View.GONE);status.setText("C8 подключён · только чтение");setPresetControls(true);
+     });
+     return;
+    }
     line("Основные настройки считаны: "+result.length+" байт");
     File folder=getFilesDir();
     byte[] initial=null;

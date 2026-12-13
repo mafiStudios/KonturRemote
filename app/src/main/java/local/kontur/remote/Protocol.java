@@ -61,12 +61,23 @@ public final class Protocol {
   return readBeforeDeadline(in,socket,count,earlier(deadlineAfter(timeoutMs),operationDeadline),stage);
  }
  private static byte[] identify(Socket socket,Log l,long operationDeadline,int timeoutMs)throws IOException{
+  return identify(socket,l,operationDeadline,timeoutMs,false);
+ }
+ private static boolean c8Model(byte[] info){
+  return new String(info,StandardCharsets.US_ASCII).contains("KonturAudio C8\0");
+ }
+ private static byte[] identify(Socket socket,Log l,long operationDeadline,int timeoutMs,boolean allowC8)throws IOException{
   DataInputStream in=new DataInputStream(socket.getInputStream());OutputStream out=socket.getOutputStream();
   log(l,"Идентификация: отправка команды 0x30");
   send(out,frame(0x30,new byte[0]));
   log(l,"Идентификация: команда 0x30 отправлена; ожидание 128 байт");
   byte[] info=readFor(in,socket,128,timeoutMs,operationDeadline,"ответ идентификации 0x30 (128 байт)");
   log(l,"Идентификация: получено 128 байт");
+  if(c8Model(info)){
+   if(!allowC8)throw new IOException("C8 распознан. Доступно чтение.");
+   log(l,"Идентификация: C8, режим чтения");
+   return info;
+  }
   if(!new String(info,StandardCharsets.US_ASCII).contains("KonturAudio A8")){
    int block=blockNumber(info);
    if(block<30){
@@ -184,7 +195,7 @@ public final class Protocol {
   MeterSession(Connect connect)throws IOException{
    socket=connect.open();
    try{
-    identify(socket,null,Long.MAX_VALUE,1000);
+    identify(socket,null,Long.MAX_VALUE,1000,true);
     input=new DataInputStream(socket.getInputStream());
     output=socket.getOutputStream();
    }catch(IOException|RuntimeException error){
@@ -946,9 +957,10 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
 
  static int compressorTimingAddress(int channel){return 0x45bc+8*(channel-8);}
 
- static double[] compressorTimes(byte[] source,int channel){
+ static double[] compressorTimes(byte[] source,int channel){return compressorTimes(source,channel,false);}
+ static double[] compressorTimes(byte[] source,int channel,boolean c8){
   if(!OutputControl.supported(channel)||source.length!=SIZE)return new double[0];
-  int at=compressorTimingOffset(channel),address=compressorTimingAddress(channel);
+  int at=compressorTimingOffset(channel),address=compressorTimingAddress(channel)+(c8?16:0);
   if(Snapshot.id(source,at)!=address||Snapshot.id(source,at+14)!=address+2)return new double[0];
   return new double[]{Snapshot.id(source,at+10)/10.0,Snapshot.id(source,at+12)/10.0,Snapshot.id(source,at+20)/10.0};
  }
@@ -1012,10 +1024,11 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   return after;
  }
 
- static CompressorSettings compressorSettings(byte[] snapshot,int channel){
+ static CompressorSettings compressorSettings(byte[] snapshot,int channel){return compressorSettings(snapshot,channel,false);}
+ static CompressorSettings compressorSettings(byte[] snapshot,int channel,boolean c8){
   if(snapshot.length!=SIZE||!OutputControl.supported(channel))return null;
   int start=compressorOffset(channel);
-  if(Snapshot.id(snapshot,start+1)!=0x0550+57*(channel-8))return null;
+  if(Snapshot.id(snapshot,start+1)!=(c8?0x0548:0x0550)+57*(channel-8))return null;
   java.nio.ByteBuffer data=java.nio.ByteBuffer.wrap(snapshot);
   double raw=data.getDouble(start+COMPRESSOR_THRESHOLD);
   double threshold=Math.round((20+(raw-COMPRESSOR_REFERENCE)/0.999)*100.0)/100.0;
@@ -1192,6 +1205,19 @@ private static void requireOnlyRange(byte[] before,byte[] after,int offset,int s
   return download(connect,l,IDENTIFY_TIMEOUT_MS,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS,DOWNLOAD_TOTAL_TIMEOUT_MS,3);
  }
  static byte[] download(Connect connect,Log l,int identifyTimeoutMs,int headerTimeoutMs,int blockTimeoutMs,int settingsTotalTimeoutMs,int totalTimeoutMs,int attempts)throws IOException{
+  return downloadSnapshot(connect,l,identifyTimeoutMs,headerTimeoutMs,blockTimeoutMs,settingsTotalTimeoutMs,totalTimeoutMs,attempts,false).data;
+ }
+ static final class ReadSnapshot {
+  final byte[] data;
+  final boolean c8;
+  ReadSnapshot(byte[] data,boolean c8){this.data=data;this.c8=c8;}
+ }
+ static ReadSnapshot downloadForDisplay(Connect connect,Log log)throws IOException{
+  return downloadSnapshot(connect,log,IDENTIFY_TIMEOUT_MS,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,
+   SETTINGS_TOTAL_TIMEOUT_MS,DOWNLOAD_TOTAL_TIMEOUT_MS,3,true);
+ }
+ private static ReadSnapshot downloadSnapshot(Connect connect,Log l,int identifyTimeoutMs,int headerTimeoutMs,int blockTimeoutMs,
+  int settingsTotalTimeoutMs,int totalTimeoutMs,int attempts,boolean allowC8)throws IOException{
   if(attempts<1)throw new IllegalArgumentException("attempts");
   long operationDeadline=deadlineAfter(totalTimeoutMs);IOException last=null;
   for(int attempt=1;attempt<=attempts;attempt++){
@@ -1202,7 +1228,7 @@ private static void requireOnlyRange(byte[] before,byte[] after,int offset,int s
     log(l,"Этап 1/2: подключение для идентификации");
     try(Socket s=connect.open()){
      log(l,"TCP: соединение для идентификации установлено");
-     model=identify(s,l,operationDeadline,identifyTimeoutMs);
+     model=identify(s,l,operationDeadline,identifyTimeoutMs,allowC8);
     }
     log(l,"Этап 2/2: подключение для чтения настроек");
     byte[] result;
@@ -1211,7 +1237,7 @@ private static void requireOnlyRange(byte[] before,byte[] after,int offset,int s
      result=settings(s,model,l,operationDeadline,headerTimeoutMs,blockTimeoutMs,settingsTotalTimeoutMs);
     }
     log(l,"ЧТЕНИЕ НАСТРОЕК УСПЕШНО: "+result.length+" байт; SHA-256 "+hash(result));
-    return result;
+    return new ReadSnapshot(result,c8Model(model));
    }catch(IOException e){
     last=e;log(l,"ПОПЫТКА "+attempt+" ЗАВЕРШИЛАСЬ ОШИБКОЙ: "+e.getClass().getSimpleName()+": "+e.getMessage());
     if(attempt<attempts&&System.nanoTime()<operationDeadline){
