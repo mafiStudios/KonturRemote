@@ -44,6 +44,10 @@ final class ChannelPanel extends LinearLayout {
  private final Apply apply;
  private final Runnable close;
  private final boolean demo,tabletMode,c8;
+ interface MuteTest {void run(ChannelPanel panel,byte[] before,int channel);}
+ private MuteTest muteTest;
+ void setMuteTest(MuteTest test){muteTest=test;updateChannelRows();}
+ private boolean canTestMute(int channel){return muteTest!=null&&!busy&&!stale&&channel>=8&&channel<16&&!channels[channel].inverted;}
  private final android.content.SharedPreferences linkPreferences;
  private final String linkKey;
  private final ChannelLinks links;
@@ -231,6 +235,15 @@ final class ChannelPanel extends LinearLayout {
    }
    MuteButton mute=new MuteButton(getContext(),activeColors(),wide);mutes[c]=mute;
    mute.setOnClickListener(v->{
+    if(canTestMute(c)){
+     new AlertDialog.Builder(getContext()).setTitle("Тест Mute · "+channelLabel(c))
+      .setMessage("Выключи усилители. Будет отправлена одна команда выбранному выходу, затем приложение перечитает настройки.")
+      .setNegativeButton("Отмена",null).setPositiveButton("Проверить",(d,w)->{
+       if(!canTestMute(c))return;
+       busy=true;mute.pending(channelLabel(c));muteTest.run(this,snapshot,c);
+      }).show();
+     return;
+    }
     if(!editable())return;
     byte[] before=snapshot;int value=channels[c].isMuted()?1:0;
     mute.pending(channelLabel(c));
@@ -358,7 +371,7 @@ final class ChannelPanel extends LinearLayout {
    String newName=displayName(c);
    if(!newName.contentEquals(label.getText()))label.setText(newName);
    label.setContentDescription(editable()?"Переименовать "+channelLabel(c)+", "+name(c):name(c));
-   mutes[c].bind(channelLabel(c),channels[c].isMuted(),editable());
+   mutes[c].bind(channelLabel(c),channels[c].isMuted(),editable()||canTestMute(c));
   }
   if(digitalSource!=null){
    int source=Protocol.digitalInput(snapshot);
@@ -979,9 +992,9 @@ final class ChannelPanel extends LinearLayout {
  }
 
  void showResult(byte[] actual)throws IOException{
-  channels=Snapshot.channels(actual);snapshot=actual;
+  channels=Snapshot.channels(actual,c8);snapshot=actual;
   busy=false;stale=false;
-  if(page==Page.CHANNELS){updateChannelRows();return;}
+  if(page==Page.CHANNELS){updateChannelRows();if(c8)showFeedback("Mute подтверждён повторным чтением");return;}
   if(dirty)flushSoon();else{showFeedback("Изменения применены");finishNavigation();}
  }
 
@@ -993,7 +1006,7 @@ final class ChannelPanel extends LinearLayout {
 
  void showRecovered(byte[] actual,FastEdit pending,String message)throws IOException{
   boolean unsent=dirty;
-  channels=Snapshot.channels(actual);snapshot=actual;
+  channels=Snapshot.channels(actual,c8);snapshot=actual;
   busy=false;stale=false;dirty=false;leaveAfterWrite=false;
   if(page==Page.CHANNELS)updateChannelRows();
   else{

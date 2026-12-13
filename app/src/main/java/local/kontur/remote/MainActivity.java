@@ -497,6 +497,7 @@ public class MainActivity extends Activity {
    android.app.Dialog screen=fullScreen(layout);
    ChannelPanel panel=new ChannelPanel(this,snapshot,channels,target==null||c8?null:
     (view,before,operation,fast)->writeOutput(view,target,before,operation,fast),screen::dismiss,demo!=null&&target!=null,c8?"C8 · только чтение":title,mixerMemory,demo!=null?"demo":settingsAddress==null?"offline":settingsAddress.getHostAddress(),tabletMode(),c8);
+   if(c8)panel.setMuteTest((view,before,channel)->testC8Mute(view,target,before,channel));
    screen.setOnKeyListener((dialog,key,event)->key==android.view.KeyEvent.KEYCODE_BACK
     &&event.getAction()==android.view.KeyEvent.ACTION_UP&&panel.backToChannels());
    layout.addView(panel,new LinearLayout.LayoutParams(-1,0,1));
@@ -673,6 +674,25 @@ public class MainActivity extends Activity {
   };
   if(active!=null)active.runWrite(work);
   else deviceWorker.execute(work);
+ }
+
+ private void testC8Mute(ChannelPanel panel,DeviceTarget target,byte[] before,int channel){
+  if(channelWrite||target!=readOnlyTarget)return;
+  channelWrite=true;
+  MeterMonitor active=monitor;
+  Runnable work=()->{
+   try{
+    byte[] result=Protocol.testC8Mute(target.connect(false),before,channel,this::line);
+    finishChannelWrite(panel,result,null,null,active);
+   }catch(IOException|RuntimeException error){
+    line("C8 Mute: "+error.getMessage());
+    runOnUiThread(()->{
+     channelWrite=false;
+     if(!closing){channelError(panel,error);if(foreground&&active!=null)active.resume();}
+    });
+   }
+  };
+  if(active!=null)active.runWrite(work);else deviceWorker.execute(work);
  }
 
  private void finishChannelWrite(ChannelPanel panel,byte[] result,ChannelPanel.FastEdit pending,String message,MeterMonitor active){

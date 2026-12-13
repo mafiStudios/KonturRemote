@@ -880,6 +880,43 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   return scalarPacket(channel,Snapshot.muteOffset(channel)-2,Snapshot.muteAddress(channel),0x11,(long)raw<<24,sequence);
  }
 
+ // The C8 command envelope is under test. Never retry a write automatically.
+ static byte[] testC8Mute(Connect connect,byte[] displayed,int channel,Log log)throws IOException{
+  if(channel<8||channel>=16)throw new IOException("Тест C8 доступен только на аналоговых выходах");
+  int offset=Snapshot.muteOffset(channel);
+  byte[] before;
+  boolean muted;
+  try(Socket socket=connect.open()){
+   long deadline=deadlineAfter(DOWNLOAD_TOTAL_TIMEOUT_MS);
+   byte[] model=identify(socket,log,deadline,IDENTIFY_TIMEOUT_MS,true);
+   if(!c8Model(model))throw new IOException("Тест Mute требует C8");
+   before=settings(socket,model,log,deadline,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS);
+   Snapshot.Channel selected=Snapshot.channels(before,true)[channel];
+   if(!Arrays.equals(displayed,before))throw new IOException("Настройки изменились. Подключись снова.");
+   if(selected.inverted||before[offset+1]!=0||before[offset+2]!=0||before[offset+3]!=0)
+    throw new IOException("Тест доступен только для выхода с положительной полярностью");
+   muted=!selected.isMuted();
+   int address=Snapshot.id(before,offset-2);
+   byte[] packet=scalarPacket(channel,offset-2,address,0x11,muted?0:0x01000000L,0x10);
+   log(log,"C8 Mute: выход "+(channel-7)+", адрес "+Integer.toHexString(address)+", отправка одного тестового пакета");
+   send(socket.getOutputStream(),packet);
+   try{
+    byte[] reply=readFor(new DataInputStream(socket.getInputStream()),socket,2,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,
+     deadline,"ответ на тест C8 Mute");
+    log(log,"C8 Mute: ответ "+hex(reply));
+   }catch(IOException missingReply){log(log,"C8 Mute: "+missingReply.getMessage());}
+  }
+  ReadSnapshot observed=downloadForDisplay(connect,log);
+  if(!observed.c8)throw new IOException("После теста ответило другое устройство");
+  Snapshot.channels(observed.data,true);
+  byte[] expected=before.clone();
+  expected[offset]=(byte)(muted?0:1);
+  if(!Arrays.equals(expected,observed.data))
+   throw new IOException("Тест Mute не подтверждён: настройки отличаются от ожидаемых. Проверь пресет в KADSP.");
+  log(log,"C8 Mute подтверждён: изменился только байт выбранного выхода");
+  return observed.data;
+ }
+
  static byte[] setVerifiedMute(Connect connect,byte[] displayed,int channel,int value,Log logger)throws IOException{
   if(value<0||value>1)throw new IllegalArgumentException("Некорректное значение Mute");
   Snapshot.Channel selected=Snapshot.channels(displayed)[channel];
