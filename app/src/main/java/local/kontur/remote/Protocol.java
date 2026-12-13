@@ -324,10 +324,12 @@ public final class Protocol {
  /** Validates and prepares all edits before the first packet is sent. */
  static final class ChannelChanges {
   private final byte[] base,expected;
+  private final boolean c8;
   private final List<ChannelPacket> packets=new ArrayList<>();
   private int nextSequence=0x0a;
 
-  private ChannelChanges(byte[] base){this.base=base;expected=base.clone();}
+  private ChannelChanges(byte[] base){this(base,false);}
+  private ChannelChanges(byte[] base,boolean c8){this.base=base;this.c8=c8;expected=base.clone();}
 
   Recovery recover(byte[] actual){
    if(Arrays.equals(expected,actual))return Recovery.COMPLETE;
@@ -339,19 +341,19 @@ public final class Protocol {
 
   void mute(int channel,boolean muted)throws IOException{
    checkChannel(channel);
-   Snapshot.Channel selected=Snapshot.channels(expected)[channel];
+   Snapshot.Channel selected=Snapshot.channels(expected,c8)[channel];
    if(selected.isMuted()==muted)return;
    int sequence=sequence();
-   byte[] packet=selected.inverted?polarityPacket(channel,muted,true,sequence):mutePacket(channel,muted?0:1,sequence);
+   byte[] packet=selected.inverted?polarityPacket(channel,muted,true,sequence,c8):mutePacket(channel,muted?0:1,sequence,c8);
    scalar(packet);
    expected[Snapshot.muteOffset(channel)]=(byte)(muted?0:selected.inverted?255:1);
   }
 
   void polarity(int channel,boolean inverted)throws IOException{
    checkChannel(channel);
-   Snapshot.Channel selected=Snapshot.channels(expected)[channel];
+   Snapshot.Channel selected=Snapshot.channels(expected,c8)[channel];
    if(selected.inverted==inverted)return;
-   byte[] packet=polarityPacket(channel,selected.isMuted(),inverted,sequence());
+   byte[] packet=polarityPacket(channel,selected.isMuted(),inverted,sequence(),c8);
    scalar(packet);
    int offset=Snapshot.muteOffset(channel);
    expected[offset]=packet[14];
@@ -360,26 +362,29 @@ public final class Protocol {
 
   void gain(int channel,double db)throws IOException{
    checkChannel(channel);
+   checkLayout();
    long raw=channelGainRaw(db);
-   if(Snapshot.scalarValue(expected,channel,Snapshot.Scalar.GAIN)==raw)return;
+   if(Snapshot.value(expected,Snapshot.gainOffset(channel)+4)==raw)return;
    int sequence=sequence();
-   byte[] packet=scalarPacket(channel,Snapshot.gainOffset(channel)+2,Snapshot.gainAddress(channel),0x10,raw,sequence);
+   byte[] packet=scalarPacket(channel,Snapshot.gainOffset(channel)+2,Snapshot.gainAddress(channel,c8),0x10,raw,sequence);
    scalar(packet);
-   putScalar(Snapshot.scalarOffset(expected,channel,Snapshot.Scalar.GAIN),packet);
+   putScalar(Snapshot.gainOffset(channel)+4,packet);
   }
 
   void delay(int channel,int samples)throws IOException{
    if(channel<0||channel>=16||samples<0||samples>980)throw new IllegalArgumentException("Задержка: 0–10,208 мс");
-   if(Snapshot.scalarValue(expected,channel,Snapshot.Scalar.DELAY)==samples)return;
-   int address=Snapshot.channels(expected)[channel].delayAddress;
+   Snapshot.Channel selected=Snapshot.channels(expected,c8)[channel];
+   if(!selected.hasDelay)throw new IOException("Запись задержки недоступна для этого канала");
+   if(selected.delayRaw==samples)return;
+   int address=selected.delayAddress;
    byte[] packet=scalarPacket(channel,Snapshot.gainOffset(channel)+12,address,4,samples,sequence());
    scalar(packet);
-   putScalar(Snapshot.scalarOffset(expected,channel,Snapshot.Scalar.DELAY),packet);
+   putScalar(Snapshot.gainOffset(channel)+14,packet);
   }
 
   void equalizer(int channel,PeqEdit edit)throws IOException{
-   byte[] packet=edit.packet(channel);
-   Snapshot.EqBand[] bands=Snapshot.channels(expected)[channel].eqBands;
+   byte[] packet=edit.packet(channel,c8);
+   Snapshot.EqBand[] bands=Snapshot.channels(expected,c8)[channel].eqBands;
    if(edit.band>bands.length||!Snapshot.supportsLivePeq(channel,bands[edit.band-1]))throw new IOException("Тип полосы не распознан");
    byte[] updated=expected.clone();
    PeqPreview.applyPacket(updated,packet);
@@ -407,15 +412,15 @@ public final class Protocol {
   }
 
   void filter(int channel,boolean highPass,boolean enabled,double hz,int family,int order)throws IOException{
-   if(!OutputControl.filterSupported(expected,channel,highPass))throw new IOException("Тип среза не распознан");
-   byte[] packet=OutputControl.filter(channel,highPass,enabled,hz,family,order);
-   if(OutputControl.matchesFilter(expected,packet,channel,highPass))return;
+   if(!OutputControl.filterSupported(expected,channel,highPass,c8))throw new IOException("Тип среза не распознан");
+   byte[] packet=OutputControl.filter(channel,highPass,enabled,hz,family,order,c8);
+   if(OutputControl.matchesFilter(expected,packet,channel,highPass,c8))return;
    block(OutputControl.filterHeader(),packet);
    OutputControl.applyFilter(expected,packet);
   }
 
   void compressor(int channel,CompressorSettings settings){
-   byte[] packet=compressorPacket(expected,channel,settings);
+   byte[] packet=compressorPacket(expected,channel,settings,c8);
    int offset=compressorOffset(channel);
    if(Arrays.equals(Arrays.copyOfRange(expected,offset,offset+COMPRESSOR_SIZE),Arrays.copyOfRange(packet,7,7+COMPRESSOR_SIZE)))return;
    block(compressorHeader(),packet);
@@ -423,7 +428,7 @@ public final class Protocol {
   }
 
   void compressorTime(int channel,double[] timing)throws IOException{
-   byte[][] commands=compressorTimingPackets(expected,channel,timing);
+   byte[][] commands=compressorTimingPackets(expected,channel,timing,c8);
    int offset=compressorTimingOffset(channel);
    for(int i=0;i<commands.length;i++){
     byte[] packet=commands[i];
@@ -436,7 +441,8 @@ public final class Protocol {
 
   void rename(int channel,String name)throws IOException{
    byte[] packet=channelNamePacket(channel,name);
-   int offset=Snapshot.channelNameOffset(expected,channel);
+   checkLayout();
+   int offset=Snapshot.nameOffset(channel);
    if(Snapshot.name(expected,offset,32).equals(Snapshot.name(packet,6,32)))return;
    block(commandFrame(0x47,new byte[]{0x22,0,0,0,0x22,0}),packet);
    System.arraycopy(packet,6,expected,offset,32);
@@ -449,6 +455,8 @@ public final class Protocol {
    packets.add(new ChannelPacket(null,digitalInputPacket(coaxial),-1));
    expected[DIGITAL_INPUT_OFFSET]=(byte)desired;
   }
+
+  private void checkLayout()throws IOException{Snapshot.channels(expected,c8);}
 
   private void scalar(byte[] packet){packets.add(new ChannelPacket(null,packet,packet[6]&255));}
   private void block(byte[] header,byte[] packet){packets.add(new ChannelPacket(header,packet,-1));}
@@ -517,7 +525,8 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   PeqEdit(int band,double hz,double q,double db,PeqPreview.Type type,boolean bypass){
    this.band=band;this.hz=hz;this.q=q;this.db=db;this.type=type;this.bypass=bypass;
   }
-  byte[] packet(int channel){return PeqPreview.bandPayload(channel,band,hz,q,db,type,bypass);}
+  byte[] packet(int channel){return packet(channel,false);}
+  byte[] packet(int channel,boolean c8){return PeqPreview.bandPayload(channel,band,hz,q,db,type,bypass,c8);}
  }
 
  static byte[] setVerifiedPeqBands(Connect connect,byte[] displayed,int channel,List<PeqEdit> edits,Log logger)throws IOException{
@@ -864,7 +873,10 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
  }
 
  static byte[] polarityPacket(int channel,boolean muted,boolean inverted,int sequence){
-  byte[] packet=mutePacket(channel,0,sequence);
+  return polarityPacket(channel,muted,inverted,sequence,false);
+ }
+ private static byte[] polarityPacket(int channel,boolean muted,boolean inverted,int sequence,boolean c8){
+  byte[] packet=mutePacket(channel,0,sequence,c8);
   packet[6]=(byte)sequence;
   packet[7]=0x0b;
   packet[10]=5;
@@ -876,8 +888,51 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
  }
 
  static byte[] mutePacket(int channel,int raw,int sequence){
+  return mutePacket(channel,raw,sequence,false);
+ }
+ private static byte[] mutePacket(int channel,int raw,int sequence,boolean c8){
   if(channel<0||channel>=18||raw<0||raw>1)throw new IllegalArgumentException("Некорректный Mute");
-  return scalarPacket(channel,Snapshot.muteOffset(channel)-2,Snapshot.muteAddress(channel),0x11,(long)raw<<24,sequence);
+  return scalarPacket(channel,Snapshot.muteOffset(channel)-2,Snapshot.muteAddress(channel,c8),0x11,(long)raw<<24,sequence);
+ }
+
+ interface PrepareChanges {void prepare(ChannelChanges changes)throws IOException;}
+
+ static byte[] applyC8Changes(Connect connect,byte[] displayed,PrepareChanges prepare,Log logger)throws IOException{
+  Snapshot.channels(displayed,true);
+  ChannelChanges changes=new ChannelChanges(displayed,true);
+  prepare.prepare(changes);
+  Snapshot.channels(changes.expected,true);
+  if(changes.packets.isEmpty())return displayed;
+  IOException transmissionError=null;
+  try(Socket socket=connect.open()){
+   long deadline=deadlineAfter(DOWNLOAD_TOTAL_TIMEOUT_MS);
+   byte[] model=identify(socket,logger,deadline,IDENTIFY_TIMEOUT_MS,true);
+   if(!c8Model(model))throw new IOException("Ожидался C8");
+   byte[] before=settings(socket,model,logger,deadline,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS);
+   if(!Arrays.equals(before,displayed))throw new IOException("Настройки изменились. Подключись снова.");
+   DataInputStream input=new DataInputStream(socket.getInputStream());
+   OutputStream output=socket.getOutputStream();
+   for(ChannelPacket packet:changes.packets){
+    try{
+     if(packet.header!=null){
+      send(output,packet.header);
+      if(readFor(input,socket,1,PRESET_READY_TIMEOUT_MS,deadline,"готовность C8")[0]!=1)
+       throw new IOException("C8 не готов принять параметры");
+     }
+     send(output,packet.payload);
+     byte[] ack=readFor(input,socket,packet.sequence<0?1:2,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,deadline,"подтверждение записи C8");
+     if(!(packet.sequence<0?ack[0]==1:WritePreview.ackMatches(ack,packet.sequence)))
+      throw new IOException("C8 не подтвердил команду");
+    }catch(IOException error){
+     transmissionError=error;log(logger,"C8: "+error.getMessage());break;
+    }
+   }
+  }
+  ReadSnapshot observed=downloadForDisplay(connect,logger);
+  if(!observed.c8||!Arrays.equals(changes.expected,observed.data))
+   throw new IOException("Запись C8 не подтверждена. Проверь настройки в KADSP и подключись снова.",transmissionError);
+  log(logger,"C8: изменения подтверждены по полному снимку");
+  return observed.data;
  }
 
  // The C8 command envelope is under test. Never retry a write automatically.
@@ -1012,9 +1067,12 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
  static long releaseWord(int tenths){return Math.round(16777216.0*3*Math.PI/(1000*tenths));}
 
  static byte[][] compressorTimingPackets(byte[] before,int channel,double[] requested)throws IOException{
-  double[] old=compressorTimes(before,channel);
+  return compressorTimingPackets(before,channel,requested,false);
+ }
+ static byte[][] compressorTimingPackets(byte[] before,int channel,double[] requested,boolean c8)throws IOException{
+  double[] old=compressorTimes(before,channel,c8);
   if(old.length!=3||requested.length!=3)throw new IOException("Времена компрессора не распознаны");
-  int at=compressorTimingOffset(channel),address=compressorTimingAddress(channel);
+  int at=compressorTimingOffset(channel),address=compressorTimingAddress(channel)+(c8?16:0);
   byte[] combined=null,release=null;
   if(requested[0]!=old[0]||requested[1]!=old[1]){
    int attack=requested[0]==old[0]?Snapshot.id(before,at+10):timeTenths(requested[0],0.1,1000);
@@ -1085,7 +1143,10 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
  }
 
  static byte[] compressorPacket(byte[] before,int channel,CompressorSettings setting){
-  CompressorSettings previous=compressorSettings(before,channel);
+  return compressorPacket(before,channel,setting,false);
+ }
+ static byte[] compressorPacket(byte[] before,int channel,CompressorSettings setting,boolean c8){
+  CompressorSettings previous=compressorSettings(before,channel,c8);
   if(previous==null||!validCompressor(setting))
    throw new IllegalArgumentException("Порог: −20…20 dBu, степень: 1…16, мягкость: 1…20");
   int start=compressorOffset(channel),address=start+1;

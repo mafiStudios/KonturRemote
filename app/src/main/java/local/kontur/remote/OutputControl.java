@@ -51,8 +51,9 @@ final class OutputControl {
   return supported(channel)?Snapshot.u(snapshot,offset(channel,highPass)+84):0;
  }
 
- static boolean filterEnabled(byte[] snapshot,int channel,boolean highPass){
-  return filterSupported(snapshot,channel,highPass)&&Snapshot.u(snapshot,offset(channel,highPass)+82)==0;
+ static boolean filterEnabled(byte[] snapshot,int channel,boolean highPass){return filterEnabled(snapshot,channel,highPass,false);}
+ static boolean filterEnabled(byte[] snapshot,int channel,boolean highPass,boolean c8){
+  return filterSupported(snapshot,channel,highPass,c8)&&Snapshot.u(snapshot,offset(channel,highPass)+82)==0;
  }
 
  static byte[] filterHeader(){
@@ -71,10 +72,13 @@ final class OutputControl {
  }
 
  static byte[] filter(int channel,boolean highPass,boolean enabled,double hz,int family,int order){
+  return filter(channel,highPass,enabled,hz,family,order,false);
+ }
+ static byte[] filter(int channel,boolean highPass,boolean enabled,double hz,int family,int order,boolean c8){
   if(!supportedFilterType(family,order))throw new IllegalArgumentException("Тип среза недоступен");
   if(!supported(channel)||!Double.isFinite(hz)||hz<PeqPreview.MIN_HZ||hz>PeqPreview.MAX_HZ)
    throw new IllegalArgumentException("Частота среза: 5–22 000 Гц");
-  int address=0x6007+40*(channel-8)+(highPass?0:20);
+  int address=(c8?Snapshot.C8_CROSSOVER[channel-8]:0x6007+40*(channel-8))+(highPass?0:20);
   int offset=offset(channel,highPass);
   byte[] packet=new byte[139];
   ByteBuffer wire=ByteBuffer.wrap(packet).order(ByteOrder.BIG_ENDIAN);
@@ -145,8 +149,11 @@ final class OutputControl {
  }
 
  static boolean matchesFilter(byte[] snapshot,byte[] packet,int channel,boolean hp)throws IOException{
+  return matchesFilter(snapshot,packet,channel,hp,false);
+ }
+ static boolean matchesFilter(byte[] snapshot,byte[] packet,int channel,boolean hp,boolean c8)throws IOException{
   int offset=offset(channel,hp);
-  if(!filterSupported(snapshot,channel,hp))throw new IOException("Фильтр в новом снимке не распознан");
+  if(!filterSupported(snapshot,channel,hp,c8))throw new IOException("Фильтр в новом снимке не распознан");
   for(int stage=0;stage<4;stage++)
    for(int term=0;term<20;term++)
     if(snapshot[offset+2+20*stage+term]!=packet[10+30*stage+term])return false;

@@ -111,8 +111,10 @@ public final class Snapshot {
 
  static int nameOffset(int channel){return OFF[channel]-43;}
  static int gainOffset(int channel){return OFF[channel];}
- static int gainAddress(int channel){return GAIN[channel];}
- static int muteAddress(int channel){return MUTE[channel];}
+ static int gainAddress(int channel){return gainAddress(channel,false);}
+ static int gainAddress(int channel,boolean c8){return (c8?C8_GAIN:GAIN)[channel];}
+ static int muteAddress(int channel){return muteAddress(channel,false);}
+ static int muteAddress(int channel,boolean c8){return (c8?C8_MUTE:MUTE)[channel];}
 
  private static final int[] MIXER_ADDRESSES={0x0200,0x0208,0x0210,0x0218,0x0220,0x0238,0x0230,0x0228,0x0240,0x0248};
  static int mixerAddress(int channel){return MIXER_ADDRESSES[channel-8];}

@@ -490,14 +490,44 @@ public class MainActivity extends Activity {
  }
 
  private void showSnapshot(byte[] snapshot,String title,DeviceTarget target){
+  showSnapshot(snapshot,title,target,false);
+ }
+
+ private void showSnapshot(byte[] snapshot,String title,DeviceTarget target,boolean c8Control){
   try{
    boolean c8=target!=null&&c8ReadOnly;
+   String displayTitle=title;
+   if(target==null){
+    try{Snapshot.channels(snapshot);}
+    catch(IOException a8){
+     try{Snapshot.channels(snapshot,true);}
+     catch(IOException unknown){throw a8;}
+     c8=true;displayTitle="C8 · настройки из файла";
+    }
+   }
    Snapshot.Channel[] channels=Snapshot.channels(snapshot,c8);
    LinearLayout layout=new LinearLayout(this);
    android.app.Dialog screen=fullScreen(layout);
-   ChannelPanel panel=new ChannelPanel(this,snapshot,channels,target==null||c8?null:
-    (view,before,operation,fast)->writeOutput(view,target,before,operation,fast),screen::dismiss,demo!=null&&target!=null,c8?"C8 · только чтение":title,mixerMemory,demo!=null?"demo":settingsAddress==null?"offline":settingsAddress.getHostAddress(),tabletMode(),c8);
-   if(c8)panel.setMuteTest((view,before,channel)->testC8Mute(view,target,before,channel));
+   ChannelPanel.Apply apply=null;
+   if(target!=null&&c8&&c8Control)apply=(view,before,operation,fast)->applyC8Changes(view,target,before,fast);
+   else if(target!=null&&!c8)apply=(view,before,operation,fast)->writeOutput(view,target,before,operation,fast);
+   ChannelPanel panel=new ChannelPanel(this,snapshot,channels,apply,screen::dismiss,demo!=null&&target!=null,
+    target!=null&&c8?(c8Control?"C8 · тест управления":"C8 · только чтение"):displayTitle,mixerMemory,
+    demo!=null?"demo":settingsAddress==null?"offline":settingsAddress.getHostAddress(),tabletMode(),c8);
+   if(target!=null&&c8&&!c8Control){
+    panel.setMuteTest((view,before,channel)->testC8Mute(view,target,before,channel));
+    Button controls=homeButton("Тест управления C8",false);
+    layout.addView(controls,new LinearLayout.LayoutParams(-1,dp(48)));
+    controls.setOnClickListener(v->{
+     if(channelWrite)return;
+     new android.app.AlertDialog.Builder(this).setTitle("Тест управления C8")
+      .setMessage("Сохрани рабочий пресет в KADSP и выключи усилители. Регуляторы будут менять настройки процессора. При несовпадении запись остановится.")
+      .setNegativeButton("Отмена",null).setPositiveButton("Открыть тест",(d,w)->{
+       if(channelWrite||target!=readOnlyTarget)return;
+       screen.dismiss();showSnapshot(settings,title,target,true);
+      }).show();
+    });
+   }
    screen.setOnKeyListener((dialog,key,event)->key==android.view.KeyEvent.KEYCODE_BACK
     &&event.getAction()==android.view.KeyEvent.ACTION_UP&&panel.backToChannels());
    layout.addView(panel,new LinearLayout.LayoutParams(-1,0,1));
@@ -676,16 +706,25 @@ public class MainActivity extends Activity {
   else deviceWorker.execute(work);
  }
 
+ private void applyC8Changes(ChannelPanel panel,DeviceTarget target,byte[] before,ChannelPanel.FastEdit fast){
+  runC8Write(panel,target,()->Protocol.applyC8Changes(target.connect(false),before,fast::prepare,this::line));
+ }
+
+ private interface C8Write {byte[] run()throws IOException;}
  private void testC8Mute(ChannelPanel panel,DeviceTarget target,byte[] before,int channel){
+  runC8Write(panel,target,()->Protocol.testC8Mute(target.connect(false),before,channel,this::line));
+ }
+
+ private void runC8Write(ChannelPanel panel,DeviceTarget target,C8Write operation){
   if(channelWrite||target!=readOnlyTarget)return;
   channelWrite=true;
   MeterMonitor active=monitor;
   Runnable work=()->{
    try{
-    byte[] result=Protocol.testC8Mute(target.connect(false),before,channel,this::line);
+    byte[] result=operation.run();
     finishChannelWrite(panel,result,null,null,active);
    }catch(IOException|RuntimeException error){
-    line("C8 Mute: "+error.getMessage());
+    line("Запись C8: "+error.getMessage());
     runOnUiThread(()->{
      channelWrite=false;
      if(!closing){channelError(panel,error);if(foreground&&active!=null)active.resume();}
@@ -1271,7 +1310,12 @@ public class MainActivity extends Activity {
   switch(request){
    case OPEN_KAPA_BATCH:confirmArchiveRestore(uri);break;
    case OPEN_BIN:
-    fileJob(()->readPresets(uri),records->{
+    fileJob(()->{
+     try(InputStream input=getContentResolver().openInputStream(uri)){
+      if(input==null)throw new IOException("Не удалось открыть файл");
+      return PresetArchive.read(input);
+     }
+    },records->{
      if(records.length==1){showSnapshot(records[0],"Настройки из файла",null);return;}
      String[] presets=new String[records.length];
      for(int i=0;i<records.length;i++)presets[i]=(i+1)+" · "+Snapshot.name(records[i],2,32);
