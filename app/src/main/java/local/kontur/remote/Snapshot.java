@@ -7,6 +7,9 @@ public final class Snapshot {
  private static final int[] OFF={126,684,1242,1800,2358,2916,3474,4032,4610,5889,7168,8447,9726,11005,12284,13563,14842,14933};
  private static final int[] GAIN={0x44f5,0x44f9,0x44fd,0x4501,0x4505,0x4509,0x450d,0x4511,0x4561,0x455d,0x4559,0x4555,0x4551,0x454d,0x4549,0x4545,0x4521,0x451d};
  private static final int[] MUTE={0x44d5,0x44d9,0x44dd,0x44e1,0x44e5,0x44e9,0x44ed,0x44f1,0x4525,0x4529,0x452d,0x4531,0x4535,0x4539,0x453d,0x4541,0x4515,0x4519};
+ private static final int[] C8_GAIN={0x450d,0x4511,0x4515,0x4519,0x451d,0x4521,0x4525,0x4529,0x455d,0x4561,0x4565,0x4569,0x456d,0x4571,0x4575,0x4579,0x4555,0x4559};
+ private static final int[] C8_MUTE={0x44ed,0x44f1,0x44f5,0x44f9,0x44fd,0x4501,0x4505,0x4509,0x4535,0x4539,0x453d,0x4541,0x4545,0x4549,0x454d,0x4551,0x452d,0x4531};
+ static final int[] C8_CROSSOVER={0x60a7,0x607f,0x6057,0x602f,0x6007,0x60f7,0x60cf,0x611f};
  private static final int EQ_RECORD_START=26, EQ_RECORD_SIZE=48, EQ_FREQUENCY_OFFSET=24;
  private static final int FILTER_A_OFFSET=832, FILTER_B_OFFSET=925, MUTE_OFFSET=-5;
  private Snapshot(){}
@@ -154,24 +157,28 @@ public final class Snapshot {
   return OFF[channel]+field.offset;
  }
  public static Channel[] channels(byte[] b)throws IOException{
+  return channels(b,false);
+ }
+ static Channel[] channels(byte[] b,boolean c8)throws IOException{
   if(b==null||b.length!=Protocol.SIZE)throw new IOException("Unknown snapshot size");
   Channel[] result=new Channel[OFF.length];
-  for(int i=0;i<OFF.length;i++)result[i]=channel(b,i);
+  for(int i=0;i<OFF.length;i++)result[i]=channel(b,i,c8);
   return result;
  }
- static Channel channel(byte[] b,int i)throws IOException{
+ static Channel channel(byte[] b,int i)throws IOException{return channel(b,i,false);}
+ private static Channel channel(byte[] b,int i,boolean c8)throws IOException{
    if(b==null||b.length!=Protocol.SIZE||i<0||i>=OFF.length)throw new IOException("Unknown channel or snapshot size");
    int p=OFF[i];
-   if(u(b,p)!=0x10||id(b,p+2)!=GAIN[i]||u(b,p-9)!=0x11||id(b,p-7)!=MUTE[i]||(u(b,p-5)>1&&(u(b,p-5)!=255||u(b,p-1)!=1)))
+   if(u(b,p)!=0x10||id(b,p+2)!=(c8?C8_GAIN:GAIN)[i]||u(b,p-9)!=0x11||id(b,p-7)!=(c8?C8_MUTE:MUTE)[i]||(u(b,p-5)>1&&(u(b,p-5)!=255||u(b,p-1)!=1)))
     throw new IOException("Unknown gain/mute record for channel "+(i+1));
-   int expectedDelayAddress=(i<8?0x0048:0x0548)+(i<8?i:i-8);
+   int expectedDelayAddress=c8?(i<8?0x004f-i:0x0540+i-8):(i<8?0x0048+i:0x0548+i-8);
    boolean hasDelay=i<16&&u(b,p+10)==0x04&&id(b,p+12)==expectedDelayAddress;
    long delay=hasDelay?value(b,p+14):0;int delayAddress=hasDelay?expectedDelayAddress:-1;
    int eqSlots=i<8?10:i<16?15:0;
    EqBand[] eq=new EqBand[eqSlots];
    boolean eqLayoutRecognized=eqSlots>0&&u(b,p+22)==0x05&&id(b,p+23)==eqSlots;
    // The captured input addresses increase by channel, while output addresses decrease.
-   int firstEqAddress=i<8?0x0050+50*i:0x04fd-75*(i-8);
+   int firstEqAddress=i<8?0x0050+50*i:(c8?0x02e8+75*(i-8):0x04fd-75*(i-8));
    for(int k=0;eqLayoutRecognized&&k<eqSlots;k++){
     int record=p+EQ_RECORD_START+k*EQ_RECORD_SIZE;
     if(id(b,record)!=firstEqAddress+5*k){
@@ -196,7 +203,7 @@ public final class Snapshot {
    String group=i<8?"Входы":i<16?"Выходы":"TOSLINK";
    Channel result=new Channel(group,name(b,p-43,32),value(b,p+4),u(b,p-5),u(b,p-1)==1,hasDelay,delay,delayAddress,eq,eqLayoutRecognized,hasFilterCandidates,filterA,filterB);
    if(hasFilterCandidates){
-    int startAddress=0x6007+40*(i-8);
+    int startAddress=c8?C8_CROSSOVER[i-8]:0x6007+40*(i-8);
     if(id(b,p+747)==startAddress&&id(b,p+840)==startAddress+20){
      List<int[]> stages=new ArrayList<>(8);
      result.highPassActive=addEnabledStages(b,p+749,p+829,stages);

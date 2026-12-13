@@ -256,8 +256,6 @@ def run(directory):
             if width > height:
                 break
         assert width > height, (width, height)
-        tools_menu()
-        tap('Режим планшета')
         tap('Настроить каналы  ›')
         tap('Выходы')
         first, sixth = find('Выход 1'), find('Выход 6')

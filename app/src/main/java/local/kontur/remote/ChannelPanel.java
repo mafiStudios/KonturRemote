@@ -43,7 +43,7 @@ final class ChannelPanel extends LinearLayout {
  private final FriendlyUi.Colors colors;
  private final Apply apply;
  private final Runnable close;
- private final boolean demo,tabletMode;
+ private final boolean demo,tabletMode,c8;
  private final android.content.SharedPreferences linkPreferences;
  private final String linkKey;
  private final ChannelLinks links;
@@ -81,11 +81,11 @@ final class ChannelPanel extends LinearLayout {
   if(!busy)finishNavigation();
  };
 
- ChannelPanel(Context context,byte[] snapshot,Snapshot.Channel[] channels,Apply apply,Runnable close,boolean demo,String title,Map<Integer,Double> mixerMemory,String linkKey,boolean tabletMode){
+ ChannelPanel(Context context,byte[] snapshot,Snapshot.Channel[] channels,Apply apply,Runnable close,boolean demo,String title,Map<Integer,Double> mixerMemory,String linkKey,boolean tabletMode,boolean c8){
   super(context);
   colors=FriendlyUi.colors(context);
   this.snapshot=snapshot;this.channels=channels;this.apply=apply;this.close=close;this.demo=demo;this.mixerMemory=mixerMemory;
-  this.linkKey=linkKey;this.tabletMode=tabletMode;
+  this.linkKey=linkKey;this.tabletMode=tabletMode;this.c8=c8;
   linkPreferences=context.getSharedPreferences("channel-links",Context.MODE_PRIVATE);
   links=new ChannelLinks(linkPreferences.getString(linkKey,""));
   listTitle=apply==null?title:Page.CHANNELS.label;
@@ -697,7 +697,7 @@ final class ChannelPanel extends LinearLayout {
 
  private void showCompressor(){
   int channel=index;
-  Protocol.CompressorSettings current=Protocol.compressorSettings(snapshot,channel);
+  Protocol.CompressorSettings current=Protocol.compressorSettings(snapshot,channel,c8);
   if(current==null){notice("Параметры компрессора этого выхода не распознаны");return;}
   Graph plot=channelGraph(true);
   LinearLayout sliders=card(body);
@@ -711,7 +711,7 @@ final class ChannelPanel extends LinearLayout {
   controls[0]=new Numeric(sliders,"Порог, dBu",current.threshold,-20,20,0.25,2,true,editable(),redraw);
   controls[1]=new Numeric(sliders,"Степень сжатия",current.ratio,1,16,1,2,true,editable(),redraw);
   controls[2]=new Numeric(sliders,"Плавно / резко",current.knee,1,20,1,0,true,editable(),redraw);
-  double[] times=Protocol.compressorTimes(snapshot,channel);
+  double[] times=Protocol.compressorTimes(snapshot,channel,c8);
   String[] names={"Время атаки, мс","Время удержания, мс","Время отпускания, мс"};
   Numeric[] timing=new Numeric[times.length];
   for(int i=0;i<times.length;i++)timing[i]=new Numeric(sliders,names[i],times[i],0.1,1000,10,1,true,editable(),this::changed);
@@ -762,11 +762,11 @@ final class ChannelPanel extends LinearLayout {
 
   Filter(LinearLayout cell,int channel,boolean hp,Runnable refresh){
    this.hp=hp;
-   available=OutputControl.filterSupported(snapshot,channel,hp);
+   available=OutputControl.filterSupported(snapshot,channel,hp,c8);
    boolean editable=available&&editable();
    int family=OutputControl.filterFamily(snapshot,channel,hp),order=OutputControl.filterOrder(snapshot,channel,hp);
    type=!available?-1:family==OutputControl.LINKWITZ?3+order/2:family==OutputControl.BESSEL?6+order:order-1;
-   on=OutputControl.filterEnabled(snapshot,channel,hp);
+   on=available&&Snapshot.u(snapshot,OutputControl.offset(channel,hp)+82)==0;
    filterLabel=hp?"ФВЧ":"ФНЧ";
    cell.addView(label(filterLabel,14,colors.ink,true));
    kind=button(available?types[type]+" ▾":"Другой тип",false);
