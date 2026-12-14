@@ -102,17 +102,15 @@ public final class PeqPreview {
  }
 
  static byte[] bandPayload(int channel,int band,double frequency,double q,double gain,Type type,boolean bypass){
-  return bandPayload(channel,band,frequency,q,gain,type,bypass,false);
+  return bandPayload(null,channel,band,frequency,q,gain,type,bypass);
  }
- static byte[] bandPayload(int channel,int band,double frequency,double q,double gain,Type type,boolean bypass,boolean c8){
+ static byte[] bandPayload(byte[] snapshot,int channel,int band,double frequency,double q,double gain,Type type,boolean bypass){
   int flag=bypass?1:0;
   if(channel<0||channel>=16||band<1||band>(channel<8?10:15)||type==null)throw new IllegalArgumentException("Полоса EQ недоступна");
-  if(c8){
-   int address=channel<8?0x0050+50*channel:0x02e8+75*(channel-8);
-   return payloadAt(Snapshot.peqOffset(channel,band),address+5*(band-1),frequency,q,gain,flag,type.ordinal());
-  }
-  if(channel>=8)return payload(channel-7,band,frequency,q,gain,flag,type.ordinal());
-  return payloadAt(Snapshot.peqOffset(channel,band),0x0050+50*channel+5*(band-1),frequency,q,gain,flag,type.ordinal());
+  int offset=Snapshot.peqOffset(channel,band);
+  int address=snapshot!=null?Snapshot.id(snapshot,offset):(channel<8?0x0050+50*channel:0x04fd-75*(channel-8))+5*(band-1);
+  if(address==0||address>0xfffb)throw new IllegalArgumentException("Адрес EQ не распознан");
+  return payloadAt(offset,address,frequency,q,gain,flag,type.ordinal());
  }
 
  static void applyPacket(byte[] snapshot,byte[] packet){

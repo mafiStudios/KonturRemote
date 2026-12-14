@@ -7,9 +7,6 @@ public final class Snapshot {
  private static final int[] OFF={126,684,1242,1800,2358,2916,3474,4032,4610,5889,7168,8447,9726,11005,12284,13563,14842,14933};
  private static final int[] GAIN={0x44f5,0x44f9,0x44fd,0x4501,0x4505,0x4509,0x450d,0x4511,0x4561,0x455d,0x4559,0x4555,0x4551,0x454d,0x4549,0x4545,0x4521,0x451d};
  private static final int[] MUTE={0x44d5,0x44d9,0x44dd,0x44e1,0x44e5,0x44e9,0x44ed,0x44f1,0x4525,0x4529,0x452d,0x4531,0x4535,0x4539,0x453d,0x4541,0x4515,0x4519};
- private static final int[] C8_GAIN={0x450d,0x4511,0x4515,0x4519,0x451d,0x4521,0x4525,0x4529,0x455d,0x4561,0x4565,0x4569,0x456d,0x4571,0x4575,0x4579,0x4555,0x4559};
- private static final int[] C8_MUTE={0x44ed,0x44f1,0x44f5,0x44f9,0x44fd,0x4501,0x4505,0x4509,0x4535,0x4539,0x453d,0x4541,0x4545,0x4549,0x454d,0x4551,0x452d,0x4531};
- static final int[] C8_CROSSOVER={0x60a7,0x607f,0x6057,0x602f,0x6007,0x60f7,0x60cf,0x611f};
  private static final int EQ_RECORD_START=26, EQ_RECORD_SIZE=48, EQ_FREQUENCY_OFFSET=24;
  private static final int FILTER_A_OFFSET=832, FILTER_B_OFFSET=925, MUTE_OFFSET=-5;
  private Snapshot(){}
@@ -111,10 +108,11 @@ public final class Snapshot {
 
  static int nameOffset(int channel){return OFF[channel]-43;}
  static int gainOffset(int channel){return OFF[channel];}
- static int gainAddress(int channel){return gainAddress(channel,false);}
- static int gainAddress(int channel,boolean c8){return (c8?C8_GAIN:GAIN)[channel];}
- static int muteAddress(int channel){return muteAddress(channel,false);}
- static int muteAddress(int channel,boolean c8){return (c8?C8_MUTE:MUTE)[channel];}
+ // Default addresses for the demo and standalone A8 packet fixtures.
+ static int gainAddress(int channel){return GAIN[channel];}
+ static int gainAddress(byte[] snapshot,int channel){return id(snapshot,gainOffset(channel)+2);}
+ static int muteAddress(int channel){return MUTE[channel];}
+ static int muteAddress(byte[] snapshot,int channel){return id(snapshot,muteOffset(channel)-2);}
 
  private static final int[] MIXER_ADDRESSES={0x0200,0x0208,0x0210,0x0218,0x0220,0x0238,0x0230,0x0228,0x0240,0x0248};
  static int mixerAddress(int channel){return MIXER_ADDRESSES[channel-8];}
@@ -124,7 +122,7 @@ public final class Snapshot {
   if(snapshot.length!=Protocol.SIZE||channel<8||channel>=OFF.length)return -1;
   int record=mixerRecord(channel);
   if(u(snapshot,record)!=7||u(snapshot,record+1)!=0||u(snapshot,record+2)!=8
-   ||u(snapshot,record+3)!=0||id(snapshot,record+4)!=mixerAddress(channel))return -1;
+   ||u(snapshot,record+3)!=0||id(snapshot,record+4)==0||id(snapshot,record+4)>0xfff8)return -1;
   return record+6;
  }
 
@@ -159,28 +157,38 @@ public final class Snapshot {
   return OFF[channel]+field.offset;
  }
  public static Channel[] channels(byte[] b)throws IOException{
-  return channels(b,false);
- }
- static Channel[] channels(byte[] b,boolean c8)throws IOException{
+
   if(b==null||b.length!=Protocol.SIZE)throw new IOException("Unknown snapshot size");
   Channel[] result=new Channel[OFF.length];
-  for(int i=0;i<OFF.length;i++)result[i]=channel(b,i,c8);
+  Set<Integer> scalars=new HashSet<>(), delays=new HashSet<>(), eq=new HashSet<>(), crossovers=new HashSet<>(), mixer=new HashSet<>();
+  for(int i=0;i<OFF.length;i++){
+   result[i]=channel(b,i);
+   if(!scalars.add(gainAddress(b,i))||!scalars.add(muteAddress(b,i)))
+    throw new IOException("Повтор адреса Gain/Mute в снимке");
+   if(result[i].hasDelay&&!delays.add(result[i].delayAddress))throw new IOException("Повтор адреса задержки");
+   for(EqBand band:result[i].eqBands)reserve(eq,id(b,peqOffset(i,band.number)),5,"EQ");
+   if(i>=8&&OutputControl.hasFilterPair(b,i))reserve(crossovers,id(b,OutputControl.offset(i,true)),40,"кроссовер");
+   if(i>=8&&mixerOffset(b,i)>=0)reserve(mixer,id(b,mixerRecord(i)+4),8,"микшер");
+  }
   return result;
  }
- static Channel channel(byte[] b,int i)throws IOException{return channel(b,i,false);}
- private static Channel channel(byte[] b,int i,boolean c8)throws IOException{
+ private static void reserve(Set<Integer> used,int address,int width,String label)throws IOException{
+  if(address+width>0x10000)throw new IOException("Диапазон адресов выходит за пределы: "+label);
+  for(int i=0;i<width;i++)if(!used.add(address+i))throw new IOException("Перекрываются адреса: "+label);
+ }
+ static Channel channel(byte[] b,int i)throws IOException{
    if(b==null||b.length!=Protocol.SIZE||i<0||i>=OFF.length)throw new IOException("Unknown channel or snapshot size");
    int p=OFF[i];
-   if(u(b,p)!=0x10||id(b,p+2)!=(c8?C8_GAIN:GAIN)[i]||u(b,p-9)!=0x11||id(b,p-7)!=(c8?C8_MUTE:MUTE)[i]||(u(b,p-5)>1&&(u(b,p-5)!=255||u(b,p-1)!=1)))
+   if(u(b,p)!=0x10||id(b,p+2)==0||u(b,p-9)!=0x11||id(b,p-7)==0||(u(b,p-5)>1&&(u(b,p-5)!=255||u(b,p-1)!=1)))
     throw new IOException("Unknown gain/mute record for channel "+(i+1));
-   int expectedDelayAddress=c8?(i<8?0x004f-i:0x0540+i-8):(i<8?0x0048+i:0x0548+i-8);
-   boolean hasDelay=i<16&&u(b,p+10)==0x04&&id(b,p+12)==expectedDelayAddress;
-   long delay=hasDelay?value(b,p+14):0;int delayAddress=hasDelay?expectedDelayAddress:-1;
+   int address=id(b,p+12);
+   boolean hasDelay=i<16&&u(b,p+10)==0x04&&address!=0;
+   long delay=hasDelay?value(b,p+14):0;int delayAddress=hasDelay?address:-1;
    int eqSlots=i<8?10:i<16?15:0;
    EqBand[] eq=new EqBand[eqSlots];
    boolean eqLayoutRecognized=eqSlots>0&&u(b,p+22)==0x05&&id(b,p+23)==eqSlots;
-   // The captured input addresses increase by channel, while output addresses decrease.
-   int firstEqAddress=i<8?0x0050+50*i:(c8?0x02e8+75*(i-8):0x04fd-75*(i-8));
+   int firstEqAddress=id(b,p+EQ_RECORD_START);
+   eqLayoutRecognized&=firstEqAddress>0;
    for(int k=0;eqLayoutRecognized&&k<eqSlots;k++){
     int record=p+EQ_RECORD_START+k*EQ_RECORD_SIZE;
     if(id(b,record)!=firstEqAddress+5*k){
@@ -205,8 +213,7 @@ public final class Snapshot {
    String group=i<8?"Входы":i<16?"Выходы":"TOSLINK";
    Channel result=new Channel(group,name(b,p-43,32),value(b,p+4),u(b,p-5),u(b,p-1)==1,hasDelay,delay,delayAddress,eq,eqLayoutRecognized,hasFilterCandidates,filterA,filterB);
    if(hasFilterCandidates){
-    int startAddress=c8?C8_CROSSOVER[i-8]:0x6007+40*(i-8);
-    if(id(b,p+747)==startAddress&&id(b,p+840)==startAddress+20){
+    if(OutputControl.hasFilterPair(b,i)){
      List<int[]> stages=new ArrayList<>(8);
      result.highPassActive=addEnabledStages(b,p+749,p+829,stages);
      result.lowPassActive=addEnabledStages(b,p+842,p+922,stages);
@@ -215,6 +222,40 @@ public final class Snapshot {
    }
   return result;
  }
+ // A complete preset contains DSP addresses. The record type alone cannot
+ // establish that an exported file belongs to this device's address map.
+ static void requireCompatiblePreset(byte[] current,byte[] file)throws IOException{
+  Channel[] existing=channels(current), imported=channels(file);
+  for(int channel=0;channel<existing.length;channel++){
+   Channel before=existing[channel],after=imported[channel];
+   boolean compatible=gainAddress(current,channel)==gainAddress(file,channel)
+    &&muteAddress(current,channel)==muteAddress(file,channel)
+    &&before.delayAddress==after.delayAddress
+    &&before.eqBands.length==after.eqBands.length;
+   if(channel<16){
+    int bandCount=channel<8?10:15;
+    compatible&=before.eqBands.length==bandCount;
+    for(int band=1;band<=bandCount;band++){
+     int at=peqOffset(channel,band);
+     compatible&=id(current,at)==id(file,at);
+    }
+   }
+   if(channel>=8){
+    int mixer=mixerRecord(channel)+4;
+    compatible&=mixerOffset(current,channel)>=0&&mixerOffset(file,channel)>=0&&id(current,mixer)==id(file,mixer);
+   }
+   if(channel>=8&&channel<16){
+    compatible&=OutputControl.hasFilterPair(current,channel)&&OutputControl.hasFilterPair(file,channel);
+    for(boolean highPass:new boolean[]{true,false}){
+     int filter=OutputControl.offset(channel,highPass);
+     compatible&=id(current,filter)==id(file,filter);
+    }
+    compatible&=Protocol.sameCompressorAddresses(current,file,channel);
+   }
+   if(!compatible)throw new IOException("Адреса файла пресета отличаются от процессора, канал "+(channel+1));
+  }
+ }
+
  private static String region(byte[] data,int offset){
   if(offset<OFF[0]-43)return "заголовок снимка";
   for(int i=0;i<OFF.length;i++){

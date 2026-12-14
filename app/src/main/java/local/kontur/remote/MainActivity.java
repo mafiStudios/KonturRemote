@@ -496,23 +496,14 @@ public class MainActivity extends Activity {
  private void showSnapshot(byte[] snapshot,String title,DeviceTarget target,boolean c8Control){
   try{
    boolean c8=target!=null&&c8ReadOnly;
-   String displayTitle=title;
-   if(target==null){
-    try{Snapshot.channels(snapshot);}
-    catch(IOException a8){
-     try{Snapshot.channels(snapshot,true);}
-     catch(IOException unknown){throw a8;}
-     c8=true;displayTitle="C8 · настройки из файла";
-    }
-   }
-   Snapshot.Channel[] channels=Snapshot.channels(snapshot,c8);
+   Snapshot.Channel[] channels=Snapshot.channels(snapshot);
    LinearLayout layout=new LinearLayout(this);
    android.app.Dialog screen=fullScreen(layout);
    ChannelPanel.Apply apply=null;
    if(target!=null&&c8&&c8Control)apply=(view,before,operation,fast)->applyC8Changes(view,target,before,fast);
    else if(target!=null&&!c8)apply=(view,before,operation,fast)->writeOutput(view,target,before,operation,fast);
    ChannelPanel panel=new ChannelPanel(this,snapshot,channels,apply,screen::dismiss,demo!=null&&target!=null,
-    target!=null&&c8?(c8Control?"C8 · тест управления":"C8 · только чтение"):displayTitle,mixerMemory,
+    target!=null&&c8?(c8Control?"C8 · тест управления":"C8 · только чтение"):title,mixerMemory,
     demo!=null?"demo":settingsAddress==null?"offline":settingsAddress.getHostAddress(),tabletMode(),c8);
    if(target!=null&&c8&&!c8Control){
     panel.setMuteTest((view,before,channel)->testC8Mute(view,target,before,channel));
@@ -544,7 +535,7 @@ public class MainActivity extends Activity {
   DeviceTarget target=viewTarget();
   if(settings==null||target==null)return;
   try{
-   Snapshot.Channel[] channels=Snapshot.channels(settings,c8ReadOnly);
+   Snapshot.Channel[] channels=Snapshot.channels(settings);
    LinearLayout layout=new LinearLayout(this);
    android.app.Dialog screen=fullScreen(layout);
    boolean preview=demo!=null;
@@ -721,6 +712,7 @@ public class MainActivity extends Activity {
   MeterMonitor active=monitor;
   Runnable work=()->{
    try{
+    if(liveTarget==target)closeLive();
     byte[] result=operation.run();
     finishChannelWrite(panel,result,null,null,active);
    }catch(IOException|RuntimeException error){
@@ -757,12 +749,13 @@ public class MainActivity extends Activity {
   live=null;liveTarget=null;
  }
 
- private Protocol.LiveChannels preferredSession(DeviceTarget target){
+ private Protocol.LiveChannels preferredSession(DeviceTarget target){return preferredSession(target,false);}
+ private Protocol.LiveChannels preferredSession(DeviceTarget target,boolean allowC8){
   if(live!=null&&liveTarget==target)return live;
   closeLive();
   if(legacyTarget==target)return null;
   try{
-   live=new Protocol.LiveChannels(target.connect(false),this::line);
+   live=new Protocol.LiveChannels(target.connect(false),this::line,allowC8);
    liveTarget=target;
    return live;
   }catch(IOException error){
@@ -1225,12 +1218,12 @@ public class MainActivity extends Activity {
     closeLive();
     legacyTarget=null;
     runOnUiThread(()->{if(!closing)status.setText("Считывание настроек…");});
-    Protocol.LiveChannels session=preferredSession(device);
+    Protocol.LiveChannels session=preferredSession(device,true);
     Protocol.ReadSnapshot observed=session==null?Protocol.downloadForDisplay(device.connect(false),this::line)
-     :new Protocol.ReadSnapshot(session.snapshot(),false);
+     :new Protocol.ReadSnapshot(session.snapshot(),session.isC8());
     byte[] result=observed.data;
     if(observed.c8){
-     Snapshot.channels(result,true);
+     Snapshot.channels(result);
      runOnUiThread(()->{
       if(closing)return;
       c8ReadOnly=true;settings=result;settingsAddress=target;readOnlyTarget=device;

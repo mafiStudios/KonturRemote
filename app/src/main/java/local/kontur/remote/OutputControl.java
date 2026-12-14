@@ -27,15 +27,16 @@ final class OutputControl {
  }
 
  static boolean filterSupported(byte[] snapshot,int channel,boolean highPass){
-  return filterSupported(snapshot,channel,highPass,false);
+  if(!hasFilterPair(snapshot,channel))return false;
+  int offset=offset(channel,highPass);
+  return Snapshot.u(snapshot,offset+82)<=1
+   &&supportedFilterType(filterFamily(snapshot,channel,highPass),filterOrder(snapshot,channel,highPass));
  }
 
- static boolean filterSupported(byte[] snapshot,int channel,boolean highPass,boolean c8){
-  if(!supported(channel))return false;
-  int offset=offset(channel,highPass);
-  int address=(c8?Snapshot.C8_CROSSOVER[channel-8]:0x6007+40*(channel-8))+(highPass?0:20);
-  return Snapshot.id(snapshot,offset)==address&&Snapshot.u(snapshot,offset+82)<=1
-   &&supportedFilterType(filterFamily(snapshot,channel,highPass),filterOrder(snapshot,channel,highPass));
+ static boolean hasFilterPair(byte[] snapshot,int channel){
+  if(snapshot.length!=Protocol.SIZE||!supported(channel))return false;
+  int first=Snapshot.id(snapshot,offset(channel,true));
+  return first!=0&&Snapshot.id(snapshot,offset(channel,false))==first+20;
  }
 
  static int filterFamily(byte[] snapshot,int channel,boolean highPass){
@@ -51,9 +52,8 @@ final class OutputControl {
   return supported(channel)?Snapshot.u(snapshot,offset(channel,highPass)+84):0;
  }
 
- static boolean filterEnabled(byte[] snapshot,int channel,boolean highPass){return filterEnabled(snapshot,channel,highPass,false);}
- static boolean filterEnabled(byte[] snapshot,int channel,boolean highPass,boolean c8){
-  return filterSupported(snapshot,channel,highPass,c8)&&Snapshot.u(snapshot,offset(channel,highPass)+82)==0;
+ static boolean filterEnabled(byte[] snapshot,int channel,boolean highPass){
+  return filterSupported(snapshot,channel,highPass)&&Snapshot.u(snapshot,offset(channel,highPass)+82)==0;
  }
 
  static byte[] filterHeader(){
@@ -72,14 +72,15 @@ final class OutputControl {
  }
 
  static byte[] filter(int channel,boolean highPass,boolean enabled,double hz,int family,int order){
-  return filter(channel,highPass,enabled,hz,family,order,false);
+  return filter(null,channel,highPass,enabled,hz,family,order);
  }
- static byte[] filter(int channel,boolean highPass,boolean enabled,double hz,int family,int order,boolean c8){
+ static byte[] filter(byte[] snapshot,int channel,boolean highPass,boolean enabled,double hz,int family,int order){
   if(!supportedFilterType(family,order))throw new IllegalArgumentException("Тип среза недоступен");
   if(!supported(channel)||!Double.isFinite(hz)||hz<PeqPreview.MIN_HZ||hz>PeqPreview.MAX_HZ)
    throw new IllegalArgumentException("Частота среза: 5–22 000 Гц");
-  int address=(c8?Snapshot.C8_CROSSOVER[channel-8]:0x6007+40*(channel-8))+(highPass?0:20);
   int offset=offset(channel,highPass);
+  if(snapshot!=null&&!filterSupported(snapshot,channel,highPass))throw new IllegalArgumentException("Адрес среза не распознан");
+  int address=snapshot==null?0x6007+40*(channel-8)+(highPass?0:20):Snapshot.id(snapshot,offset);
   byte[] packet=new byte[139];
   ByteBuffer wire=ByteBuffer.wrap(packet).order(ByteOrder.BIG_ENDIAN);
   packet[4]=(byte)offset;packet[5]=(byte)(offset>>>8);packet[6]=4;
@@ -149,11 +150,8 @@ final class OutputControl {
  }
 
  static boolean matchesFilter(byte[] snapshot,byte[] packet,int channel,boolean hp)throws IOException{
-  return matchesFilter(snapshot,packet,channel,hp,false);
- }
- static boolean matchesFilter(byte[] snapshot,byte[] packet,int channel,boolean hp,boolean c8)throws IOException{
   int offset=offset(channel,hp);
-  if(!filterSupported(snapshot,channel,hp,c8))throw new IOException("Фильтр в новом снимке не распознан");
+  if(!filterSupported(snapshot,channel,hp))throw new IOException("Фильтр в новом снимке не распознан");
   for(int stage=0;stage<4;stage++)
    for(int term=0;term<20;term++)
     if(snapshot[offset+2+20*stage+term]!=packet[10+30*stage+term])return false;

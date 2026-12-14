@@ -35,6 +35,27 @@ public class SnapshotTest{
   if(args.length==0)throw new AssertionError("Supply tests/replay.txt");
   byte[] original=capturedSnapshot(Paths.get(args[0]));
   testDraftEdits(original);
+  byte[] relocated=original.clone();
+  int gain=Snapshot.gainOffset(0), mute=Snapshot.muteOffset(0);
+  relocated[gain+3]++;
+  relocated[mute-1]++;
+  int band=Snapshot.peqOffset(8,1);
+  for(int i=0;i<15;i++){relocated[band+48*i]=0x26;relocated[band+48*i+1]=(byte)(5*i);}
+  int filter=OutputControl.offset(8,true);
+  int lowFilter=OutputControl.offset(8,false);
+  relocated[filter]=0x74;relocated[filter+1]=0;
+  relocated[lowFilter]=0x74;relocated[lowFilter+1]=20;
+  if(Snapshot.channels(relocated)[8].eqBands.length!=15||!OutputControl.filterSupported(relocated,8,true))
+   throw new AssertionError("A valid snapshot with shifted addresses was rejected");
+  byte[] eqPacket=PeqPreview.bandPayload(relocated,8,1,1000,1,0,PeqPreview.Type.PEQ,false);
+  byte[] filterPacket=OutputControl.filter(relocated,8,true,true,80,OutputControl.BUTTERWORTH,2);
+  if(Snapshot.id(eqPacket,32)!=Snapshot.id(relocated,band)||Snapshot.id(filterPacket,32)!=Snapshot.id(relocated,filter))
+   throw new AssertionError("Packet used a fixed address instead of the address in the snapshot");
+  Snapshot.requireCompatiblePreset(original,original);
+  try{
+   Snapshot.requireCompatiblePreset(original,relocated);
+   throw new AssertionError("Preset with mismatched addresses was allowed");
+  }catch(IOException expected){}
   String report=Snapshot.describe(original);
   Snapshot.Channel[] channels=Snapshot.channels(original);
   if(channels.length!=18)throw new AssertionError("Expected 18 channels");

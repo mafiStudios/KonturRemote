@@ -629,7 +629,7 @@ final class ChannelPanel extends LinearLayout {
      if(draft.changed()&&Snapshot.supportsLivePeq(channel,bands[i]))
      {
       if(preview==snapshot)preview=snapshot.clone();
-      PeqPreview.applyPacket(preview,PeqPreview.bandPayload(channel,i+1,draft.value(0),draft.value(1),draft.value(2),draft.type,draft.bypassed,c8));
+      PeqPreview.applyPacket(preview,PeqPreview.bandPayload(snapshot,channel,i+1,draft.value(0),draft.value(1),draft.value(2),draft.type,draft.bypassed));
      }
     }
     for(Filter filter:filters){
@@ -652,7 +652,7 @@ final class ChannelPanel extends LinearLayout {
     if(!Snapshot.supportsLivePeq(channel,before)||!draft.changed())continue;
     Protocol.PeqEdit edit=new Protocol.PeqEdit(before.number,draft.value(0),draft.value(1),draft.value(2),draft.type,draft.bypassed);
     if(eqPreview==null)eqPreview=snapshot.clone();
-    PeqPreview.applyPacket(eqPreview,edit.packet(channel,c8));
+    PeqPreview.applyPacket(eqPreview,edit.packet(snapshot,channel));
     if(!Snapshot.samePeqBand(snapshot,eqPreview,channel,edit.band))eqEdits.add(edit);
    }
    if(!eqEdits.isEmpty()){
@@ -710,7 +710,7 @@ final class ChannelPanel extends LinearLayout {
 
  private void showCompressor(){
   int channel=index;
-  Protocol.CompressorSettings current=Protocol.compressorSettings(snapshot,channel,c8);
+  Protocol.CompressorSettings current=Protocol.compressorSettings(snapshot,channel);
   if(current==null){notice("Параметры компрессора этого выхода не распознаны");return;}
   Graph plot=channelGraph(true);
   LinearLayout sliders=card(body);
@@ -724,7 +724,7 @@ final class ChannelPanel extends LinearLayout {
   controls[0]=new Numeric(sliders,"Порог, dBu",current.threshold,-20,20,0.25,2,true,editable(),redraw);
   controls[1]=new Numeric(sliders,"Степень сжатия",current.ratio,1,16,1,2,true,editable(),redraw);
   controls[2]=new Numeric(sliders,"Плавно / резко",current.knee,1,20,1,0,true,editable(),redraw);
-  double[] times=Protocol.compressorTimes(snapshot,channel,c8);
+  double[] times=Protocol.compressorTimes(snapshot,channel);
   String[] names={"Время атаки, мс","Время удержания, мс","Время отпускания, мс"};
   Numeric[] timing=new Numeric[times.length];
   for(int i=0;i<times.length;i++)timing[i]=new Numeric(sliders,names[i],times[i],0.1,1000,10,1,true,editable(),this::changed);
@@ -734,17 +734,17 @@ final class ChannelPanel extends LinearLayout {
   }
   commit=()->validated(()->{
    byte[] before=snapshot;
-   Protocol.CompressorSettings actual=Protocol.compressorSettings(before,channel,c8);
-   double[] actualTimes=Protocol.compressorTimes(before,channel,c8);
+   Protocol.CompressorSettings actual=Protocol.compressorSettings(before,channel);
+   double[] actualTimes=Protocol.compressorTimes(before,channel);
    double knee=controls[2].value();
    if(knee!=Math.rint(knee))throw new IllegalArgumentException("Мягкость задаётся целым числом");
    Protocol.CompressorSettings next=new Protocol.CompressorSettings(controls[0].value(),controls[1].value(),(int)knee);
    boolean curveChanged=next.threshold!=actual.threshold||next.ratio!=actual.ratio||next.knee!=actual.knee;
-   if(curveChanged)Protocol.compressorPacket(before,channel,next,c8);
+   if(curveChanged)Protocol.compressorPacket(before,channel,next);
    double[] selected=actualTimes.clone();
    for(int i=0;i<timing.length;i++)if(timing[i].wasEdited())selected[i]=timing[i].value();
    if(selected.length==3){
-    try{Protocol.compressorTimingPackets(before,channel,selected,c8);}
+    try{Protocol.compressorTimingPackets(before,channel,selected);}
     catch(IOException error){throw new IllegalArgumentException(error.getMessage());}
    }
    boolean timesChanged=!java.util.Arrays.equals(actualTimes,selected);
@@ -775,7 +775,7 @@ final class ChannelPanel extends LinearLayout {
 
   Filter(LinearLayout cell,int channel,boolean hp,Runnable refresh){
    this.hp=hp;
-   available=OutputControl.filterSupported(snapshot,channel,hp,c8);
+   available=OutputControl.filterSupported(snapshot,channel,hp);
    boolean editable=available&&editable();
    int family=OutputControl.filterFamily(snapshot,channel,hp),order=OutputControl.filterOrder(snapshot,channel,hp);
    type=!available?-1:family==OutputControl.LINKWITZ?3+order/2:family==OutputControl.BESSEL?6+order:order-1;
@@ -822,18 +822,18 @@ final class ChannelPanel extends LinearLayout {
   boolean changed(){return available&&(edited||hz.wasEdited());}
   int family(){return type>=8?OutputControl.BESSEL:type>=4?OutputControl.LINKWITZ:OutputControl.BUTTERWORTH;}
   int order(){return type>=8?type-6:type>=4?2*(type-3):type+1;}
-  byte[] packet(int channel){return OutputControl.filter(channel,hp,on,hz.value(),family(),order(),c8);}
+  byte[] packet(int channel){return OutputControl.filter(snapshot,channel,hp,on,hz.value(),family(),order());}
 
   boolean append(List<Edit> edits,List<FastEdit> fast,int channel){
    if(!changed())return false;
    double cutoff=hz.value();boolean enabled=on;
    int family=family(),order=order();
-   try{if(OutputControl.matchesFilter(snapshot,packet(channel),channel,hp,c8))return false;}
+   try{if(OutputControl.matchesFilter(snapshot,packet(channel),channel,hp))return false;}
    catch(IOException error){throw new IllegalArgumentException(error.getMessage());}
    edits.add((conn,base,log)->Protocol.setVerifiedFilter(conn,base,channel,hp,enabled,cutoff,family,order,log));
    byte[] before=snapshot;
    return linked(channel,Parameter.CROSSOVER,(batch,target)->{
-    if(OutputControl.filterSupported(before,target,hp,c8))batch.filter(target,hp,enabled,cutoff,family,order);
+    if(OutputControl.filterSupported(before,target,hp))batch.filter(target,hp,enabled,cutoff,family,order);
    },fast);
   }
  }
@@ -992,7 +992,7 @@ final class ChannelPanel extends LinearLayout {
  }
 
  void showResult(byte[] actual)throws IOException{
-  channels=Snapshot.channels(actual,c8);snapshot=actual;
+  channels=Snapshot.channels(actual);snapshot=actual;
   busy=false;stale=false;
   if(page==Page.CHANNELS){updateChannelRows();if(c8)showFeedback("Изменения подтверждены повторным чтением");return;}
   if(dirty)flushSoon();else{showFeedback("Изменения применены");finishNavigation();}
@@ -1006,7 +1006,7 @@ final class ChannelPanel extends LinearLayout {
 
  void showRecovered(byte[] actual,FastEdit pending,String message)throws IOException{
   boolean unsent=dirty;
-  channels=Snapshot.channels(actual,c8);snapshot=actual;
+  channels=Snapshot.channels(actual);snapshot=actual;
   busy=false;stale=false;dirty=false;leaveAfterWrite=false;
   if(page==Page.CHANNELS)updateChannelRows();
   else{
