@@ -313,6 +313,15 @@ public class OutputWriteAudit{
   require(sessions.isEmpty()&&write.isClosed(),"C8 session left open");
   byte[] request=write.output.toByteArray();
   require(request.length==159&&request[128]==0x29&&Snapshot.id(request,139)==0x4abc,"C8 must write to the snapshot address");
+  byte[] selected=before.clone();
+  int slot=Protocol.activeSlot(before)==2?3:2;
+  selected[0]=(byte)slot;selected[1]=0;
+  responses.reset();
+  responses.write(model);responses.write(settingsResponse(before));responses.write(status());
+  responses.write(settingsResponse(selected));
+  Session switching=new Session(responses.toByteArray());
+  require(Arrays.equals(selected,Protocol.switchPreset(()->switching,before,slot,true,null)),"C8 preset switch");
+  require(switching.isClosed(),"C8 preset socket left open");
  }
 
  public static void main(String[] args)throws Exception{

@@ -601,13 +601,19 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
  }
 
  static byte[] switchPreset(Connect connect,byte[] displayed,int slot,Log logger)throws IOException{
+  return switchPreset(connect,displayed,slot,false,logger);
+ }
+
+ static byte[] switchPreset(Connect connect,byte[] displayed,int slot,boolean expectC8,Log logger)throws IOException{
   if(slot<1||slot>10)throw new IllegalArgumentException("Слот должен быть от 1 до 10");
-  try(WriteSession session=openWriteSession(connect,logger)){
+  try(WriteSession session=openWriteSession(connect,logger,IDENTIFY_TIMEOUT_MS,SETTINGS_HEADER_TIMEOUT_MS,
+   SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS,DOWNLOAD_TOTAL_TIMEOUT_MS,expectC8)){
    requireSameSlot(displayed,session.snapshot);
    if(activeSlot(session.snapshot)==slot)return session.snapshot;
    byte[] snapshot=transferSettings(session.socket,null,logger,SETTINGS_HEADER_TIMEOUT_MS,
     SETTINGS_BLOCK_TIMEOUT_MS,deadlineAfter(SETTINGS_TOTAL_TIMEOUT_MS),0x45,new byte[]{(byte)slot});
    Snapshot.channels(snapshot);
+   if(expectC8)Snapshot.requireCompatiblePreset(session.snapshot,snapshot);
    if(activeSlot(snapshot)!=slot)throw new IOException("Контур вернул другой активный слот");
    return snapshot;
   }
