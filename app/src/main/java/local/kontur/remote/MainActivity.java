@@ -27,8 +27,8 @@ public class MainActivity extends Activity {
  private String ip;
  private FriendlyUi.Colors colors;
  private interface DeviceTarget {Protocol.Connect connect(boolean meters)throws IOException;}
- private DeviceTarget settingsTarget,readOnlyTarget;
- private boolean c8ReadOnly;
+ private DeviceTarget settingsTarget,c8Target;
+ private boolean c8Connected;
  private InetAddress settingsAddress;
  private LinearLayout homeColumns;
  private DemoDevice demo;
@@ -74,14 +74,14 @@ public class MainActivity extends Activity {
 
  private static final class LastSession {
   final byte[] settings;
-  final boolean c8ReadOnly;
+  final boolean c8Connected;
   final String[] presets;
   final DemoDevice demo;
   final InetAddress address;
   final String journal;
   final Map<Integer,Double> mixerMemory;
   LastSession(MainActivity activity){
-   c8ReadOnly=activity.c8ReadOnly;
+   c8Connected=activity.c8Connected;
    settings=activity.settings;presets=activity.presetNames;demo=activity.demo;address=activity.settingsAddress;
    journal=activity.journalText();mixerMemory=new HashMap<>(activity.mixerMemory);
   }
@@ -202,7 +202,7 @@ public class MainActivity extends Activity {
   Object retained=getLastNonConfigurationInstance();
   if(retained instanceof LastSession){
    LastSession previous=(LastSession)retained;
-   c8ReadOnly=previous.c8ReadOnly;
+   c8Connected=previous.c8Connected;
    settings=previous.settings;presetNames=previous.presets;demo=previous.demo;settingsAddress=previous.address;
    journal.append(previous.journal);
    mixerMemory.putAll(previous.mixerMemory);
@@ -210,9 +210,9 @@ public class MainActivity extends Activity {
    else if(settingsAddress!=null){
     InetAddress address=settingsAddress;
     DeviceTarget target=meters->connection(address,meters);
-    if(c8ReadOnly)readOnlyTarget=target;else settingsTarget=target;
+    if(c8Connected)c8Target=target;else settingsTarget=target;
    }
-   if(settings!=null){status.setText(c8ReadOnly?"C8 подключён · только чтение":demo==null?"Настройки считаны. Можно менять звук.":"Можно пробовать настройки и следить за уровнем тестового сигнала.");setPresetControls(true);}
+   if(settings!=null){status.setText(c8Connected?"C8 подключён · настройки считаны":demo==null?"Настройки считаны. Можно менять звук.":"Можно пробовать настройки и следить за уровнем тестового сигнала.");setPresetControls(true);}
   }
   try{Backup.load(backupFolder(demo!=null));original.setEnabled(true);}catch(IOException ignored){}
   options.setOnClickListener(v->showTools(options));
@@ -370,7 +370,7 @@ public class MainActivity extends Activity {
   try{version=getPackageManager().getPackageInfo(getPackageName(),0).versionName+" ";}
   catch(android.content.pm.PackageManager.NameNotFoundException ignored){}
   return "Kontur Remote "+version+"· Android "+android.os.Build.VERSION.RELEASE+"\n"
-   +(demo!=null?"Демо":c8ReadOnly?"Контур C8":settingsTarget!=null?"Контур A8":"Подключение не установлено")
+   +(demo!=null?"Демо":c8Connected?"Контур C8":settingsTarget!=null?"Контур A8":"Подключение не установлено")
    +"\n\n"+journalText();
  }
 
@@ -516,35 +516,17 @@ public class MainActivity extends Activity {
  }
 
  private void showSnapshot(byte[] snapshot,String title,DeviceTarget target){
-  showSnapshot(snapshot,title,target,false);
- }
-
- private void showSnapshot(byte[] snapshot,String title,DeviceTarget target,boolean c8Control){
   try{
-   boolean c8=target!=null&&c8ReadOnly;
+   boolean c8=target!=null&&c8Connected;
    Snapshot.Channel[] channels=Snapshot.channels(snapshot);
    LinearLayout layout=new LinearLayout(this);
    android.app.Dialog screen=fullScreen(layout);
    ChannelPanel.Apply apply=null;
-   if(target!=null&&c8&&c8Control)apply=(view,before,operation,fast)->applyC8Changes(view,target,before,fast);
+   if(c8)apply=(view,before,operation,fast)->applyC8Changes(view,target,before,fast);
    else if(target!=null&&!c8)apply=(view,before,operation,fast)->writeOutput(view,target,before,operation,fast);
    ChannelPanel panel=new ChannelPanel(this,snapshot,channels,apply,screen::dismiss,demo!=null&&target!=null,
-    target!=null&&c8?(c8Control?"C8 · тест управления":"C8 · только чтение"):title,mixerMemory,
+    c8?"Каналы C8":title,mixerMemory,
     demo!=null?"demo":settingsAddress==null?"offline":settingsAddress.getHostAddress(),tabletMode(),c8);
-   if(target!=null&&c8&&!c8Control){
-     panel.setMuteTest((view,before,channel)->testC8Mute(view,target,before,channel));
-    Button controls=homeButton("Тест управления C8",false);
-    layout.addView(controls,new LinearLayout.LayoutParams(-1,dp(48)));
-    controls.setOnClickListener(v->{
-     if(channelWrite)return;
-     new android.app.AlertDialog.Builder(this).setTitle("Тест управления C8")
-      .setMessage("Сохрани рабочий пресет в KADSP и выключи усилители. Регуляторы будут менять настройки процессора. При несовпадении запись остановится.")
-      .setNegativeButton("Отмена",null).setPositiveButton("Открыть тест",(d,w)->{
-       if(channelWrite||target!=readOnlyTarget)return;
-       screen.dismiss();showSnapshot(settings,title,target,true);
-      }).show();
-    });
-   }
    screen.setOnKeyListener((dialog,key,event)->key==android.view.KeyEvent.KEYCODE_BACK
     &&event.getAction()==android.view.KeyEvent.ACTION_UP&&panel.backToChannels());
    layout.addView(panel,new LinearLayout.LayoutParams(-1,0,1));
@@ -556,7 +538,7 @@ public class MainActivity extends Activity {
   }
  }
 
- private DeviceTarget viewTarget(){return c8ReadOnly?readOnlyTarget:settingsTarget;}
+ private DeviceTarget viewTarget(){return c8Connected?c8Target:settingsTarget;}
 
  private void showLevels(){
   DeviceTarget target=viewTarget();
@@ -700,7 +682,7 @@ public class MainActivity extends Activity {
    runOnUiThread(()->{
     if(closing)return;
     disconnecting=false;channelWrite=false;
-    settings=null;settingsTarget=null;readOnlyTarget=null;c8ReadOnly=false;presetNames=null;
+    settings=null;settingsTarget=null;c8Target=null;c8Connected=false;presetNames=null;
     setPresetControls(false);allowSessionChoice();
     String message=lost?"Связь с процессором потеряна.":"Соединение с процессором закрыто.";
     status.setText(writeUnconfirmed?message+" Последняя запись не подтверждена.":message);
@@ -778,12 +760,8 @@ public class MainActivity extends Activity {
  }
 
  private interface C8Write {byte[] run()throws IOException;}
- private void testC8Mute(ChannelPanel panel,DeviceTarget target,byte[] before,int channel){
-   runC8Write(panel,target,()->Protocol.testC8Mute(target.connect(false),before,channel,this::line,()->disconnecting||closing));
- }
-
  private void runC8Write(ChannelPanel panel,DeviceTarget target,C8Write operation){
-   if(channelWrite||disconnecting||target!=readOnlyTarget)return;
+   if(channelWrite||disconnecting||target!=c8Target)return;
   channelWrite=true;
    writeUnconfirmed=true;
    setPresetControls(false);
@@ -1143,7 +1121,7 @@ public class MainActivity extends Activity {
 
  private void setPresetControls(boolean enabled){
   read.setEnabled(enabled);demoMode.setEnabled(enabled);showSettings.setEnabled(enabled);showLevels.setEnabled(enabled);
-  showPresets.setEnabled(enabled&&!c8ReadOnly&&presetNames!=null);save.setEnabled(enabled);compareFile.setEnabled(enabled&&!c8ReadOnly);
+  showPresets.setEnabled(enabled&&!c8Connected&&presetNames!=null);save.setEnabled(enabled);compareFile.setEnabled(enabled&&!c8Connected);
   refreshHome();
  }
 
@@ -1217,8 +1195,8 @@ public class MainActivity extends Activity {
   mixerMemory.clear();
   settingsAddress=null;
   DemoDevice local=demo;
-  c8ReadOnly=false;
-  readOnlyTarget=null;
+  c8Connected=false;
+  c8Target=null;
   settingsTarget=meters->local::open;
   settings=null;
   presetNames=null;
@@ -1290,7 +1268,7 @@ public class MainActivity extends Activity {
   if(!target.equals(settingsAddress))mixerMemory.clear();
   DeviceTarget device=meters->connection(target,meters);
   getPreferences(MODE_PRIVATE).edit().putString("address",host).apply();
-  settings=null;presetNames=null;settingsTarget=null;readOnlyTarget=null;settingsAddress=null;c8ReadOnly=false;clearJournal();setPresetControls(false);
+  settings=null;presetNames=null;settingsTarget=null;c8Target=null;settingsAddress=null;c8Connected=false;clearJournal();setPresetControls(false);
   connecting.setVisibility(View.VISIBLE);status.setText("Подключаемся к Контуру…");
   deviceWorker.execute(()->{
    boolean presetsAvailable=false;
@@ -1309,8 +1287,8 @@ public class MainActivity extends Activity {
     if(observed.c8){
      runOnUiThread(()->{
       if(closing)return;
-      c8ReadOnly=true;settings=result;settingsAddress=target;readOnlyTarget=device;
-      connecting.setVisibility(View.GONE);status.setText("C8 подключён · только чтение");setPresetControls(true);
+      c8Connected=true;settings=result;settingsAddress=target;c8Target=device;
+      connecting.setVisibility(View.GONE);status.setText("C8 подключён · настройки считаны");setPresetControls(true);
      });
      return;
     }
