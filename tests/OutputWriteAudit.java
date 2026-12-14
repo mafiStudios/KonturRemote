@@ -5,7 +5,7 @@ public class OutputWriteAudit{
  static void require(boolean ok,String msg){if(!ok)throw new AssertionError(msg);}
  static void exact(String hex,byte[] actual){require(Arrays.equals(H.parseHex(hex),actual),"packet mismatch: "+Protocol.hex(actual));}
  static final class Session extends Socket{final ByteArrayInputStream input;final ByteArrayOutputStream output=new ByteArrayOutputStream();int lastTimeout;Session(byte[] b){input=new ByteArrayInputStream(b);}@Override public InputStream getInputStream(){return input;}@Override public OutputStream getOutputStream(){return output;}@Override public void setSoTimeout(int timeout){lastTimeout=timeout;}}
- static byte[] model(){return Arrays.copyOf("KonturAudio A8".getBytes(StandardCharsets.US_ASCII),128);}
+ static byte[] model(){return DiagnosticsTest.model();}
  static byte[] status()throws IOException{byte[] b=new byte[108];long c=Protocol.crc(b,4);for(int i=0;i<4;i++)b[i]=(byte)(c>>>(8*i));return b;}
  static byte[] settingsResponse(byte[] snapshot)throws IOException{ByteArrayOutputStream bytes=new ByteArrayOutputStream();bytes.write(new byte[]{(byte)0x9d,0x3a,0,0});for(int i=0;i<30;i++){int n=Math.min(506,snapshot.length-i*506);byte[] b=new byte[n+6];b[4]=(byte)i;System.arraycopy(snapshot,i*506,b,6,n);long crc=Protocol.crc(b,4);for(int j=0;j<4;j++)b[j]=(byte)(crc>>>(8*j));bytes.write(b);}return bytes.toByteArray();}
  static Session writeSession(byte[] snapshot,byte[] reply)throws IOException{ByteArrayOutputStream b=new ByteArrayOutputStream();b.write(model());b.write(settingsResponse(snapshot));b.write(status());b.write(reply);return new Session(b.toByteArray());}

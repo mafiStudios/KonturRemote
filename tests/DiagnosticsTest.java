@@ -61,6 +61,10 @@ public class DiagnosticsTest {
   }
  }
  public static void main(String[] args)throws Exception{
+  byte[] response=model();
+  byte[] renamed="KonturAudio C8".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+  System.arraycopy(renamed,0,response,64,renamed.length);
+  require(Protocol.identificationModel(response).equals("KonturAudio A8"),"Device label must not override model");
   identifyTimeout();runTimeoutTest(false);runTimeoutTest(true);
   System.out.println("PASS: stage logs and bounded identify/header/block timeouts");
  }

@@ -63,9 +63,13 @@ public final class Protocol {
  private static byte[] identify(Socket socket,Log l,long operationDeadline,int timeoutMs)throws IOException{
   return identify(socket,l,operationDeadline,timeoutMs,false);
  }
- private static boolean c8Model(byte[] info){
-  return new String(info,StandardCharsets.US_ASCII).contains("KonturAudio C8\0");
+ static String identificationModel(byte[] info){
+  if(info.length!=128)return "";
+  int end=30;
+  while(end<62&&info[end]!=0)end++;
+  return new String(info,30,end-30,StandardCharsets.US_ASCII);
  }
+ private static boolean c8Model(byte[] info){return identificationModel(info).equals("KonturAudio C8");}
  private static byte[] identify(Socket socket,Log l,long operationDeadline,int timeoutMs,boolean allowC8)throws IOException{
   DataInputStream in=new DataInputStream(socket.getInputStream());OutputStream out=socket.getOutputStream();
   log(l,"Идентификация: отправка команды 0x30");
@@ -78,7 +82,7 @@ public final class Protocol {
    log(l,"Идентификация: C8, режим чтения");
    return info;
   }
-  if(!new String(info,StandardCharsets.US_ASCII).contains("KonturAudio A8")){
+  if(!identificationModel(info).equals("KonturAudio A8")){
    int block=blockNumber(info);
    if(block<30){
     // Some firmware sessions resume sending a previously interrupted settings transfer.

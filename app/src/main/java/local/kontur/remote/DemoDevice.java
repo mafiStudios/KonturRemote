@@ -221,7 +221,10 @@ final class DemoDevice {
     throw new IOException("Некорректная команда демо");
    int selected=Snapshot.u(frame,6);
    switch(Snapshot.u(frame,1)){
-    case 0x30:return java.util.Arrays.copyOf("KonturAudio A8 Demo".getBytes(StandardCharsets.US_ASCII),128);
+    case 0x30:
+     byte[] info=new byte[128],model="KonturAudio A8".getBytes(StandardCharsets.US_ASCII);
+     System.arraycopy(model,0,info,30,model.length);
+     return info;
     case 0x24:return meters();
     case 0x41:return download(snapshot(selected));
     case 0x45:activate(selected);return download(snapshot(0));
