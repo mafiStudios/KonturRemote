@@ -88,6 +88,7 @@ final class OutputControl {
    int cursor=7+30*stage;
    packet[cursor]=5;packet[cursor+1]=0x60;
    int[] k=filterCoefficients(hz,highPass,enabled,family,order,stage);
+   PeqPreview.requireStableFeedback(k);
    for(int term=0;term<5;term++)wire.putInt(cursor+3+4*term,k[term]);
    wire.putShort(cursor+25,(short)(address+stage*5));
   }

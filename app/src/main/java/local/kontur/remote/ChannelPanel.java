@@ -155,6 +155,25 @@ final class ChannelPanel extends LinearLayout {
   group=next;render(listPositions[group]);
  }
 
+ void setDisconnectAction(Runnable disconnect){
+  Button menu=button("⋮",false);
+  menu.setContentDescription("Управление соединением");
+  header.addView(menu,new LayoutParams(controlSize(),controlSize()));
+  headerSpacer.setVisibility(GONE);
+  menu.setOnClickListener(v->{
+   android.widget.PopupMenu options=new android.widget.PopupMenu(getContext(),menu);
+   options.getMenu().add("Отключиться");
+   options.setOnMenuItemClickListener(item->{disconnect.run();return true;});
+   options.show();
+  });
+ }
+
+ @Override protected void onDetachedFromWindow(){
+  cancelSubmit();
+  dirty=false;
+  super.onDetachedFromWindow();
+ }
+
  boolean backToChannels(){
   if(page==Page.CHANNELS)return busy;
   requestFocus();
@@ -305,6 +324,7 @@ final class ChannelPanel extends LinearLayout {
     checked->draft.channels=checked?draft.channels|bit:draft.channels&~bit);
   }
   fields.addView(label("Копировать при изменении",16,colors.ink,true));
+  fields.addView(label("Сохранение связи не меняет текущие настройки каналов.",13,colors.muted,false));
   for(Parameter parameter:Parameter.values()){
    int bit=1<<parameter.ordinal();
    check(fields,parameter.label,(draft.parameters&bit)!=0,

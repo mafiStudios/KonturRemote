@@ -67,11 +67,20 @@ public final class PeqPreview {
  private static int[] quantize(double[] values){
   int[] out = new int[5];
   for (int i=0;i<5;i++) {
+   if(!Double.isFinite(values[i]))throw new IllegalArgumentException("Недопустимый коэффициент EQ");
    long value = Math.round(values[i]*SCALE);
    if (value<Integer.MIN_VALUE || value>Integer.MAX_VALUE) throw new IllegalArgumentException("Q24 overflow");
    out[i]=(int)value;
   }
+  requireStableFeedback(out);
   return out;
+ }
+
+ static void requireStableFeedback(int[] coefficients){
+  long a2=coefficients[3],a1=coefficients[4],unity=(long)SCALE;
+  // The DSP denominator is 1 - a1*z^-1 - a2*z^-2.
+  if(Math.abs(a2)>=unity||unity-a1-a2<=0||unity+a1-a2<=0)
+   throw new IllegalArgumentException("Фильтр неустойчив после округления коэффициентов");
  }
 
  private static void putCrc(byte[] data, int offset, int start) {

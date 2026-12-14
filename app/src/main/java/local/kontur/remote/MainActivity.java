@@ -55,7 +55,9 @@ public class MainActivity extends Activity {
  private MeterMonitor monitor;
  private boolean foreground=true, channelWrite;
  private Button showLevels;
- private Button read,demoMode,save,original,compareFile,showSettings,showPresets;
+ private Button read,demoMode,disconnectButton,save,original,compareFile,showSettings,showPresets;
+ private volatile boolean disconnecting;
+ private boolean writeUnconfirmed;
  private byte[] settings;
  private String[] presetNames;
  private volatile boolean closing;
@@ -153,6 +155,9 @@ public class MainActivity extends Activity {
   read=homeButton("Подключиться",true);
   addHomeAction(device,read);
   read.setOnClickListener(v->{if(demo==null)start();else loadDemo();});
+  disconnectButton=homeButton("Отключиться",false);
+  addHomeAction(device,disconnectButton);
+  disconnectButton.setOnClickListener(v->disconnectDevice(null,false));
   demoMode=homeButton("Попробовать демо",false);
   addHomeAction(device,demoMode);
   demoMode.setOnClickListener(v->{if(demo==null)enterDemo();else exitDemo();});
@@ -232,6 +237,8 @@ public class MainActivity extends Activity {
   activePreset.setVisibility(ready?View.VISIBLE:View.GONE);
   homeActions.setVisibility(ready?View.VISIBLE:View.GONE);
   read.setText(preview?"Обновить демо":ready?"Обновить настройки":"Подключиться");
+  disconnectButton.setVisibility(!preview&&viewTarget()!=null?View.VISIBLE:View.GONE);
+  disconnectButton.setEnabled(!disconnecting&&(read.isEnabled()||channelWrite));
   FriendlyUi.styleButton(read,!ready);
   demoMode.setText(preview?"Выйти из демо":"Попробовать демо · без процессора");
   if(ready){
@@ -309,7 +316,8 @@ public class MainActivity extends Activity {
  private void showTools(android.view.View anchor){
   PopupMenu menu=new PopupMenu(this,anchor);
   String[] labels={"Открыть BIN / ASW / KAPA","Экспорт текущего BIN","Экспорт исходного ZIP",
-   "Сравнить с текущим снимком","Резервные копии","Журнал диагностики","Адрес процессора","Оформление","Режим планшета"};
+    "Сравнить с текущим снимком","Резервные копии","Журнал диагностики","Адрес процессора","Оформление","Режим планшета",
+    "Поделиться диагностикой","Сбросить демо"};
   for(int i=0;i<labels.length;i++)menu.getMenu().add(0,i,i,labels[i]);
   menu.getMenu().findItem(1).setEnabled(save.isEnabled());
   menu.getMenu().findItem(2).setEnabled(original.isEnabled());
@@ -317,6 +325,7 @@ public class MainActivity extends Activity {
   menu.getMenu().findItem(6).setEnabled(demo==null);
   menu.getMenu().findItem(7).setEnabled(read.isEnabled());
   menu.getMenu().findItem(8).setCheckable(true).setChecked(tabletMode());
+  menu.getMenu().findItem(10).setVisible(demo!=null).setEnabled(read.isEnabled());
   menu.setOnMenuItemClickListener(item->{
    switch(item.getItemId()){
     case 0:startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),OPEN_BIN);break;
@@ -328,6 +337,8 @@ public class MainActivity extends Activity {
     case 6:showAddress();break;
     case 7:showAppearance();break;
     case 8:setTabletMode(!tabletMode());break;
+     case 9:shareDiagnostics();break;
+     case 10:enterDemo();break;
     default:return false;
    }
    return true;
@@ -354,8 +365,23 @@ public class MainActivity extends Activity {
    }).setNegativeButton("Закрыть",null).show();
  }
 
+ private String diagnosticReport(){
+  String version="";
+  try{version=getPackageManager().getPackageInfo(getPackageName(),0).versionName+" ";}
+  catch(android.content.pm.PackageManager.NameNotFoundException ignored){}
+  return "Kontur Remote "+version+"· Android "+android.os.Build.VERSION.RELEASE+"\n"
+   +(demo!=null?"Демо":c8ReadOnly?"Контур C8":settingsTarget!=null?"Контур A8":"Подключение не установлено")
+   +"\n\n"+journalText();
+ }
+
+ private void shareDiagnostics(){
+  Intent report=new Intent(Intent.ACTION_SEND).setType("text/plain")
+   .putExtra(Intent.EXTRA_SUBJECT,"Диагностика Kontur Remote").putExtra(Intent.EXTRA_TEXT,diagnosticReport());
+  startActivity(Intent.createChooser(report,"Поделиться диагностикой"));
+ }
+
  private void showJournal(){
-  String journal=journalText();
+  String journal=diagnosticReport();
   LinearLayout layout=FriendlyUi.column(this);
   android.app.Dialog screen=fullScreen(layout);
   addToolbar(layout,screen,"Журнал диагностики");
@@ -506,7 +532,7 @@ public class MainActivity extends Activity {
     target!=null&&c8?(c8Control?"C8 · тест управления":"C8 · только чтение"):title,mixerMemory,
     demo!=null?"demo":settingsAddress==null?"offline":settingsAddress.getHostAddress(),tabletMode(),c8);
    if(target!=null&&c8&&!c8Control){
-    panel.setMuteTest((view,before,channel)->testC8Mute(view,target,before,channel));
+     panel.setMuteTest((view,before,channel)->testC8Mute(view,target,before,channel));
     Button controls=homeButton("Тест управления C8",false);
     layout.addView(controls,new LinearLayout.LayoutParams(-1,dp(48)));
     controls.setOnClickListener(v->{
@@ -522,6 +548,7 @@ public class MainActivity extends Activity {
    screen.setOnKeyListener((dialog,key,event)->key==android.view.KeyEvent.KEYCODE_BACK
     &&event.getAction()==android.view.KeyEvent.ACTION_UP&&panel.backToChannels());
    layout.addView(panel,new LinearLayout.LayoutParams(-1,0,1));
+    if(target!=null&&demo==null)panel.setDisconnectAction(()->disconnectDevice(screen,false));
    showFullScreen(screen);
    if(target!=null)attachMeters(screen,target,panel::showReading);
   }catch(IOException error){
@@ -570,7 +597,7 @@ public class MainActivity extends Activity {
 
  private void attachMeters(android.app.Dialog screen,DeviceTarget target,MeterUpdates updates){
   if(monitor!=null)monitor.stop();
-  MeterMonitor active=new MeterMonitor(target,updates);
+   MeterMonitor active=new MeterMonitor(screen,target,updates);
   monitor=active;
   screen.setOnDismissListener(dialog->{
    if(monitor==active)monitor=null;
@@ -579,16 +606,20 @@ public class MainActivity extends Activity {
  }
 
  private final class MeterMonitor {
+   private final android.app.Dialog screen;
   private final ScheduledFuture<?> ticks;
   private final DeviceTarget target;
   private final MeterUpdates updates;
+   private final boolean simulated;
   private Protocol.MeterSession session;
   private long nextAttempt;
   private volatile boolean paused,stopped;
   private boolean unavailable;
+   private boolean receivedSample;
 
-  MeterMonitor(DeviceTarget target,MeterUpdates updates){
-   this.target=target;this.updates=updates;
+   MeterMonitor(android.app.Dialog screen,DeviceTarget target,MeterUpdates updates){
+    this.screen=screen;this.target=target;this.updates=updates;
+    simulated=demo!=null;
    ticks=deviceWorker.scheduleWithFixedDelay(this::poll,0,350,TimeUnit.MILLISECONDS);
   }
 
@@ -602,10 +633,18 @@ public class MainActivity extends Activity {
      reading=session.poll();
     }
     unavailable=false;
+     receivedSample=true;
     publish(reading);
    }catch(IOException|RuntimeException error){
     if(liveTarget==target)closeLive();
     disconnect();
+     if(receivedSample&&!simulated){
+      paused=true;
+      runOnUiThread(()->{
+       if(!closing&&!stopped&&monitor==this&&viewTarget()==target)disconnectDevice(screen,true);
+      });
+      return;
+     }
     nextAttempt=android.os.SystemClock.elapsedRealtime()+1800;
     if(!unavailable){
      unavailable=true;
@@ -648,9 +687,31 @@ public class MainActivity extends Activity {
   }
  }
 
+ private void disconnectDevice(android.app.Dialog screen,boolean lost){
+  if(closing||disconnecting||demo!=null||viewTarget()==null)return;
+  disconnecting=true;
+  if(screen!=null)screen.dismiss();
+  if(monitor!=null){monitor.stop();monitor=null;}
+  setPresetControls(false);
+  status.setText(lost?"Связь с процессором потеряна…":"Завершаем соединение…");
+  deviceWorker.execute(()->{
+   closeLive();
+   legacyTarget=null;
+   runOnUiThread(()->{
+    if(closing)return;
+    disconnecting=false;channelWrite=false;
+    settings=null;settingsTarget=null;readOnlyTarget=null;c8ReadOnly=false;presetNames=null;
+    setPresetControls(false);allowSessionChoice();
+    String message=lost?"Связь с процессором потеряна.":"Соединение с процессором закрыто.";
+    status.setText(writeUnconfirmed?message+" Последняя запись не подтверждена.":message);
+   });
+  });
+ }
+
  private void writeOutput(ChannelPanel panel,DeviceTarget target,byte[] before,ChannelPanel.Operation operation,ChannelPanel.FastEdit fast){
-  if(channelWrite)return;
+   if(channelWrite||disconnecting||target!=viewTarget())return;
   channelWrite=true;
+   writeUnconfirmed=true;
   setPresetControls(false);
   status.setText("Запись параметра…");
   MeterMonitor active=monitor;
@@ -658,8 +719,20 @@ public class MainActivity extends Activity {
    try{
     Protocol.LiveChannels session=preferredSession(target);
     if(session==null){
-     if(operation==null)throw new IOException("Для связанных каналов нужен постоянный соединение с процессором. Проверь соединение и обнови настройки.");
-     finishChannelWrite(panel,operation.write(target.connect(false),this::line),null,null,active);
+      if(operation==null)throw new IOException("Для связанных каналов нужно постоянное соединение с процессором. Обнови настройки.");
+      Protocol.ChannelChanges edits=new Protocol.ChannelChanges(before);
+      fast.prepare(edits);
+      if(edits.isBatch()){
+       byte[] observed=Protocol.download(target.connect(false),this::line);
+       if(!Arrays.equals(before,observed))throw new IOException("Настройки изменились. Считай их повторно.");
+       Protocol.backupPreset(observed,"active",backupFolder(demo!=null),this::line);
+      }
+      if(disconnecting||closing)throw new IOException("Запись отменена");
+      Protocol.Connect connect=target.connect(false);
+      finishChannelWrite(panel,operation.write(()->{
+       if(disconnecting||closing)throw new IOException("Запись отменена");
+       return connect.open();
+      },this::line),null,null,active);
      return;
     }
     byte[] fresh=session.snapshot();
@@ -669,11 +742,13 @@ public class MainActivity extends Activity {
     }
     Protocol.ChannelChanges edits=session.edit();
     fast.prepare(edits);
+   if(edits.isBatch())Protocol.backupPreset(fresh,"active",backupFolder(demo!=null),this::line);
     try{
-     finishChannelWrite(panel,session.apply(edits),null,null,active);
+      finishChannelWrite(panel,session.apply(edits,()->disconnecting||closing),null,null,active);
     }catch(IOException uncertain){
      line("Быстрая запись: "+uncertain.getMessage());
      closeLive();
+     if(disconnecting)throw uncertain;
      byte[] observed=readChannels(target);
      Protocol.Recovery result=edits.recover(observed);
      if(result==Protocol.Recovery.COMPLETE)finishChannelWrite(panel,observed,null,null,active);
@@ -698,17 +773,20 @@ public class MainActivity extends Activity {
  }
 
  private void applyC8Changes(ChannelPanel panel,DeviceTarget target,byte[] before,ChannelPanel.FastEdit fast){
-  runC8Write(panel,target,()->Protocol.applyC8Changes(target.connect(false),before,fast::prepare,this::line));
+   runC8Write(panel,target,()->Protocol.applyC8Changes(target.connect(false),before,fast::prepare,
+    backupFolder(false),this::line,()->disconnecting||closing));
  }
 
  private interface C8Write {byte[] run()throws IOException;}
  private void testC8Mute(ChannelPanel panel,DeviceTarget target,byte[] before,int channel){
-  runC8Write(panel,target,()->Protocol.testC8Mute(target.connect(false),before,channel,this::line));
+   runC8Write(panel,target,()->Protocol.testC8Mute(target.connect(false),before,channel,this::line,()->disconnecting||closing));
  }
 
  private void runC8Write(ChannelPanel panel,DeviceTarget target,C8Write operation){
-  if(channelWrite||target!=readOnlyTarget)return;
+   if(channelWrite||disconnecting||target!=readOnlyTarget)return;
   channelWrite=true;
+   writeUnconfirmed=true;
+   setPresetControls(false);
   MeterMonitor active=monitor;
   Runnable work=()->{
    try{
@@ -729,7 +807,9 @@ public class MainActivity extends Activity {
  private void finishChannelWrite(ChannelPanel panel,byte[] result,ChannelPanel.FastEdit pending,String message,MeterMonitor active){
   runOnUiThread(()->{
    if(closing)return;
+    writeUnconfirmed=message!=null;
    try{
+     if(disconnecting)return;
     if(message==null)panel.showResult(result);
     else panel.showRecovered(result,pending,message);
     settings=result;
@@ -785,6 +865,7 @@ public class MainActivity extends Activity {
  }
 
  private void channelError(ChannelPanel panel,Exception error){
+  if(disconnecting)return;
   settings=null;
   setPresetControls(false);
   allowSessionChoice();
@@ -1201,6 +1282,8 @@ public class MainActivity extends Activity {
  }
 
  private void start(){
+   if(disconnecting)return;
+   writeUnconfirmed=false;
   String host=ip;
   final InetAddress target;
   try{target=Ipv4Address.parse(host);}catch(IOException invalid){status.setText(invalid.getMessage());return;}
@@ -1222,8 +1305,8 @@ public class MainActivity extends Activity {
     Protocol.ReadSnapshot observed=session==null?Protocol.downloadForDisplay(device.connect(false),this::line)
      :new Protocol.ReadSnapshot(session.snapshot(),session.isC8());
     byte[] result=observed.data;
-    if(observed.c8){
      Snapshot.channels(result);
+    if(observed.c8){
      runOnUiThread(()->{
       if(closing)return;
       c8ReadOnly=true;settings=result;settingsAddress=target;readOnlyTarget=device;
@@ -1256,10 +1339,16 @@ public class MainActivity extends Activity {
     runOnUiThread(()->{if(closing)return;settings=result;settingsAddress=target;settingsTarget=device;presetNames=presetResultNames;connecting.setVisibility(View.GONE);status.setText(presetResult?"Настройки считаны. Можно менять звук.":"Каналы доступны. Список пресетов не считан.");original.setEnabled(backupAvailable);setPresetControls(true);});
     line("========== ИТОГ: ЧТЕНИЕ НАСТРОЕК УСПЕШНО ==========");
    }catch(Exception e){
+     closeLive();
     String message=e.getClass().getSimpleName()+": "+(e.getMessage()==null?"без дополнительной информации":e.getMessage());
     line("========== ИТОГ: НАСТРОЙКИ НЕДОСТУПНЫ ==========");
     line(message);
-    runOnUiThread(()->{if(!closing){connecting.setVisibility(View.GONE);status.setText("Настройки недоступны: "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()));allowSessionChoice();}});
+     runOnUiThread(()->{if(!closing){
+      connecting.setVisibility(View.GONE);
+      String detail=e.getMessage();
+      if(detail!=null&&detail.contains(" Ответ:"))detail=detail.substring(0,detail.indexOf(" Ответ:"));
+      status.setText("Настройки недоступны: "+(detail==null?e.getClass().getSimpleName():detail));allowSessionChoice();
+     }});
    }
   });
  }

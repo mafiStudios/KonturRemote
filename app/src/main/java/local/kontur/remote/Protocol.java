@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 public final class Protocol {
  public interface Log { void add(String text); }
  public interface Connect { Socket open() throws IOException; }
+ interface WriteCancelled {boolean requested();}
  public static final int SIZE=15005, BLOCK=506;
  public static final int TCP_CONNECT_TIMEOUT_MS=5000;
  public static final int IDENTIFY_TIMEOUT_MS=8000;
@@ -290,12 +291,17 @@ public final class Protocol {
   }
 
   byte[] apply(ChannelChanges changes)throws IOException{
+   return apply(changes,()->false);
+  }
+
+  byte[] apply(ChannelChanges changes,WriteCancelled cancelled)throws IOException{
    requireOpen();
    if(link.c8)throw new IOException("Для записи в C8 требуется проверка снимка");
    if(changes.base!=confirmed)throw new IOException("Настройки изменились после подготовки команды");
    if(changes.packets.isEmpty())return snapshot();
    try{
     for(ChannelPacket packet:changes.packets){
+     checkWriteCancelled(cancelled);
      if(packet.header!=null){
       send(link.output,packet.header);
       if(readFor(link.input,link.socket,1,PRESET_READY_TIMEOUT_MS,Long.MAX_VALUE,"готовность к записи канала")[0]!=1)
@@ -331,6 +337,10 @@ public final class Protocol {
   }
  }
 
+ private static void checkWriteCancelled(WriteCancelled cancelled)throws IOException{
+  if(cancelled.requested())throw new IOException("Оставшиеся команды отменены");
+ }
+
  private static final class ChannelPacket {
   final byte[] header,payload;
   final int sequence;
@@ -347,7 +357,9 @@ public final class Protocol {
   private final List<ChannelPacket> packets=new ArrayList<>();
   private int nextSequence=0x0a;
 
-  private ChannelChanges(byte[] base){this.base=base;expected=base.clone();}
+  ChannelChanges(byte[] base){this.base=base;expected=base.clone();}
+
+  boolean isBatch(){return packets.size()>1;}
 
   Recovery recover(byte[] actual){
    if(Arrays.equals(expected,actual))return Recovery.COMPLETE;
@@ -682,7 +694,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   return after;
  }
 
- private static void backupPreset(byte[] snapshot,String label,File directory,Log logger)throws IOException{
+ static void backupPreset(byte[] snapshot,String label,File directory,Log logger)throws IOException{
   File backup=File.createTempFile("Kontur-"+label+"-", ".asw",directory);
   try(FileOutputStream file=new FileOutputStream(backup)){
    file.write(snapshot,2,SIZE-2);
@@ -924,20 +936,27 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
  interface PrepareChanges {void prepare(ChannelChanges changes)throws IOException;}
 
  static byte[] applyC8Changes(Connect connect,byte[] displayed,PrepareChanges prepare,Log logger)throws IOException{
+  return applyC8Changes(connect,displayed,prepare,null,logger,()->false);
+ }
+
+ static byte[] applyC8Changes(Connect connect,byte[] displayed,PrepareChanges prepare,File backupDir,Log logger,WriteCancelled cancelled)throws IOException{
   Snapshot.channels(displayed);
   ChannelChanges changes=new ChannelChanges(displayed);
   prepare.prepare(changes);
   Snapshot.channels(changes.expected);
   if(changes.packets.isEmpty())return displayed;
+  checkWriteCancelled(cancelled);
   IOException transmissionError=null;
   try(WriteSession session=openWriteSession(connect,logger,IDENTIFY_TIMEOUT_MS,SETTINGS_HEADER_TIMEOUT_MS,
     SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS,DOWNLOAD_TOTAL_TIMEOUT_MS,true)){
    long deadline=deadlineAfter(DOWNLOAD_TOTAL_TIMEOUT_MS);
    if(!Arrays.equals(session.snapshot,displayed))throw new IOException("Настройки изменились. Подключись снова.");
+   if(changes.isBatch()&&backupDir!=null)backupPreset(session.snapshot,"active",backupDir,logger);
    DataInputStream input=session.input;
    OutputStream output=session.output;
    Socket socket=session.socket;
    for(ChannelPacket packet:changes.packets){
+    checkWriteCancelled(cancelled);
     try{
      if(packet.header!=null){
       send(output,packet.header);
@@ -953,6 +972,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
     }
    }
   }
+  checkWriteCancelled(cancelled);
   ReadSnapshot observed=downloadForDisplay(connect,logger);
   if(!observed.c8||!Arrays.equals(changes.expected,observed.data))
    throw new IOException("Запись C8 не подтверждена. Проверь настройки в KADSP и подключись снова.",transmissionError);
@@ -962,6 +982,10 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
 
  // The C8 command envelope is under test. Never retry a write automatically.
  static byte[] testC8Mute(Connect connect,byte[] displayed,int channel,Log log)throws IOException{
+  return testC8Mute(connect,displayed,channel,log,()->false);
+ }
+
+ static byte[] testC8Mute(Connect connect,byte[] displayed,int channel,Log log,WriteCancelled cancelled)throws IOException{
   if(channel<8||channel>=16)throw new IOException("Тест C8 доступен только на аналоговых выходах");
   int offset=Snapshot.muteOffset(channel);
   byte[] before;
@@ -979,6 +1003,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
    int address=Snapshot.id(before,offset-2);
    byte[] packet=scalarPacket(channel,offset-2,address,0x11,muted?0:0x01000000L,0x10);
    log(log,"C8 Mute: выход "+(channel-7)+", адрес "+Integer.toHexString(address)+", отправка одного тестового пакета");
+   checkWriteCancelled(cancelled);
    send(socket.getOutputStream(),packet);
    try{
     byte[] reply=readFor(new DataInputStream(socket.getInputStream()),socket,2,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,
@@ -986,6 +1011,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
     log(log,"C8 Mute: ответ "+hex(reply));
    }catch(IOException missingReply){log(log,"C8 Mute: "+missingReply.getMessage());}
   }
+  checkWriteCancelled(cancelled);
   ReadSnapshot observed=downloadForDisplay(connect,log);
   if(!observed.c8)throw new IOException("После теста ответило другое устройство");
   Snapshot.channels(observed.data);

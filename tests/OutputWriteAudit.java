@@ -280,7 +280,49 @@ public class OutputWriteAudit{
   }
  }
 
+ static void disconnectCancelsBatch(byte[] original)throws Exception{
+  byte[] base=original.clone();
+  base[Snapshot.muteOffset(0)]=1;
+  base[Snapshot.muteOffset(0)+4]=0;
+  Session interrupted=writeSession(base,new byte[]{1,10});
+  try(Protocol.LiveChannels live=new Protocol.LiveChannels(()->interrupted,null)){
+   Protocol.ChannelChanges edits=live.edit();
+   edits.mute(0,true);
+   edits.gain(0,5);
+   require(edits.isBatch(),"two packets must be recognized as a batch");
+   java.util.concurrent.atomic.AtomicInteger checks=new java.util.concurrent.atomic.AtomicInteger();
+   try{live.apply(edits,()->checks.getAndIncrement()>0);throw new AssertionError("cancelled batch reported successful");}
+   catch(IOException expected){require(interrupted.isClosed(),"cancelled stream must close");}
+   assertSessionPrefix(interrupted,Protocol.mutePacket(0,0,10));
+  }
+ }
+
+ static void c8UsesSnapshotAddress(byte[] original)throws Exception{
+  byte[] model=model();
+  model[42]='C';
+  require("KonturAudio C8".equals(Protocol.identificationModel(model)),"C8 identification fixture");
+  byte[] before=original.clone();
+  int mute=Snapshot.muteOffset(8);
+  before[mute-2]=0x4a;before[mute-1]=(byte)0xbc;before[mute]=1;before[mute+4]=0;
+  byte[] after=before.clone();after[mute]=0;
+  ByteArrayOutputStream responses=new ByteArrayOutputStream();
+  responses.write(model);responses.write(settingsResponse(before));responses.write(status());responses.write(new byte[]{1,10});
+  Session write=new Session(responses.toByteArray());
+  Queue<Session> sessions=new ArrayDeque<>(Arrays.asList(write,new Session(model),new Session(settingsResponse(after))));
+  require(Arrays.equals(after,Protocol.applyC8Changes(sessions::remove,before,ch->ch.mute(8,true),null)),"C8 readback");
+  require(sessions.isEmpty()&&write.isClosed(),"C8 session left open");
+  byte[] request=write.output.toByteArray();
+  require(request.length==159&&request[128]==0x29&&Snapshot.id(request,139)==0x4abc,"C8 must write to the snapshot address");
+ }
+
  public static void main(String[] args)throws Exception{
+  byte[] base=snapshot(args[0]);
+  disconnectCancelsBatch(base);
+  c8UsesSnapshotAddress(base);
+  try{
+   PeqPreview.requireStableFeedback(new int[]{0,0,0,0,1<<24});
+   throw new AssertionError("unstable filter accepted");
+  }catch(IllegalArgumentException expected){}
   byte[] orig=snapshot(args[0]);exact("7b289c72de0f8700000087000000000000000000000000000000000000000000",OutputControl.filterHeader());exact("7b281b835c313c0000003c000000000000000000000000000000000000000000",PeqPreview.header());exact("7b24b03a32790043030000000000000000000000000000000000000000000000",Protocol.frame(0x24,new byte[]{0,0x43,3}));
   exact("d880abeced140405600000ff3b27fe0189b300ff3b27ff01891b01fe75b60000600700000005600000000000000000000100000000000000000000000000600c000000056000000000000000000001000000000000000000000000006011000000056000000000000000000001000000000000000000000000006016000000050001024050400000000000",OutputControl.filter(8,true,true,65,2));
   exact("5af00aaaed140405600000ff952ffe00d5a200ff952fff00d50b01ff29c60000600700000005600000feff21fe0201bd00feff21ff02012601fdfdac0000600c000000056000000000000000000001000000000000000000000000006011000000056000000000000000000001000000000000000000000000006016000000050001044050400000000000",OutputControl.filter(8,true,true,65,4));

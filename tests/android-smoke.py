@@ -287,6 +287,13 @@ def run(directory):
                       'Время атаки, мс', 'Время удержания, мс', 'Время отпускания, мс'):
             find(label, 'content-desc')
         screenshot(directory, '11-tablet-compressor')
+        tap('Назад', 'content-desc')
+        tap('Назад', 'content-desc')
+        tools_menu()
+        tap('Сбросить демо')
+        find('Можно пробовать настройки и следить за уровнем тестового сигнала.')
+        tap('Настроить каналы  ›')
+        find('Вход 1. Звук включён. Отключить звук', 'content-desc')
     except Exception:
         screenshot(directory, 'landscape-failure')
         (directory / 'landscape-failure.xml').write_bytes(ET.tostring(hierarchy(), encoding='utf-8'))
