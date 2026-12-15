@@ -334,6 +334,13 @@ public class OutputWriteAudit{
   Session switching=new Session(responses.toByteArray());
   require(Arrays.equals(selected,Protocol.switchPreset(()->switching,before,slot,true,null)),"C8 preset switch");
   require(switching.isClosed(),"C8 preset socket left open");
+  Session cancelled=new Session(responses.toByteArray());
+  try{
+   Protocol.switchPreset(()->cancelled,before,slot,true,null,()->true);
+   throw new AssertionError("cancelled C8 preset was activated");
+  }catch(IOException expected){
+   require(cancelled.isClosed()&&cancelled.output.size()==190,"cancelled preset sent activation or left socket open");
+  }
   byte[] presetBlock=new byte[326];
   byte[] name="Preset 1".getBytes(StandardCharsets.US_ASCII);
   System.arraycopy(name,0,presetBlock,6,name.length);

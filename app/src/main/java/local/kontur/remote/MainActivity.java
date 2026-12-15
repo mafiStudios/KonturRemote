@@ -855,11 +855,12 @@ public class MainActivity extends Activity {
  }
 
  private boolean canWrite(){return demo!=null||!writesBlocked;}
+ private boolean cancelWrite(){return closing||disconnecting||!canWrite();}
 
  // Store this on the device worker before transmission so a killed process
  // cannot make an uncertain write look like a fresh session on restart.
  private void beginDeviceWrite(String operation)throws IOException{
-  if(closing||disconnecting||!canWrite())throw new IOException("Сеанс записи завершён");
+  if(cancelWrite())throw new IOException("Сеанс записи завершён");
   if(demo!=null)return;
   String destination=settingsAddress==null?"": " · "+settingsAddress.getHostAddress();
   if(!getPreferences(MODE_PRIVATE).edit().putString(PENDING_WRITE,operation+destination).commit())
@@ -993,7 +994,7 @@ public class MainActivity extends Activity {
      final int progress=slot;
      current=slot;
      runOnUiThread(()->{if(!closing)status.setText("Проверка и запись слота "+progress+"…");});
-     Protocol.restorePreset(connect,displayed,slot,names[slot-1],slots[slot-1],backups,this::line);
+     Protocol.restorePreset(connect,displayed,slot,names[slot-1],slots[slot-1],backups,this::line,this::cancelWrite);
      confirmed.add(slot);
     }
     String[] updated=Protocol.presets(connect,this::line);
@@ -1066,8 +1067,8 @@ public class MainActivity extends Activity {
    try{
     Protocol.Connect connect=exclusiveConnection(target);
     beginDeviceWrite("Запись пресета "+slot);
-    byte[] active=slot==0?Protocol.restoreActivePreset(connect,displayed,preset,backups,this::line):displayed;
-    if(slot!=0)Protocol.restorePreset(connect,displayed,slot,previousName,preset,backups,this::line);
+    byte[] active=slot==0?Protocol.restoreActivePreset(connect,displayed,preset,backups,this::line,this::cancelWrite):displayed;
+    if(slot!=0)Protocol.restorePreset(connect,displayed,slot,previousName,preset,backups,this::line,this::cancelWrite);
     String[] updated=Protocol.presets(connect,this::line);
     completeDeviceWrite();
     runOnUiThread(()->{
@@ -1138,7 +1139,7 @@ public class MainActivity extends Activity {
   deviceWorker.execute(()->{
    try{
     beginDeviceWrite("Переименование пресета "+slot);
-    String[] updated=Protocol.renamePreset(exclusiveConnection(target),displayed,names,slot,name,this::line);
+    String[] updated=Protocol.renamePreset(exclusiveConnection(target),displayed,names,slot,name,this::line,this::cancelWrite);
     completeDeviceWrite();
     runOnUiThread(()->{
      if(closing)return;
@@ -1204,7 +1205,7 @@ public class MainActivity extends Activity {
   deviceWorker.execute(()->{
    try{
     beginDeviceWrite("Активация пресета "+slot);
-    byte[] result=Protocol.switchPreset(exclusiveConnection(target),displayed,slot,c8,this::line);
+    byte[] result=Protocol.switchPreset(exclusiveConnection(target),displayed,slot,c8,this::line,this::cancelWrite);
     completeDeviceWrite();
     runOnUiThread(()->{
      if(closing)return;

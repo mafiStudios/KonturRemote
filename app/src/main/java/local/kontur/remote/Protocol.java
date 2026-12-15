@@ -620,6 +620,10 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
  }
 
  static byte[] switchPreset(Connect connect,byte[] displayed,int slot,boolean expectC8,Log logger)throws IOException{
+  return switchPreset(connect,displayed,slot,expectC8,logger,()->false);
+ }
+
+ static byte[] switchPreset(Connect connect,byte[] displayed,int slot,boolean expectC8,Log logger,WriteCancelled cancelled)throws IOException{
   if(slot<1||slot>10)throw new IllegalArgumentException("Слот должен быть от 1 до 10");
   try(WriteSession session=openWriteSession(connect,logger,IDENTIFY_TIMEOUT_MS,SETTINGS_HEADER_TIMEOUT_MS,
    SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS,DOWNLOAD_TOTAL_TIMEOUT_MS,expectC8)){
@@ -631,6 +635,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
    requireSameSlot(session.snapshot,candidate);
    Snapshot.requireCompatiblePreset(session.snapshot,candidate);
    Snapshot.requireSafeFilters(candidate);
+   checkWriteCancelled(cancelled);
    byte[] snapshot=transferSettings(session.socket,null,logger,SETTINGS_HEADER_TIMEOUT_MS,
     SETTINGS_BLOCK_TIMEOUT_MS,deadlineAfter(SETTINGS_TOTAL_TIMEOUT_MS),0x45,new byte[]{(byte)slot});
    Snapshot.channels(snapshot);
@@ -670,6 +675,11 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
  }
 
  static byte[] restorePreset(Connect connect,byte[] displayed,int slot,String previousName,byte[] imported,File backupDir,Log logger)throws IOException{
+  return restorePreset(connect,displayed,slot,previousName,imported,backupDir,logger,()->false);
+ }
+
+ static byte[] restorePreset(Connect connect,byte[] displayed,int slot,String previousName,byte[] imported,File backupDir,
+   Log logger,WriteCancelled cancelled)throws IOException{
   byte[] header=storedPresetHeader(slot);
   Snapshot.requireCompatiblePreset(displayed,imported);
   Snapshot.requireSafeFilters(imported);
@@ -688,6 +698,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
     throw new IOException("Содержимое или имя целевого слота изменилось. Считай настройки снова.");
    if(Arrays.equals(Arrays.copyOfRange(before,2,SIZE),Arrays.copyOfRange(imported,2,SIZE)))return before;
    backupPreset(before,"slot-"+slot,backupDir,logger);
+   checkWriteCancelled(cancelled);
    uploadPreset(session,header,imported,deadline,logger);
   }
   try(WriteSession session=openWriteSession(connect,logger)){
@@ -708,6 +719,11 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
  }
 
  static byte[] restoreActivePreset(Connect connect,byte[] displayed,byte[] imported,File backupDir,Log logger)throws IOException{
+  return restoreActivePreset(connect,displayed,imported,backupDir,logger,()->false);
+ }
+
+ static byte[] restoreActivePreset(Connect connect,byte[] displayed,byte[] imported,File backupDir,
+   Log logger,WriteCancelled cancelled)throws IOException{
   Snapshot.requireCompatiblePreset(displayed,imported);
   Snapshot.requireSafeFilters(imported);
   long deadline=deadlineAfter(150000);
@@ -716,6 +732,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
     throw new IOException("Активные настройки изменились. Считай их повторно перед восстановлением.");
    if(Arrays.equals(Arrays.copyOfRange(displayed,2,SIZE),Arrays.copyOfRange(imported,2,SIZE)))return session.snapshot;
    backupPreset(session.snapshot,"active",backupDir,logger);
+   checkWriteCancelled(cancelled);
    uploadPreset(session,activePresetHeader(),imported,deadline,logger);
   }
   byte[] after=download(connect,logger);
@@ -776,6 +793,11 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
  }
 
  static String[] renamePreset(Connect connect,byte[] displayed,String[] displayedNames,int slot,String name,Log logger)throws IOException{
+  return renamePreset(connect,displayed,displayedNames,slot,name,logger,()->false);
+ }
+
+ static String[] renamePreset(Connect connect,byte[] displayed,String[] displayedNames,int slot,String name,
+   Log logger,WriteCancelled cancelled)throws IOException{
   byte[] header=presetNameHeader(slot), packet=presetNamePacket(name);
   String[] names=presets(connect,logger);
   if(!Arrays.equals(names,displayedNames))throw new IOException("Список пресетов изменился. Считай настройки снова.");
@@ -783,6 +805,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   try(WriteSession session=openWriteSession(connect,logger)){
    requireSameSlot(displayed,session.snapshot);
    if(names[slot-1].equals(expected))return names;
+   checkWriteCancelled(cancelled);
    send(session.output,header);
    if(readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность к записи имени пресета")[0]!=1)
     throw new IOException("Контур не готов принять имя пресета");
