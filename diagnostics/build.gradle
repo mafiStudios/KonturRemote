@@ -1,0 +1,12 @@
+plugins { id 'com.android.application' }
+android {
+ namespace 'local.kontur.diagnostics'
+ compileSdk 35
+ defaultConfig {
+  applicationId 'local.kontur.diagnostics'
+  minSdk 23
+  targetSdk 32
+  versionCode 1
+  versionName '1.0'
+ }
+}
