@@ -639,8 +639,7 @@ final class ChannelPanel extends LinearLayout {
    };
    reset.setOnClickListener(v->{
     if(!editable())return;
-    if(demo||channel<8)resetBands.run();
-    else confirmOutputFilterChange("Сбросить эквалайзер?", "Сброс сразу изменит звук на выходе и на связанных каналах.",resetBands);
+    confirmEqReset(resetBands);
    });
   }
   plot.refresh=()->{
@@ -999,11 +998,12 @@ final class ChannelPanel extends LinearLayout {
  private void cancelSubmit(){removeCallbacks(submit);submitScheduled=false;}
  private void flushSoon(){cancelSubmit();if(dirty&&!busy)post(submit);}
  private boolean editable(){return apply!=null&&!stale&&(page!=Page.CHANNELS||!busy);}
- private void confirmOutputFilterChange(String title,String message,Runnable action){
+ private void confirmEqReset(Runnable reset){
   byte[] before=snapshot;
-  new AlertDialog.Builder(getContext()).setTitle(title).setMessage(message)
-   .setNegativeButton("Отмена",null).setPositiveButton("Подтвердить",(dialog,which)->{
-    if(editable()&&page==Page.SETTINGS&&snapshot==before)action.run();
+  new AlertDialog.Builder(getContext()).setTitle("Сбросить эквалайзер?")
+   .setMessage("Настройки полос этого канала будут сброшены.")
+   .setNegativeButton("Отмена",null).setPositiveButton("Сбросить",(dialog,which)->{
+    if(editable()&&page==Page.SETTINGS&&snapshot==before)reset.run();
    }).show();
  }
  private void validated(Runnable action){try{action.run();}
