@@ -115,6 +115,34 @@ def appearance(mode):
     tap(mode)
 
 
+def check_interrupted_write():
+    package = 'local.kontur.remote'
+    activity = package + '/.MainActivity'
+    warning = 'Запись заблокирована · проверь настройки в KADSP'
+    adb('shell', 'am', 'force-stop', package)
+    # Reproduce a process death between sending the write and saving its result
+    # without trying to change any real processor settings.
+    preferences = (
+        '<?xml version="1.0" encoding="utf-8" standalone="yes" ?>'
+        '<map><string name="pendingDeviceWrite">Прерванная запись C8</string></map>'
+    ).encode()
+    subprocess.run(
+        ['adb', 'shell', '-T', f'run-as {package} sh -c "cat > shared_prefs/MainActivity.xml"'],
+        input=preferences, check=True, timeout=30,
+    )
+    adb('shell', 'am', 'start', '-W', '-n', activity)
+    find('Операция остановлена')
+    tap('Понятно')
+    find(warning)
+    adb('shell', 'am', 'force-stop', package)
+    adb('shell', 'am', 'start', '-W', '-n', activity)
+    find(warning)
+    tools_menu()
+    tap('Журнал диагностики')
+    report = find('Записи диагностики', 'content-desc').get('text', '')
+    assert 'Прерванная запись C8' in report, report
+
+
 def run(directory):
     adb('shell', 'wm', 'size', '864x1728')
     adb('shell', 'wm', 'density', '384')
@@ -214,7 +242,9 @@ def run(directory):
     tools_menu()
     tap('Журнал диагностики')
     log = find('Записи диагностики', 'content-desc').get('text', '')
-    assert log.count('ожидание заголовка размера (4 байта)') == 1, log
+    assert log.count('Подготовка сеанса записи: идентификация 0x30') == 1, log
+    assert log.count('Запись подтверждена обратным чтением') >= 4, log
+    assert 'Защита записи:' not in log, log
     find('Сохранить TXT')
     find('Копировать')
     screenshot(directory, '07-diagnostics-light')
@@ -306,7 +336,8 @@ if __name__ == '__main__':
     output = Path(sys.argv[1])
     try:
         run(output)
-        print('Android demo smoke passed')
+        check_interrupted_write()
+        print('Android demo and write recovery smoke passed')
     except Exception:
         screenshot(output, 'failure')
         (output / 'failure.xml').write_bytes(ET.tostring(hierarchy(), encoding='utf-8'))

@@ -60,6 +60,7 @@ public class MainActivity extends Activity {
  private boolean writeUnconfirmed;
  private volatile boolean writesBlocked;
  private static final String WRITE_BLOCKED="writeBlocked-1.3.1", FAILURE_LOG="lastWriteFailure";
+ private static final String PENDING_WRITE="pendingDeviceWrite";
  private byte[] settings;
  private String[] presetNames;
  private volatile boolean closing;
@@ -96,6 +97,7 @@ public class MainActivity extends Activity {
  public void onCreate(Bundle state){
   super.onCreate(state);
   writesBlocked=getPreferences(MODE_PRIVATE).getBoolean(WRITE_BLOCKED,false);
+  String interruptedWrite=getPreferences(MODE_PRIVATE).getString(PENDING_WRITE,"");
   colors=FriendlyUi.colors(this);
   deviceWorker.setRemoveOnCancelPolicy(true);
   if(state!=null){logToSave=state.getString("logToSave");kapaToSave=state.getByteArray("kapaToSave");restoreSlot=state.getInt("restoreSlot",-1);backupToSave=state.getString("backupToSave");demoFileToSave=state.getBoolean("demoFileToSave");}
@@ -220,6 +222,11 @@ public class MainActivity extends Activity {
   try{Backup.load(backupFolder(demo!=null));original.setEnabled(true);}catch(IOException ignored){}
   options.setOnClickListener(v->showTools(options));
   refreshHome();
+  if(!interruptedWrite.isEmpty()){
+   stopWrites("Обнаружена незавершённая запись",new IOException(interruptedWrite));
+  }else if(writesBlocked&&demo==null){
+   status.setText("Запись заблокирована · проверь настройки в KADSP");
+  }
  }
 
  private TextView homeLabel(String value,int sp,int color){return FriendlyUi.text(this,value,sp,color);}
@@ -717,6 +724,7 @@ public class MainActivity extends Activity {
       }
       if(disconnecting||closing)throw new IOException("Запись отменена");
       Protocol.Connect connect=target.connect(false);
+      beginDeviceWrite("Запись параметра A8");
       finishChannelWrite(panel,operation.write(()->{
        if(disconnecting||closing)throw new IOException("Запись отменена");
        return connect.open();
@@ -731,6 +739,7 @@ public class MainActivity extends Activity {
      session.verifySnapshot(this::line);
      Protocol.backupPreset(fresh,"active",backupFolder(demo!=null),this::line);
     }
+    beginDeviceWrite("Запись параметра A8");
     session.apply(edits,()->disconnecting||closing||!canWrite());
     if(disconnecting||closing)throw new IOException("Сеанс завершён до проверки записи");
     finishChannelWrite(panel,session.verifySnapshot(this::line),active);
@@ -763,6 +772,7 @@ public class MainActivity extends Activity {
   Runnable work=()->{
    try{
     if(liveTarget==target)closeLive();
+    beginDeviceWrite("Запись параметра C8");
     byte[] result=operation.run();
     finishChannelWrite(panel,result,active);
    }catch(IOException|RuntimeException error){
@@ -777,7 +787,9 @@ public class MainActivity extends Activity {
   if(active!=null)active.runWrite(work);else deviceWorker.execute(work);
  }
 
- private void finishChannelWrite(ChannelPanel panel,byte[] result,MeterMonitor active){
+ private void finishChannelWrite(ChannelPanel panel,byte[] result,MeterMonitor active)throws IOException{
+  completeDeviceWrite();
+  line("Запись подтверждена обратным чтением");
   runOnUiThread(()->{
    if(closing)return;
     writeUnconfirmed=false;
@@ -844,6 +856,21 @@ public class MainActivity extends Activity {
 
  private boolean canWrite(){return demo!=null||!writesBlocked;}
 
+ // Store this on the device worker before transmission so a killed process
+ // cannot make an uncertain write look like a fresh session on restart.
+ private void beginDeviceWrite(String operation)throws IOException{
+  if(closing||disconnecting||!canWrite())throw new IOException("Сеанс записи завершён");
+  if(demo!=null)return;
+  String destination=settingsAddress==null?"": " · "+settingsAddress.getHostAddress();
+  if(!getPreferences(MODE_PRIVATE).edit().putString(PENDING_WRITE,operation+destination).commit())
+   throw new IOException("Не удалось сохранить отметку о начале записи");
+ }
+
+ private void completeDeviceWrite()throws IOException{
+  if(demo==null&&!getPreferences(MODE_PRIVATE).edit().remove(PENDING_WRITE).commit())
+   throw new IOException("Не удалось сохранить подтверждение записи");
+ }
+
  private void stopWrites(String operation,Exception error){
   if(monitor!=null){monitor.stop();monitor=null;}
   deviceWorker.execute(this::closeLive);
@@ -859,7 +886,7 @@ public class MainActivity extends Activity {
   writeUnconfirmed=true;
   line("Защита записи: "+operation+" · "+error.getMessage());
   String report=diagnosticReport();
-  getPreferences(MODE_PRIVATE).edit().putBoolean(WRITE_BLOCKED,true).putString(FAILURE_LOG,report).apply();
+  getPreferences(MODE_PRIVATE).edit().putBoolean(WRITE_BLOCKED,true).putString(FAILURE_LOG,report).remove(PENDING_WRITE).apply();
   String message="Дальнейшая запись заблокирована. Проверь настройки процессора в оригинальной KADSP.";
   status.setText(message);
   boolean copied=false;
@@ -959,8 +986,10 @@ public class MainActivity extends Activity {
      Snapshot.requireCompatiblePreset(displayed,slots[slot-1]);
      Snapshot.requireSafeFilters(slots[slot-1]);
     }
+    beginDeviceWrite("Импорт архива пресетов");
     for(int slot=2;slot<=slots.length;slot++){
      if(slot==active)continue;
+     if(closing||disconnecting)throw new IOException("Импорт прерван перед записью следующего слота");
      final int progress=slot;
      current=slot;
      runOnUiThread(()->{if(!closing)status.setText("Проверка и запись слота "+progress+"…");});
@@ -968,6 +997,7 @@ public class MainActivity extends Activity {
      confirmed.add(slot);
     }
     String[] updated=Protocol.presets(connect,this::line);
+    completeDeviceWrite();
     runOnUiThread(()->{
      if(closing)return;
      presetNames=updated;
@@ -1027,6 +1057,7 @@ public class MainActivity extends Activity {
   byte[] displayed=settings;
   DeviceTarget target=settingsTarget;
   if(!canWrite()||!read.isEnabled()||displayed==null||target==null||presetNames==null)return;
+  if(slot<0||slot>presetNames.length)return;
   File backups=backupFolder(demo!=null);
   String previousName=slot==0?null:presetNames[slot-1];
   setPresetControls(false);
@@ -1034,9 +1065,11 @@ public class MainActivity extends Activity {
   deviceWorker.execute(()->{
    try{
     Protocol.Connect connect=exclusiveConnection(target);
+    beginDeviceWrite("Запись пресета "+slot);
     byte[] active=slot==0?Protocol.restoreActivePreset(connect,displayed,preset,backups,this::line):displayed;
     if(slot!=0)Protocol.restorePreset(connect,displayed,slot,previousName,preset,backups,this::line);
     String[] updated=Protocol.presets(connect,this::line);
+    completeDeviceWrite();
     runOnUiThread(()->{
      if(closing)return;
      presetNames=updated;
@@ -1099,11 +1132,14 @@ public class MainActivity extends Activity {
   DeviceTarget target=settingsTarget;
   String[] names=presetNames;
   if(!canWrite()||!read.isEnabled()||displayed==null||target==null||names==null)return;
+  if(slot<1||slot>names.length)return;
   setPresetControls(false);
   status.setText("Переименование пресета…");
   deviceWorker.execute(()->{
    try{
+    beginDeviceWrite("Переименование пресета "+slot);
     String[] updated=Protocol.renamePreset(exclusiveConnection(target),displayed,names,slot,name,this::line);
+    completeDeviceWrite();
     runOnUiThread(()->{
      if(closing)return;
      presetNames=updated;
@@ -1167,7 +1203,9 @@ public class MainActivity extends Activity {
   status.setText("Переключение пресета…");
   deviceWorker.execute(()->{
    try{
+    beginDeviceWrite("Активация пресета "+slot);
     byte[] result=Protocol.switchPreset(exclusiveConnection(target),displayed,slot,c8,this::line);
+    completeDeviceWrite();
     runOnUiThread(()->{
      if(closing)return;
      settings=result;

@@ -279,9 +279,10 @@ public final class Protocol {
   byte[] verifySnapshot(Log logger)throws IOException{
    requireOpen();
    try{
-    byte[] observed=settings(link.socket,null,logger,deadlineAfter(SETTINGS_TOTAL_TIMEOUT_MS),
+    byte[] observed=settings(link.socket,null,null,deadlineAfter(SETTINGS_TOTAL_TIMEOUT_MS),
      SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS);
     if(!Arrays.equals(confirmed,observed))throw new IOException("Обратное чтение не подтвердило запись");
+    log(logger,"Обратное чтение: снимок совпал");
     return observed;
    }catch(IOException error){throw closeOnFailure(error);}
   }
