@@ -305,6 +305,7 @@ public class OutputWriteAudit{
   int mute=Snapshot.muteOffset(8);
   before[mute-2]=0x4a;before[mute-1]=(byte)0xbc;before[mute]=1;before[mute+4]=0;
   byte[] after=before.clone();after[mute]=0;
+  assertUnsafePresetNeverActivates(before,model);
   ByteArrayOutputStream responses=new ByteArrayOutputStream();
   responses.write(model);responses.write(settingsResponse(before));responses.write(status());responses.write(new byte[]{1,10});
   Session write=new Session(responses.toByteArray());
@@ -313,11 +314,22 @@ public class OutputWriteAudit{
   require(sessions.isEmpty()&&write.isClosed(),"C8 session left open");
   byte[] request=write.output.toByteArray();
   require(request.length==159&&request[128]==0x29&&Snapshot.id(request,139)==0x4abc,"C8 must write to the snapshot address");
+  responses.reset();
+  responses.write(model);responses.write(settingsResponse(before));responses.write(status());responses.write(new byte[]{1,11});
+  Session rejected=new Session(responses.toByteArray());
+  sessions.add(rejected);sessions.add(new Session(model));sessions.add(new Session(settingsResponse(before)));
+  try{
+   Protocol.applyC8Changes(sessions::remove,before,ch->{ch.mute(8,true);ch.gain(8,-5);},null);
+   throw new AssertionError("C8 write with wrong ACK was accepted");
+  }catch(IOException expected){
+   require(rejected.isClosed()&&rejected.output.size()==159&&sessions.isEmpty(),"C8 must stop after the first rejected packet");
+  }
   byte[] selected=before.clone();
   int slot=Protocol.activeSlot(before)==2?3:2;
   selected[0]=(byte)slot;selected[1]=0;
   responses.reset();
   responses.write(model);responses.write(settingsResponse(before));responses.write(status());
+  responses.write(settingsResponse(before));
   responses.write(settingsResponse(selected));
   Session switching=new Session(responses.toByteArray());
   require(Arrays.equals(selected,Protocol.switchPreset(()->switching,before,slot,true,null)),"C8 preset switch");
@@ -336,9 +348,48 @@ public class OutputWriteAudit{
   require(listed.length==66&&listed[33]==0x43&&listed[64]==1&&listed[65]==1,"C8 block list handshake");
  }
 
+ static void assertUnsafePresetNeverActivates(byte[] before,byte[] identity)throws Exception{
+  int slot=Protocol.activeSlot(before)==2?3:2;
+  byte[] unsafe=before.clone();
+  int band=Snapshot.peqOffset(0,1);
+  Arrays.fill(unsafe,band+2,band+22,(byte)0);
+  unsafe[band+18]=0x01;
+  unsafe[band+22]=0;
+  ByteArrayOutputStream responses=new ByteArrayOutputStream();
+  responses.write(identity);responses.write(settingsResponse(before));responses.write(status());
+  responses.write(settingsResponse(unsafe));
+  Session wire=new Session(responses.toByteArray());
+  try{
+   Protocol.switchPreset(()->wire,before,slot,true,null);
+   throw new AssertionError("unsafe preset activated");
+  }catch(IOException expected){
+   require(expected.getMessage().contains("Неустойчив"),"wrong rejection: "+expected);
+   require(wire.output.size()==190,"unexpected commands after preset inspection");
+   require(wire.output.toByteArray()[128]==0x41,"preset should be read without activating");
+  }
+ }
+
+ static void a8RejectsAcknowledgedButUnchangedState(byte[] original)throws Exception{
+  byte[] before=original.clone();
+  before[Snapshot.muteOffset(0)]=1;
+  before[Snapshot.muteOffset(0)+4]=0;
+  ByteArrayOutputStream responses=new ByteArrayOutputStream();
+  responses.write(new byte[]{1,10});
+  responses.write(settingsResponse(before));
+  Session wire=writeSession(before,responses.toByteArray());
+  try(Protocol.LiveChannels live=new Protocol.LiveChannels(()->wire,null)){
+   Protocol.ChannelChanges edits=live.edit();
+   edits.mute(0,true);
+   live.apply(edits);
+   try{live.verifySnapshot(null);throw new AssertionError("ACK was treated as successful write");}
+   catch(IOException expected){require(wire.isClosed(),"mismatched readback must close the socket");}
+  }
+ }
+
  public static void main(String[] args)throws Exception{
   byte[] base=snapshot(args[0]);
   disconnectCancelsBatch(base);
+  a8RejectsAcknowledgedButUnchangedState(base);
   c8UsesSnapshotAddress(base);
   try{
    PeqPreview.requireStableFeedback(new int[]{0,0,0,0,1<<24});
@@ -373,12 +424,18 @@ public class OutputWriteAudit{
   byte[] preset=orig.clone();preset[0]=10;preset[1]=0;
   byte[] displayed=orig.clone();displayed[0]=1;displayed[1]=0;
   ByteArrayOutputStream acks=new ByteArrayOutputStream();
+  acks.write(Protocol.frame(0x41,new byte[]{10,0}));
+  for(int i=0;i<31;i++)acks.write(1);
   acks.write(H.parseHex("7b45e1d88fef0a00000000000000000000000000000000000000000000000000"));
   for(int i=0;i<31;i++)acks.write(1);
-  Session switchSession=writeSession(displayed,settingsResponse(preset));
+  ByteArrayOutputStream switchReplies=new ByteArrayOutputStream();
+  switchReplies.write(settingsResponse(displayed));switchReplies.write(settingsResponse(preset));
+  Session switchSession=writeSession(displayed,switchReplies.toByteArray());
   require(Arrays.equals(preset,Protocol.switchPreset(()->switchSession,displayed,10,null)),"wrong preset snapshot");
   assertSessionPrefix(switchSession,acks.toByteArray());
-  Session wrongSlot=writeSession(displayed,settingsResponse(displayed));
+  switchReplies.reset();
+  switchReplies.write(settingsResponse(displayed));switchReplies.write(settingsResponse(displayed));
+  Session wrongSlot=writeSession(displayed,switchReplies.toByteArray());
   try{
    Protocol.switchPreset(()->wrongSlot,displayed,10,null);
    throw new AssertionError("incorrect slot accepted");

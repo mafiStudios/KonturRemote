@@ -256,6 +256,21 @@ public final class Snapshot {
   }
  }
 
+ static void requireSafeFilters(byte[] data)throws IOException{
+  Channel[] decoded=channels(data);
+  for(int channel=0;channel<16;channel++){
+   Channel entry=decoded[channel];
+   if(!entry.eqLayoutRecognized||(channel>=8&&!OutputControl.hasFilterPair(data,channel)))
+    throw new IOException("Неизвестная структура фильтров в канале "+(channel+1));
+   try{
+    for(EqBand band:entry.eqBands)PeqPreview.requireStableFeedback(band.coefficients);
+    for(int[] stage:entry.crossover)PeqPreview.requireStableFeedback(stage);
+   }catch(IllegalArgumentException unsafe){
+    throw new IOException("Неустойчивые коэффициенты фильтра, канал "+(channel+1),unsafe);
+   }
+  }
+ }
+
  private static String region(byte[] data,int offset){
   if(offset<OFF[0]-43)return "заголовок снимка";
   for(int i=0;i<OFF.length;i++){

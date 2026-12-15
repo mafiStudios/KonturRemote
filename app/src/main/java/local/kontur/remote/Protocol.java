@@ -276,6 +276,16 @@ public final class Protocol {
    return confirmed.clone();
   }
 
+  byte[] verifySnapshot(Log logger)throws IOException{
+   requireOpen();
+   try{
+    byte[] observed=settings(link.socket,null,logger,deadlineAfter(SETTINGS_TOTAL_TIMEOUT_MS),
+     SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS);
+    if(!Arrays.equals(confirmed,observed))throw new IOException("Обратное чтение не подтвердило запись");
+    return observed;
+   }catch(IOException error){throw closeOnFailure(error);}
+  }
+
   MeterReading poll()throws IOException{
    requireOpen();
    try{
@@ -360,6 +370,10 @@ public final class Protocol {
   ChannelChanges(byte[] base){this.base=base;expected=base.clone();}
 
   boolean isBatch(){return packets.size()>1;}
+  boolean rewritesBlock(){
+   for(ChannelPacket packet:packets)if(packet.header!=null)return true;
+   return false;
+  }
 
   Recovery recover(byte[] actual){
    if(Arrays.equals(expected,actual))return Recovery.COMPLETE;
@@ -610,11 +624,19 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
    SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS,DOWNLOAD_TOTAL_TIMEOUT_MS,expectC8)){
    requireSameSlot(displayed,session.snapshot);
    if(activeSlot(session.snapshot)==slot)return session.snapshot;
+   if(!Arrays.equals(displayed,session.snapshot))throw new IOException("Активные настройки изменились перед переключением");
+   byte[] candidate=transferSettings(session.socket,null,logger,SETTINGS_HEADER_TIMEOUT_MS,
+    SETTINGS_BLOCK_TIMEOUT_MS,deadlineAfter(SETTINGS_TOTAL_TIMEOUT_MS),0x41,new byte[]{(byte)slot,0});
+   requireSameSlot(session.snapshot,candidate);
+   Snapshot.requireCompatiblePreset(session.snapshot,candidate);
+   Snapshot.requireSafeFilters(candidate);
    byte[] snapshot=transferSettings(session.socket,null,logger,SETTINGS_HEADER_TIMEOUT_MS,
     SETTINGS_BLOCK_TIMEOUT_MS,deadlineAfter(SETTINGS_TOTAL_TIMEOUT_MS),0x45,new byte[]{(byte)slot});
    Snapshot.channels(snapshot);
    if(expectC8)Snapshot.requireCompatiblePreset(session.snapshot,snapshot);
    if(activeSlot(snapshot)!=slot)throw new IOException("Контур вернул другой активный слот");
+   if(!Arrays.equals(Arrays.copyOfRange(candidate,2,SIZE),Arrays.copyOfRange(snapshot,2,SIZE)))
+    throw new IOException("После переключения настройки отличаются от проверенного пресета");
    return snapshot;
   }
  }
@@ -649,6 +671,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
  static byte[] restorePreset(Connect connect,byte[] displayed,int slot,String previousName,byte[] imported,File backupDir,Log logger)throws IOException{
   byte[] header=storedPresetHeader(slot);
   Snapshot.requireCompatiblePreset(displayed,imported);
+  Snapshot.requireSafeFilters(imported);
   if(activeSlot(displayed)==slot)throw new IOException("Сначала выбери другой активный пресет");
   byte[] before, activeBefore;
   long deadline=deadlineAfter(150000);
@@ -685,6 +708,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
 
  static byte[] restoreActivePreset(Connect connect,byte[] displayed,byte[] imported,File backupDir,Log logger)throws IOException{
   Snapshot.requireCompatiblePreset(displayed,imported);
+  Snapshot.requireSafeFilters(imported);
   long deadline=deadlineAfter(150000);
   try(WriteSession session=openWriteSession(connect,logger)){
    if(!Arrays.equals(displayed,session.snapshot))
@@ -980,7 +1004,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   }
   checkWriteCancelled(cancelled);
   ReadSnapshot observed=downloadForDisplay(connect,logger);
-  if(!observed.c8||!Arrays.equals(changes.expected,observed.data))
+  if(transmissionError!=null||!observed.c8||!Arrays.equals(changes.expected,observed.data))
    throw new IOException("Запись C8 не подтверждена. Проверь настройки в KADSP и подключись снова.",transmissionError);
   log(logger,"C8: изменения подтверждены по полному снимку");
   return observed.data;
