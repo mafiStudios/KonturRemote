@@ -322,6 +322,18 @@ public class OutputWriteAudit{
   Session switching=new Session(responses.toByteArray());
   require(Arrays.equals(selected,Protocol.switchPreset(()->switching,before,slot,true,null)),"C8 preset switch");
   require(switching.isClosed(),"C8 preset socket left open");
+  byte[] presetBlock=new byte[326];
+  byte[] name="Preset 1".getBytes(StandardCharsets.US_ASCII);
+  System.arraycopy(name,0,presetBlock,6,name.length);
+  long crc=Protocol.crc(presetBlock,4);
+  for(int i=0;i<4;i++)presetBlock[i]=(byte)(crc>>>(8*i));
+  responses.reset();
+  responses.write(model);responses.write(new byte[]{64,1,0,0});responses.write(presetBlock);
+  Session listing=new Session(responses.toByteArray());
+  String[] names=Protocol.readC8PresetNames(()->listing,null);
+  require(names.length==10&&names[0].equals("Preset 1")&&names[9].isEmpty(),"C8 preset names");
+  byte[] listed=listing.output.toByteArray();
+  require(listed.length==66&&listed[33]==0x43&&listed[64]==1&&listed[65]==1,"C8 block list handshake");
  }
 
  public static void main(String[] args)throws Exception{

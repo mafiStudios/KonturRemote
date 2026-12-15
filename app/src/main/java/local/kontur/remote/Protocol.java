@@ -286,7 +286,7 @@ public final class Protocol {
 
   String[] presets(Log logger)throws IOException{
    requireOpen();
-   try{return readPresetNames(link.socket,logger,PRESET_READY_TIMEOUT_MS,PRESET_DATA_TIMEOUT_MS);}
+   try{return link.c8?readBlockPresetNames(link.socket,logger):readPresetNames(link.socket,logger,PRESET_READY_TIMEOUT_MS,PRESET_DATA_TIMEOUT_MS);}
    catch(IOException error){throw closeOnFailure(error);}
   }
 
@@ -1414,6 +1414,33 @@ private static void requireOnlyRange(byte[] before,byte[] after,int offset,int s
    log(logger,"Пресеты: TCP-соединение установлено");
    return readPresetNames(s,logger,readyTimeoutMs,responseTimeoutMs);
   }
+ }
+
+ static String[] readC8PresetNames(Connect connect,Log logger)throws IOException{
+  try(Socket socket=connect.open()){
+   byte[] info=identify(socket,logger,deadlineAfter(IDENTIFY_TIMEOUT_MS),IDENTIFY_TIMEOUT_MS,true);
+   if(!c8Model(info))throw new IOException("Ожидался процессор C8");
+   return readBlockPresetNames(socket,logger);
+  }
+ }
+
+ private static String[] readBlockPresetNames(Socket socket,Log logger)throws IOException{
+  DataInputStream in=new DataInputStream(socket.getInputStream());
+  OutputStream out=socket.getOutputStream();
+  long deadline=deadlineAfter(PRESET_READY_TIMEOUT_MS+PRESET_DATA_TIMEOUT_MS);
+  int dataSize=10*32;
+  send(out,frame(0x43,new byte[0]));
+  byte[] header=readFor(in,socket,4,PRESET_READY_TIMEOUT_MS,deadline,"заголовок списка пресетов C8");
+  if(le(header,0)!=dataSize)throw new IOException("Неизвестный размер списка пресетов C8");
+  ack(out);
+  byte[] block=readFor(in,socket,dataSize+6,PRESET_DATA_TIMEOUT_MS,deadline,"блок списка пресетов C8");
+  check(block);
+  if(block[4]!=0||block[5]!=0)throw new IOException("Ожидался блок списка пресетов C8 с номером 0");
+  String[] names=new String[10];
+  for(int i=0;i<names.length;i++)names[i]=Snapshot.name(block,6+i*32,32);
+  ack(out);
+  log(logger,"C8: считаны 10 имён пресетов");
+  return names;
  }
 
  private static String[] readPresetNames(Socket s,Log logger,int readyTimeoutMs,int responseTimeoutMs)throws IOException{

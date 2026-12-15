@@ -852,12 +852,18 @@ public class MainActivity extends Activity {
  }
 
  private void showPresets(){
-  if(presetNames==null||settings==null||settingsTarget==null)return;
+  if(presetNames==null||settings==null||viewTarget()==null)return;
   String[] slots=new String[presetNames.length];
   int active=Protocol.activeSlot(settings);
   for(int i=0;i<slots.length;i++){
    String name=presetNames[i];
    slots[i]=(i+1)+" · "+(name==null||name.isEmpty()?"Без имени":name)+(i+1==active?" · Активен":"");
+  }
+  if(c8Connected){
+   new android.app.AlertDialog.Builder(this).setTitle("Пресеты C8")
+    .setItems(slots,(dialog,index)->{if(index+1!=active)confirmActivation(index+1);})
+    .setNegativeButton("Закрыть",null).show();
+   return;
   }
   new android.app.AlertDialog.Builder(this).setTitle(demo==null?"Пресеты процессора":"Пресеты · Демо")
    .setItems(slots,(dialog,index)->{
@@ -1121,7 +1127,7 @@ public class MainActivity extends Activity {
 
  private void setPresetControls(boolean enabled){
   read.setEnabled(enabled);demoMode.setEnabled(enabled);showSettings.setEnabled(enabled);showLevels.setEnabled(enabled);
-  showPresets.setEnabled(enabled&&!c8Connected&&presetNames!=null);save.setEnabled(enabled);compareFile.setEnabled(enabled&&!c8Connected);
+  showPresets.setEnabled(enabled&&presetNames!=null);save.setEnabled(enabled);compareFile.setEnabled(enabled&&!c8Connected);
   refreshHome();
  }
 
@@ -1131,13 +1137,14 @@ public class MainActivity extends Activity {
 
  private void switchPreset(int slot){
   byte[] displayed=settings;
-  DeviceTarget target=settingsTarget;
+  DeviceTarget target=viewTarget();
+  boolean c8=c8Connected;
   if(displayed==null||target==null)return;
   setPresetControls(false);
   status.setText("Переключение пресета…");
   deviceWorker.execute(()->{
    try{
-    byte[] result=Protocol.switchPreset(exclusiveConnection(target),displayed,slot,this::line);
+    byte[] result=Protocol.switchPreset(exclusiveConnection(target),displayed,slot,c8,this::line);
     runOnUiThread(()->{
      if(closing)return;
      settings=result;
@@ -1285,9 +1292,13 @@ public class MainActivity extends Activity {
     byte[] result=observed.data;
      Snapshot.channels(result);
     if(observed.c8){
+     String[] readNames=null;
+     try{readNames=session!=null?session.presets(this::line):Protocol.readC8PresetNames(device.connect(false),this::line);}
+     catch(IOException error){closeLive();line("Список пресетов C8: "+error.getMessage());}
+     final String[] c8Names=readNames;
      runOnUiThread(()->{
       if(closing)return;
-      c8Connected=true;settings=result;settingsAddress=target;c8Target=device;
+      c8Connected=true;settings=result;settingsAddress=target;c8Target=device;presetNames=c8Names;
       connecting.setVisibility(View.GONE);status.setText("C8 подключён · настройки считаны");setPresetControls(true);
      });
      return;
