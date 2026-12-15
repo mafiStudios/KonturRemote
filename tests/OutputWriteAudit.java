@@ -297,13 +297,18 @@ public class OutputWriteAudit{
   }
  }
 
- static void c8UsesSnapshotAddress(byte[] original)throws Exception{
+ static void c8UsesSnapshotAddress(byte[] original,Path addressFixture)throws Exception{
   byte[] model=model();
   model[42]='C';
   require("KonturAudio C8".equals(Protocol.identificationModel(model)),"C8 identification fixture");
   byte[] before=original.clone();
+  for(String line:Files.readAllLines(addressFixture)){
+   if(line.startsWith("#"))continue;
+   String[] fields=line.split(" ");
+   putAddress(before,Integer.parseInt(fields[0]),Integer.parseInt(fields[1],16));
+  }
   int mute=Snapshot.muteOffset(8);
-  before[mute-2]=0x4a;before[mute-1]=(byte)0xbc;before[mute]=1;before[mute+4]=0;
+  before[mute]=1;before[mute+4]=0;
   byte[] after=before.clone();after[mute]=0;
   assertUnsafePresetNeverActivates(before,model);
   ByteArrayOutputStream responses=new ByteArrayOutputStream();
@@ -313,7 +318,7 @@ public class OutputWriteAudit{
   require(Arrays.equals(after,Protocol.applyC8Changes(sessions::remove,before,ch->ch.mute(8,true),null)),"C8 readback");
   require(sessions.isEmpty()&&write.isClosed(),"C8 session left open");
   byte[] request=write.output.toByteArray();
-  require(request.length==159&&request[128]==0x29&&Snapshot.id(request,139)==0x4abc,"C8 must write to the snapshot address");
+  require(request.length==159&&request[128]==0x29&&Snapshot.id(request,139)==0x4535,"C8 must write to its approved snapshot address");
   responses.reset();
   responses.write(model);responses.write(settingsResponse(before));responses.write(status());responses.write(new byte[]{1,11});
   Session rejected=new Session(responses.toByteArray());
@@ -374,6 +379,73 @@ public class OutputWriteAudit{
    require(wire.output.size()==190,"unexpected commands after preset inspection");
    require(wire.output.toByteArray()[128]==0x41,"preset should be read without activating");
   }
+  unsafe=before.clone();
+  int gain=Snapshot.gainOffset(8)+4;
+  Arrays.fill(unsafe,gain,gain+4,(byte)0xff);
+  responses.reset();
+  responses.write(identity);responses.write(settingsResponse(before));responses.write(status());
+  responses.write(settingsResponse(unsafe));
+  Session excessGain=new Session(responses.toByteArray());
+  try{
+   Protocol.switchPreset(()->excessGain,before,slot,true,null);
+   throw new AssertionError("excess gain preset activated");
+  }catch(IOException expected){
+   require(expected.getMessage().contains("Усиление")&&excessGain.output.size()==190,"excess gain should fail before activation");
+  }
+  unsafe=before.clone();
+  int firstCompressorPoint=Protocol.compressorTimingOffset(8)-237;
+  unsafe[firstCompressorPoint]=2;
+  try{
+   Snapshot.requireSafePreset(unsafe);
+   throw new AssertionError("amplifying compressor curve accepted");
+  }catch(IOException expected){
+   require(expected.getMessage().contains("Кривая компрессора"),"wrong compressor rejection");
+  }
+ }
+
+ static void putAddress(byte[] snapshot,int offset,int address){
+  snapshot[offset]=(byte)(address>>>8);
+  snapshot[offset+1]=(byte)address;
+ }
+
+ static void rejectsUnsafeAddressMaps(byte[] original)throws Exception{
+  int channel=8,gain=Snapshot.gainAddress(original,channel);
+  int high=OutputControl.offset(channel,true),low=OutputControl.offset(channel,false);
+  int timing=Protocol.compressorTimingOffset(channel),curve=timing-239;
+  byte[] filterAlias=original.clone(),delayAlias=original.clone(),timingAlias=original.clone(),curveAlias=original.clone();
+  putAddress(filterAlias,high,gain-19);
+  putAddress(filterAlias,low,gain+1);
+  putAddress(delayAlias,Snapshot.gainOffset(channel)+12,gain);
+  putAddress(timingAlias,timing,gain-2);
+  putAddress(timingAlias,timing+14,gain);
+  putAddress(curveAlias,curve,0xffe0);
+  byte[] shifted=original.clone();
+  putAddress(shifted,Snapshot.gainOffset(channel)+2,0x7400);
+  require(Snapshot.channels(shifted).length==18,"unknown nonoverlapping map should still be readable");
+  for(byte[] suspect:new byte[][]{filterAlias,delayAlias,timingAlias,curveAlias,shifted}){
+   Session wire=writeSession(suspect,new byte[0]);
+   try{
+    Protocol.setChannelGain(()->wire,original,channel,-5,null);
+    throw new AssertionError("unsafe map accepted for writing");
+   }catch(IOException expected){
+    require(wire.isClosed(),"unsafe session left open");
+    assertSessionPrefix(wire,new byte[0]);
+   }
+  }
+  try{
+   Snapshot.requireWritableMap(original,true);
+   throw new AssertionError("A8 address map accepted for C8");
+  }catch(IOException expected){}
+  byte[] newer=original.clone();
+  newer[Snapshot.nameOffset(0)]='Z';
+  Session wire=writeSession(newer,new byte[0]);
+  try{
+   Protocol.setChannelGain(()->wire,original,channel,-5,null);
+   throw new AssertionError("stale displayed snapshot accepted");
+  }catch(IOException expected){
+   require(wire.isClosed(),"stale session left open");
+   assertSessionPrefix(wire,new byte[0]);
+  }
  }
 
  static void a8RejectsAcknowledgedButUnchangedState(byte[] original)throws Exception{
@@ -395,9 +467,10 @@ public class OutputWriteAudit{
 
  public static void main(String[] args)throws Exception{
   byte[] base=snapshot(args[0]);
+  rejectsUnsafeAddressMaps(base);
   disconnectCancelsBatch(base);
   a8RejectsAcknowledgedButUnchangedState(base);
-  c8UsesSnapshotAddress(base);
+  c8UsesSnapshotAddress(base,Path.of(args[0]).resolveSibling("c8-addresses.txt"));
   try{
    PeqPreview.requireStableFeedback(new int[]{0,0,0,0,1<<24});
    throw new AssertionError("unstable filter accepted");

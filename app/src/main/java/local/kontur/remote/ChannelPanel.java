@@ -633,10 +633,14 @@ final class ChannelPanel extends LinearLayout {
    Button reset=button("Сбросить фильтры канала",false);
    addSpaced(eq,reset,-1,controlSize(),8);
    reset.setEnabled(editable());
-   reset.setOnClickListener(v->{
-    if(!editable())return;
+   Runnable resetBands=()->{
     for(int i=0;i<drafts.length;i++)if(Snapshot.supportsLivePeq(channel,bands[i]))drafts[i].reset();
     bindBand.run();refresh.run();
+   };
+   reset.setOnClickListener(v->{
+    if(!editable())return;
+    if(demo||channel<8)resetBands.run();
+    else confirmOutputFilterChange("Сбросить эквалайзер?", "Сброс сразу изменит звук на выходе и на связанных каналах.",resetBands);
    });
   }
   plot.refresh=()->{
@@ -995,6 +999,13 @@ final class ChannelPanel extends LinearLayout {
  private void cancelSubmit(){removeCallbacks(submit);submitScheduled=false;}
  private void flushSoon(){cancelSubmit();if(dirty&&!busy)post(submit);}
  private boolean editable(){return apply!=null&&!stale&&(page!=Page.CHANNELS||!busy);}
+ private void confirmOutputFilterChange(String title,String message,Runnable action){
+  byte[] before=snapshot;
+  new AlertDialog.Builder(getContext()).setTitle(title).setMessage(message)
+   .setNegativeButton("Отмена",null).setPositiveButton("Подтвердить",(dialog,which)->{
+    if(editable()&&page==Page.SETTINGS&&snapshot==before)action.run();
+   }).show();
+ }
  private void validated(Runnable action){try{action.run();}
   catch(IllegalArgumentException ex){
    leaveAfterWrite=false;

@@ -157,29 +157,69 @@ public final class Snapshot {
   return OFF[channel]+field.offset;
  }
  public static Channel[] channels(byte[] b)throws IOException{
+  return decodeChannels(b,null);
+ }
 
+ // The addresses in packets are still read from the live snapshot. An
+ // unfamiliar but plausible address map is only supported for reading.
+ static void requireWritableMap(byte[] snapshot,boolean c8)throws IOException{
+  // C8 and A8 captures tested by OutputWriteAudit.
+  String expected=c8?"0f7ecd62f77695b5a318f36b62576850ae7cd5519d1708b67bf0da0bd2c69902"
+   :"b2cb3efc00df0f018c9c02ad013305fab4311d4866118e54fa956a33d82fe86e";
+  if(!expected.equals(addressFingerprint(snapshot)))
+   throw new IOException("Карта адресов этой прошивки не подтверждена. Доступно только чтение.");
+ }
+
+ static String addressFingerprint(byte[] snapshot)throws IOException{
+  ByteArrayOutputStream addresses=new ByteArrayOutputStream();
+  decodeChannels(snapshot,addresses);
+  return Protocol.hash(addresses.toByteArray());
+ }
+
+ private static Channel[] decodeChannels(byte[] b,ByteArrayOutputStream addresses)throws IOException{
   if(b==null||b.length!=Protocol.SIZE)throw new IOException("Unknown snapshot size");
   Channel[] result=new Channel[OFF.length];
-  Set<Integer> scalars=new HashSet<>(), delays=new HashSet<>(), eq=new HashSet<>(), crossovers=new HashSet<>(), mixer=new HashSet<>();
+  BitSet used=new BitSet(0x10000);
   for(int i=0;i<OFF.length;i++){
    result[i]=channel(b,i);
-   if(!scalars.add(gainAddress(b,i))||!scalars.add(muteAddress(b,i)))
-    throw new IOException("Повтор адреса Gain/Mute в снимке");
-   if(result[i].hasDelay&&!delays.add(result[i].delayAddress))throw new IOException("Повтор адреса задержки");
-   for(EqBand band:result[i].eqBands)reserve(eq,id(b,peqOffset(i,band.number)),5,"EQ");
-   if(i>=8&&OutputControl.hasFilterPair(b,i))reserve(crossovers,id(b,OutputControl.offset(i,true)),40,"кроссовер");
-   if(i>=8&&mixerOffset(b,i)>=0)reserve(mixer,id(b,mixerRecord(i)+4),8,"микшер");
+   reserve(used,addresses,gainAddress(b,i),1,"усиление",i);
+   reserve(used,addresses,muteAddress(b,i),1,"Mute",i);
+   if(i<16){
+    if(addresses!=null&&(!result[i].hasDelay||!result[i].eqLayoutRecognized))
+     throw new IOException("Не распознана задержка или эквалайзер, канал "+(i+1));
+    if(result[i].hasDelay)reserve(used,addresses,result[i].delayAddress,1,"задержка",i);
+    for(EqBand band:result[i].eqBands)reserve(used,addresses,id(b,peqOffset(i,band.number)),5,"эквалайзер",i);
+   }
+   if(i>=8){
+    if(mixerOffset(b,i)>=0)reserve(used,addresses,id(b,mixerRecord(i)+4),8,"микшер",i);
+    else if(addresses!=null)throw new IOException("Не распознан микшер, канал "+(i+1));
+   }
+   if(i>=8&&i<16){
+    if(OutputControl.hasFilterPair(b,i))reserve(used,addresses,id(b,OutputControl.offset(i,true)),40,"кроссовер",i);
+    else if(addresses!=null)throw new IOException("Не распознан кроссовер, канал "+(i+1));
+    Protocol.reserveCompressorAddresses(b,i,used,addresses);
+   }
   }
   return result;
  }
- private static void reserve(Set<Integer> used,int address,int width,String label)throws IOException{
-  if(address+width>0x10000)throw new IOException("Диапазон адресов выходит за пределы: "+label);
-  for(int i=0;i<width;i++)if(!used.add(address+i))throw new IOException("Перекрываются адреса: "+label);
+ static void reserve(BitSet used,ByteArrayOutputStream addresses,int address,int width,String label,int channel)throws IOException{
+  if(address<=0||address+width>0x10000)
+   throw new IOException("Адрес вне диапазона: "+label+", канал "+(channel+1));
+  int overlap=used.nextSetBit(address);
+  if(overlap>=0&&overlap<address+width)
+   throw new IOException("Перекрываются адреса: "+label+", канал "+(channel+1)+", адрес 0x"+Integer.toHexString(overlap));
+  used.set(address,address+width);
+  if(addresses!=null){
+   addresses.write(address>>>8);
+   addresses.write(address);
+  }
  }
  static Channel channel(byte[] b,int i)throws IOException{
    if(b==null||b.length!=Protocol.SIZE||i<0||i>=OFF.length)throw new IOException("Unknown channel or snapshot size");
    int p=OFF[i];
-   if(u(b,p)!=0x10||id(b,p+2)==0||u(b,p-9)!=0x11||id(b,p-7)==0||(u(b,p-5)>1&&(u(b,p-5)!=255||u(b,p-1)!=1)))
+   if(u(b,p)!=0x10||id(b,p+2)==0||u(b,p-9)!=0x11||id(b,p-7)==0
+    ||u(b,p-1)>1||u(b,p-4)!=0||u(b,p-3)!=0||u(b,p-2)!=0
+    ||(u(b,p-5)>1&&(u(b,p-5)!=255||u(b,p-1)!=1)))
     throw new IOException("Unknown gain/mute record for channel "+(i+1));
    int address=id(b,p+12);
    boolean hasDelay=i<16&&u(b,p+10)==0x04&&address!=0;
@@ -256,14 +296,30 @@ public final class Snapshot {
   }
  }
 
- static void requireSafeFilters(byte[] data)throws IOException{
+ static void requireSafePreset(byte[] data)throws IOException{
   Channel[] decoded=channels(data);
+  long maximumGain=encode(15)+1;
+  for(int channel=0;channel<decoded.length;channel++){
+   Channel entry=decoded[channel];
+   if(entry.gainRaw>maximumGain||entry.delayRaw>980)
+    throw new IOException("Усиление или задержка пресета вне диапазона, канал "+(channel+1));
+   for(long route:mixerLevels(data,channel))if(route>0x01000000L)
+    throw new IOException("Усиление маршрута пресета выше 0 дБ, канал "+(channel+1));
+  }
   for(int channel=0;channel<16;channel++){
    Channel entry=decoded[channel];
    if(!entry.eqLayoutRecognized||(channel>=8&&!OutputControl.hasFilterPair(data,channel)))
     throw new IOException("Неизвестная структура фильтров в канале "+(channel+1));
+   if(channel>=8){
+    if(!OutputControl.filterSupported(data,channel,true)||!OutputControl.filterSupported(data,channel,false))
+     throw new IOException("Неизвестный тип или состояние среза, канал "+(channel+1));
+    Protocol.requireSafePresetCompressor(data,channel);
+   }
    try{
-    for(EqBand band:entry.eqBands)PeqPreview.requireStableFeedback(band.coefficients);
+    for(EqBand band:entry.eqBands){
+     if(!band.flagsKnown)throw new IOException("Неизвестный тип или состояние полосы EQ, канал "+(channel+1));
+     PeqPreview.requireStableFeedback(band.coefficients);
+    }
     for(int[] stage:entry.crossover)PeqPreview.requireStableFeedback(stage);
    }catch(IllegalArgumentException unsafe){
     throw new IOException("Неустойчивые коэффициенты фильтра, канал "+(channel+1),unsafe);

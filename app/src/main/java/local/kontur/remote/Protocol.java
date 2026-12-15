@@ -226,15 +226,20 @@ public final class Protocol {
   @Override public void close()throws IOException{socket.close();}
  }
  /** Mirrors the captured KADSP session before any mutating command is allowed. */
- static WriteSession openWriteSession(Connect connect,Log logger)throws IOException{
-  return openWriteSession(connect,logger,IDENTIFY_TIMEOUT_MS,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,
-   SETTINGS_TOTAL_TIMEOUT_MS,DOWNLOAD_TOTAL_TIMEOUT_MS);
+ private static WriteSession openWriteSession(Connect connect,Log logger,byte[] displayed)throws IOException{
+  WriteSession session=openChannelSession(connect,logger,IDENTIFY_TIMEOUT_MS,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,
+   SETTINGS_TOTAL_TIMEOUT_MS,DOWNLOAD_TOTAL_TIMEOUT_MS,false);
+  try{
+   Snapshot.requireWritableMap(session.snapshot,false);
+   if(displayed!=null&&!Arrays.equals(displayed,session.snapshot))
+    throw new IOException("Настройки изменились перед записью. Считай их снова.");
+   return session;
+  }catch(IOException error){
+   try{session.close();}catch(IOException closeError){error.addSuppressed(closeError);}
+   throw error;
+  }
  }
- private static WriteSession openWriteSession(Connect connect,Log logger,int identifyTimeout,int headerTimeout,int blockTimeout,
-                                             int settingsTimeout,int sessionTimeout)throws IOException{
-  return openWriteSession(connect,logger,identifyTimeout,headerTimeout,blockTimeout,settingsTimeout,sessionTimeout,false);
- }
- private static WriteSession openWriteSession(Connect connect,Log logger,int identifyTimeout,int headerTimeout,int blockTimeout,
+ private static WriteSession openChannelSession(Connect connect,Log logger,int identifyTimeout,int headerTimeout,int blockTimeout,
                                              int settingsTimeout,int sessionTimeout,Boolean expectedC8)throws IOException{
   Socket socket=connect.open();
   try{
@@ -249,7 +254,7 @@ public final class Protocol {
    log(logger,"Подготовка сеанса записи: контрольный опрос 0x24");
    send(out,frame(0x24,METER_REQUEST));
    byte[] status=readFor(in,socket,108,5000,deadline,"контрольный статус 0x24 перед записью");check(status);
-   log(logger,"Подготовка сеанса записи: статус 108 байт, CRC OK; можно отправлять команду");
+   log(logger,"Контрольный статус: 108 байт, CRC OK");
    return new WriteSession(socket,before,c8);
   }catch(IOException|RuntimeException error){try{socket.close();}catch(IOException ignored){}throw error;}
  }
@@ -265,7 +270,7 @@ public final class Protocol {
   }
 
   LiveChannels(Connect connect,Log logger,boolean allowC8)throws IOException{
-   link=openWriteSession(connect,logger,2500,2500,2000,6000,6500,allowC8?null:Boolean.FALSE);
+   link=openChannelSession(connect,logger,2500,2500,2000,6000,6500,allowC8?null:Boolean.FALSE);
    confirmed=link.snapshot;
   }
 
@@ -311,6 +316,7 @@ public final class Protocol {
    if(changes.base!=confirmed)throw new IOException("Настройки изменились после подготовки команды");
    if(changes.packets.isEmpty())return snapshot();
    try{
+    Snapshot.requireWritableMap(confirmed,false);
     for(ChannelPacket packet:changes.packets){
      checkWriteCancelled(cancelled);
      if(packet.header!=null){
@@ -531,7 +537,7 @@ public final class Protocol {
  static byte[] setVerifiedIn1Gain(Connect connect,byte[] displayed,long target,Log logger)throws IOException{
   if(target!=IN1_GAIN_275&&target!=IN1_GAIN_300)throw new IllegalArgumentException("Unverified IN1 gain");
   byte[] before;
-  try(WriteSession session=openWriteSession(connect,logger)){
+  try(WriteSession session=openWriteSession(connect,logger,displayed)){
    before=session.snapshot;long previous=Snapshot.channels(before)[0].gainRaw;
    if(displayed!=null){
     requireSameSlot(displayed,before);
@@ -584,7 +590,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
    packets[edit.band-1]=packet;
   }
   byte[] expected;
-  try(WriteSession session=openWriteSession(connect,logger)){
+  try(WriteSession session=openWriteSession(connect,logger,displayed)){
    byte[] before=session.snapshot;
    requireSameSlot(displayed,before);
    Snapshot.EqBand[] bands=Snapshot.channels(before)[channel].eqBands;
@@ -625,8 +631,9 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
 
  static byte[] switchPreset(Connect connect,byte[] displayed,int slot,boolean expectC8,Log logger,WriteCancelled cancelled)throws IOException{
   if(slot<1||slot>10)throw new IllegalArgumentException("Слот должен быть от 1 до 10");
-  try(WriteSession session=openWriteSession(connect,logger,IDENTIFY_TIMEOUT_MS,SETTINGS_HEADER_TIMEOUT_MS,
+  try(WriteSession session=openChannelSession(connect,logger,IDENTIFY_TIMEOUT_MS,SETTINGS_HEADER_TIMEOUT_MS,
    SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS,DOWNLOAD_TOTAL_TIMEOUT_MS,expectC8)){
+   Snapshot.requireWritableMap(session.snapshot,expectC8);
    requireSameSlot(displayed,session.snapshot);
    if(activeSlot(session.snapshot)==slot)return session.snapshot;
    if(!Arrays.equals(displayed,session.snapshot))throw new IOException("Активные настройки изменились перед переключением");
@@ -634,7 +641,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
     SETTINGS_BLOCK_TIMEOUT_MS,deadlineAfter(SETTINGS_TOTAL_TIMEOUT_MS),0x41,new byte[]{(byte)slot,0});
    requireSameSlot(session.snapshot,candidate);
    Snapshot.requireCompatiblePreset(session.snapshot,candidate);
-   Snapshot.requireSafeFilters(candidate);
+   Snapshot.requireSafePreset(candidate);
    checkWriteCancelled(cancelled);
    byte[] snapshot=transferSettings(session.socket,null,logger,SETTINGS_HEADER_TIMEOUT_MS,
     SETTINGS_BLOCK_TIMEOUT_MS,deadlineAfter(SETTINGS_TOTAL_TIMEOUT_MS),0x45,new byte[]{(byte)slot});
@@ -651,7 +658,8 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   String[] names=presets(connect,logger);
   byte[][] results=new byte[PresetArchive.SLOT_COUNT][];
   long deadline=deadlineAfter(150000);
-  try(WriteSession session=openWriteSession(connect,logger)){
+  try(WriteSession session=openChannelSession(connect,logger,IDENTIFY_TIMEOUT_MS,SETTINGS_HEADER_TIMEOUT_MS,
+   SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS,DOWNLOAD_TOTAL_TIMEOUT_MS,false)){
    requireSameSlot(displayed,session.snapshot);
    for(int i=0;i<results.length;i++){
     int slot=i+1;
@@ -682,11 +690,11 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
    Log logger,WriteCancelled cancelled)throws IOException{
   byte[] header=storedPresetHeader(slot);
   Snapshot.requireCompatiblePreset(displayed,imported);
-  Snapshot.requireSafeFilters(imported);
+  Snapshot.requireSafePreset(imported);
   if(activeSlot(displayed)==slot)throw new IOException("Сначала выбери другой активный пресет");
   byte[] before, activeBefore;
   long deadline=deadlineAfter(150000);
-  try(WriteSession session=openWriteSession(connect,logger)){
+  try(WriteSession session=openWriteSession(connect,logger,displayed)){
    requireSameSlot(displayed,session.snapshot);
    activeBefore=session.snapshot;
    before=transferSettings(session.socket,null,logger,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,
@@ -699,11 +707,10 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
    if(Arrays.equals(Arrays.copyOfRange(before,2,SIZE),Arrays.copyOfRange(imported,2,SIZE)))return before;
    backupPreset(before,"slot-"+slot,backupDir,logger);
    checkWriteCancelled(cancelled);
-   uploadPreset(session,header,imported,deadline,logger);
+   uploadPreset(session,header,imported,deadline,logger,cancelled);
   }
-  try(WriteSession session=openWriteSession(connect,logger)){
+  try(WriteSession session=openWriteSession(connect,logger,activeBefore)){
    requireSameSlot(displayed,session.snapshot);
-   if(!Arrays.equals(activeBefore,session.snapshot))throw new IOException("Изменились активные настройки процессора");
    byte[] after=transferSettings(session.socket,null,logger,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,
     earlier(deadline,deadlineAfter(SETTINGS_TOTAL_TIMEOUT_MS)),0x41,new byte[]{(byte)slot,0});
    requireSameSlot(before,after);
@@ -725,15 +732,15 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
  static byte[] restoreActivePreset(Connect connect,byte[] displayed,byte[] imported,File backupDir,
    Log logger,WriteCancelled cancelled)throws IOException{
   Snapshot.requireCompatiblePreset(displayed,imported);
-  Snapshot.requireSafeFilters(imported);
+  Snapshot.requireSafePreset(imported);
   long deadline=deadlineAfter(150000);
-  try(WriteSession session=openWriteSession(connect,logger)){
+  try(WriteSession session=openWriteSession(connect,logger,displayed)){
    if(!Arrays.equals(displayed,session.snapshot))
     throw new IOException("Активные настройки изменились. Считай их повторно перед восстановлением.");
    if(Arrays.equals(Arrays.copyOfRange(displayed,2,SIZE),Arrays.copyOfRange(imported,2,SIZE)))return session.snapshot;
    backupPreset(session.snapshot,"active",backupDir,logger);
    checkWriteCancelled(cancelled);
-   uploadPreset(session,activePresetHeader(),imported,deadline,logger);
+   uploadPreset(session,activePresetHeader(),imported,deadline,logger,cancelled);
   }
   byte[] after=download(connect,logger);
   requireSameSlot(displayed,after);
@@ -754,10 +761,12 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   log(logger,"Резервная копия: "+backup.getName());
  }
 
- private static void uploadPreset(WriteSession session,byte[] header,byte[] imported,long deadline,Log logger)throws IOException{
+ private static void uploadPreset(WriteSession session,byte[] header,byte[] imported,long deadline,Log logger,WriteCancelled cancelled)throws IOException{
+  checkWriteCancelled(cancelled);
   send(session.output,header);
   byte[] ready=readFor(session.input,session.socket,1,5000,deadline,"готовность к записи слота");
   if(ready[0]==2){
+   checkWriteCancelled(cancelled);
    send(session.output,header);
    ready=readFor(session.input,session.socket,1,5000,deadline,"повтор готовности к записи слота");
   }
@@ -766,6 +775,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   payload[0]=(byte)payload.length;payload[1]=(byte)(payload.length>>>8);
   System.arraycopy(imported,2,payload,4,SIZE-2);
   for(int offset=0,block=0;offset<payload.length;offset+=BLOCK,block++){
+   checkWriteCancelled(cancelled);
    int size=Math.min(BLOCK,payload.length-offset);
    byte[] packet=new byte[size+6];
    packet[4]=(byte)block;
@@ -802,7 +812,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   String[] names=presets(connect,logger);
   if(!Arrays.equals(names,displayedNames))throw new IOException("Список пресетов изменился. Считай настройки снова.");
   String expected=Snapshot.name(packet,4,32);
-  try(WriteSession session=openWriteSession(connect,logger)){
+  try(WriteSession session=openWriteSession(connect,logger,displayed)){
    requireSameSlot(displayed,session.snapshot);
    if(names[slot-1].equals(expected))return names;
    checkWriteCancelled(cancelled);
@@ -839,7 +849,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   int previous=digitalInput(displayed),target=coaxial?1:0;
   if(previous<0)throw new IOException("Формат источника IN5/6 не распознан");
   byte[] before;
-  try(WriteSession session=openWriteSession(connect,logger)){
+  try(WriteSession session=openWriteSession(connect,logger,displayed)){
    before=session.snapshot;
    requireSameSlot(displayed,before);
    if(digitalInput(before)!=previous)throw new IOException("Источник IN5/6 изменился. Считай настройки снова.");
@@ -893,7 +903,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   for(int i=0;i<desired.length;i++)if(previous[i]!=desired[i]&&desired[i]!=0&&(desired[i]<minLevel||desired[i]>0x01000000L))
    throw new IllegalArgumentException("Уровень маршрута: −40…0 дБ");
   byte[] before;
-  try(WriteSession session=openWriteSession(connect,logger)){
+  try(WriteSession session=openWriteSession(connect,logger,displayed)){
    before=session.snapshot;
    requireSameSlot(displayed,before);
    if(!Arrays.equals(Snapshot.mixerLevels(before,output),previous))throw new IOException("Микшер изменился. Считай настройки снова.");
@@ -943,7 +953,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   byte[] packet=channelNamePacket(channel,name);
   int offset=Snapshot.channelNameOffset(displayed,channel);
   byte[] before;
-  try(WriteSession session=openWriteSession(connect,logger)){
+  try(WriteSession session=openWriteSession(connect,logger,displayed)){
    before=session.snapshot;
    requireSameSlot(displayed,before);
    Snapshot.channelNameOffset(before,channel);
@@ -1001,8 +1011,9 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   if(changes.packets.isEmpty())return displayed;
   checkWriteCancelled(cancelled);
   IOException transmissionError=null;
-  try(WriteSession session=openWriteSession(connect,logger,IDENTIFY_TIMEOUT_MS,SETTINGS_HEADER_TIMEOUT_MS,
+  try(WriteSession session=openChannelSession(connect,logger,IDENTIFY_TIMEOUT_MS,SETTINGS_HEADER_TIMEOUT_MS,
     SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS,DOWNLOAD_TOTAL_TIMEOUT_MS,true)){
+   Snapshot.requireWritableMap(session.snapshot,true);
    long deadline=deadlineAfter(DOWNLOAD_TOTAL_TIMEOUT_MS);
    if(!Arrays.equals(session.snapshot,displayed))throw new IOException("Настройки изменились. Подключись снова.");
    if(changes.isBatch()&&backupDir!=null)backupPreset(session.snapshot,"active",backupDir,logger);
@@ -1034,49 +1045,6 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   return observed.data;
  }
 
- // The C8 command envelope is under test. Never retry a write automatically.
- static byte[] testC8Mute(Connect connect,byte[] displayed,int channel,Log log)throws IOException{
-  return testC8Mute(connect,displayed,channel,log,()->false);
- }
-
- static byte[] testC8Mute(Connect connect,byte[] displayed,int channel,Log log,WriteCancelled cancelled)throws IOException{
-  if(channel<8||channel>=16)throw new IOException("Тест C8 доступен только на аналоговых выходах");
-  int offset=Snapshot.muteOffset(channel);
-  byte[] before;
-  boolean muted;
-  try(Socket socket=connect.open()){
-   long deadline=deadlineAfter(DOWNLOAD_TOTAL_TIMEOUT_MS);
-   byte[] model=identify(socket,log,deadline,IDENTIFY_TIMEOUT_MS,true);
-   if(!c8Model(model))throw new IOException("Тест Mute требует C8");
-   before=settings(socket,model,log,deadline,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS);
-   Snapshot.Channel selected=Snapshot.channels(before)[channel];
-   if(!Arrays.equals(displayed,before))throw new IOException("Настройки изменились. Подключись снова.");
-   if(selected.inverted||before[offset+1]!=0||before[offset+2]!=0||before[offset+3]!=0)
-    throw new IOException("Тест доступен только для выхода с положительной полярностью");
-   muted=!selected.isMuted();
-   int address=Snapshot.id(before,offset-2);
-   byte[] packet=scalarPacket(channel,offset-2,address,0x11,muted?0:0x01000000L,0x10);
-   log(log,"C8 Mute: выход "+(channel-7)+", адрес "+Integer.toHexString(address)+", отправка одного тестового пакета");
-   checkWriteCancelled(cancelled);
-   send(socket.getOutputStream(),packet);
-   try{
-    byte[] reply=readFor(new DataInputStream(socket.getInputStream()),socket,2,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,
-     deadline,"ответ на тест C8 Mute");
-    log(log,"C8 Mute: ответ "+hex(reply));
-   }catch(IOException missingReply){log(log,"C8 Mute: "+missingReply.getMessage());}
-  }
-  checkWriteCancelled(cancelled);
-  ReadSnapshot observed=downloadForDisplay(connect,log);
-  if(!observed.c8)throw new IOException("После теста ответило другое устройство");
-  Snapshot.channels(observed.data);
-  byte[] expected=before.clone();
-  expected[offset]=(byte)(muted?0:1);
-  if(!Arrays.equals(expected,observed.data))
-   throw new IOException("Тест Mute не подтверждён: настройки отличаются от ожидаемых. Проверь пресет в KADSP.");
-  log(log,"C8 Mute подтверждён: изменился только байт выбранного выхода");
-  return observed.data;
- }
-
  static byte[] setVerifiedMute(Connect connect,byte[] displayed,int channel,int value,Log logger)throws IOException{
   if(value<0||value>1)throw new IllegalArgumentException("Некорректное значение Mute");
   Snapshot.Channel selected=Snapshot.channels(displayed)[channel];
@@ -1097,7 +1065,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   int offset=Snapshot.muteOffset(channel);
   String label=writePolarity?"Полярность":"Mute";
   byte[] before;
-  try(WriteSession session=openWriteSession(connect,logger)){
+  try(WriteSession session=openWriteSession(connect,logger,displayed)){
    before=session.snapshot;
    requireSameSlot(displayed,before);
    Snapshot.channels(before);
@@ -1160,6 +1128,29 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
 
  static int compressorTimingOffset(int channel){return compressorOffset(channel)+COMPRESSOR_SIZE;}
 
+ static void reserveCompressorAddresses(byte[] snapshot,int channel,BitSet used,ByteArrayOutputStream addresses)throws IOException{
+  int curve=Snapshot.id(snapshot,compressorOffset(channel)+1);
+  int timingOffset=compressorTimingOffset(channel),timing=Snapshot.id(snapshot,timingOffset);
+  int release=Snapshot.id(snapshot,timingOffset+14);
+  if(curve!=0)Snapshot.reserve(used,addresses,curve,COMPRESSOR_POINTS,"кривая компрессора",channel);
+  else if(addresses!=null)throw new IOException("Не распознана кривая компрессора, канал "+(channel+1));
+  if(timing!=0&&release==timing+2)Snapshot.reserve(used,addresses,timing,3,"времена компрессора",channel);
+  else if(addresses!=null)throw new IOException("Не распознаны времена компрессора, канал "+(channel+1));
+ }
+
+ static void requireSafePresetCompressor(byte[] snapshot,int channel)throws IOException{
+  int start=compressorOffset(channel),timing=compressorTimingOffset(channel);
+  for(int point=0;point<COMPRESSOR_POINTS;point++){
+   if(Snapshot.value(snapshot,start+COMPRESSOR_TABLE+point*4)>0x01000000L)
+    throw new IOException("Кривая компрессора пресета усиливает сигнал, выход "+(channel-7));
+  }
+  if(compressorTimes(snapshot,channel).length!=3
+   ||Snapshot.id(snapshot,timing+10)>10000||Snapshot.id(snapshot,timing+12)>10000||Snapshot.id(snapshot,timing+20)>10000
+   ||Snapshot.value(snapshot,timing+2)>attackWord(1)||Snapshot.value(snapshot,timing+6)>96000
+   ||Snapshot.value(snapshot,timing+16)>releaseWord(1))
+   throw new IOException("Времена компрессора пресета вне диапазона, выход "+(channel-7));
+ }
+
  static int compressorTimingAddress(int channel){return 0x45bc+8*(channel-8);}
 
  static double[] compressorTimes(byte[] source,int channel){
@@ -1209,7 +1200,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   if(packets[0]==null&&packets[1]==null)return displayed;
   int at=compressorTimingOffset(channel);
   byte[] expected;
-  try(WriteSession session=openWriteSession(connect,logger)){
+  try(WriteSession session=openWriteSession(connect,logger,displayed)){
    byte[] before=session.snapshot;
    requireSameSlot(displayed,before);
    for(int i=at;i<at+22;i++)if(displayed[i]!=before[i])throw new IOException("Времена изменились. Обнови настройки.");
@@ -1278,7 +1269,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
  static byte[] setVerifiedCompressor(Connect connect,byte[] displayed,int channel,CompressorSettings setting,Log logger)throws IOException{
   byte[] packet=compressorPacket(displayed,channel,setting),expected;
   int start=compressorOffset(channel);
-  try(WriteSession session=openWriteSession(connect,logger)){
+  try(WriteSession session=openWriteSession(connect,logger,displayed)){
    byte[] before=session.snapshot;
    requireSameSlot(displayed,before);
    for(int i=start;i<start+COMPRESSOR_SIZE;i++)
@@ -1342,7 +1333,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   int size=field.size;
   String label=field.label;
   byte[] before;
-  try(WriteSession session=openWriteSession(connect,logger)){
+  try(WriteSession session=openWriteSession(connect,logger,displayed)){
    before=session.snapshot;
    requireSameSlot(displayed,before);
    int address=field==Snapshot.Scalar.DELAY?Snapshot.channels(before)[channel].delayAddress:Snapshot.gainAddress(before,channel);
@@ -1381,7 +1372,7 @@ static byte[] setVerifiedFilter(Connect connect,byte[] displayed,int channel,boo
   byte[] request=OutputControl.filter(displayed,channel,highPass,enabled,hz,family,order);
   log(logger,String.format(Locale.ROOT,"Срез OUT%d %s: %.6f Гц, порядок %d, включён=%s",channel-7,highPass?"HPF":"LPF",hz,order,enabled));log(logger,"Срез: пакет "+hex(request));
   byte[] before;
-  try(WriteSession session=openWriteSession(connect,logger)){
+  try(WriteSession session=openWriteSession(connect,logger,displayed)){
    before=session.snapshot;requireSameSlot(displayed,before);
    if(!OutputControl.sameFilter(displayed,before,channel,highPass))throw new IOException("Срез изменился. Считай настройки снова.");
    if(OutputControl.matchesFilter(before,request,channel,highPass)){log(logger,"Срез: уже установлено, запись не требовалась");return before;}

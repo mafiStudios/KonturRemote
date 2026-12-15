@@ -29,6 +29,7 @@ public class MainActivity extends Activity {
  private interface DeviceTarget {Protocol.Connect connect(boolean meters)throws IOException;}
  private DeviceTarget settingsTarget,c8Target;
  private boolean c8Connected;
+ private volatile boolean writableLayout;
  private InetAddress settingsAddress;
  private LinearLayout homeColumns;
  private DemoDevice demo;
@@ -78,6 +79,7 @@ public class MainActivity extends Activity {
  private static final class LastSession {
   final byte[] settings;
   final boolean c8Connected;
+  final boolean writableLayout;
   final String[] presets;
   final DemoDevice demo;
   final InetAddress address;
@@ -85,6 +87,7 @@ public class MainActivity extends Activity {
   final Map<Integer,Double> mixerMemory;
   LastSession(MainActivity activity){
    c8Connected=activity.c8Connected;
+   writableLayout=activity.writableLayout;
    settings=activity.settings;presets=activity.presetNames;demo=activity.demo;address=activity.settingsAddress;
    journal=activity.journalText();mixerMemory=new HashMap<>(activity.mixerMemory);
   }
@@ -208,6 +211,7 @@ public class MainActivity extends Activity {
   if(retained instanceof LastSession){
    LastSession previous=(LastSession)retained;
    c8Connected=previous.c8Connected;
+   writableLayout=previous.writableLayout;
    settings=previous.settings;presetNames=previous.presets;demo=previous.demo;settingsAddress=previous.address;
    journal.append(previous.journal);
    mixerMemory.putAll(previous.mixerMemory);
@@ -735,8 +739,8 @@ public class MainActivity extends Activity {
     if(!Arrays.equals(before,fresh))throw new IOException("Настройки изменились перед записью");
     Protocol.ChannelChanges edits=session.edit();
     fast.prepare(edits);
+    session.verifySnapshot(this::line);
     if(edits.isBatch()||edits.rewritesBlock()){
-     session.verifySnapshot(this::line);
      Protocol.backupPreset(fresh,"active",backupFolder(demo!=null),this::line);
     }
     beginDeviceWrite("Запись параметра A8");
@@ -854,7 +858,7 @@ public class MainActivity extends Activity {
   stopWrites("Ошибка записи параметра",error);
  }
 
- private boolean canWrite(){return demo!=null||!writesBlocked;}
+ private boolean canWrite(){return demo!=null||writableLayout&&!writesBlocked;}
  private boolean cancelWrite(){return closing||disconnecting||!canWrite();}
 
  // Store this on the device worker before transmission so a killed process
@@ -985,7 +989,7 @@ public class MainActivity extends Activity {
      if(slot==active)continue;
      current=slot;
      Snapshot.requireCompatiblePreset(displayed,slots[slot-1]);
-     Snapshot.requireSafeFilters(slots[slot-1]);
+     Snapshot.requireSafePreset(slots[slot-1]);
     }
     beginDeviceWrite("Импорт архива пресетов");
     for(int slot=2;slot<=slots.length;slot++){
@@ -1187,7 +1191,8 @@ public class MainActivity extends Activity {
  private void setPresetControls(boolean enabled){
   read.setEnabled(enabled);demoMode.setEnabled(enabled);showSettings.setEnabled(enabled);showLevels.setEnabled(enabled);
   showPresets.setEnabled(enabled&&canWrite()&&presetNames!=null);save.setEnabled(enabled);compareFile.setEnabled(enabled&&!c8Connected);
-   if(enabled&&!canWrite())status.setText("Запись заблокирована · проверь настройки в KADSP");
+   if(enabled&&!canWrite())status.setText(writesBlocked?"Запись заблокирована · проверь настройки в KADSP"
+    :"Только чтение · запись для этой карты адресов не проверена");
   refreshHome();
  }
 
@@ -1335,7 +1340,7 @@ public class MainActivity extends Activity {
   if(!target.equals(settingsAddress))mixerMemory.clear();
   DeviceTarget device=meters->connection(target,meters);
   getPreferences(MODE_PRIVATE).edit().putString("address",host).apply();
-  settings=null;presetNames=null;settingsTarget=null;c8Target=null;settingsAddress=null;c8Connected=false;clearJournal();setPresetControls(false);
+  settings=null;presetNames=null;settingsTarget=null;c8Target=null;settingsAddress=null;c8Connected=false;writableLayout=false;clearJournal();setPresetControls(false);
   connecting.setVisibility(View.VISIBLE);status.setText("Подключаемся к Контуру…");
   deviceWorker.execute(()->{
    boolean presetsAvailable=false;
@@ -1360,6 +1365,10 @@ public class MainActivity extends Activity {
      });
      return;
     }
+    boolean knownMap;
+    try{Snapshot.requireWritableMap(result,observed.c8);knownMap=true;}
+    catch(IOException error){knownMap=false;line("Только чтение: "+error.getMessage());}
+    final boolean allowWrites=knownMap;
     if(observed.c8){
      String[] readNames=null;
      try{readNames=session!=null?session.presets(this::line):Protocol.readC8PresetNames(device.connect(false),this::line);}
@@ -1367,7 +1376,7 @@ public class MainActivity extends Activity {
      final String[] c8Names=readNames;
      runOnUiThread(()->{
       if(closing)return;
-      c8Connected=true;settings=result;settingsAddress=target;c8Target=device;presetNames=c8Names;
+      c8Connected=true;writableLayout=allowWrites;settings=result;settingsAddress=target;c8Target=device;presetNames=c8Names;
       connecting.setVisibility(View.GONE);status.setText("C8 подключён · настройки считаны");setPresetControls(true);
      });
      return;
@@ -1394,7 +1403,7 @@ public class MainActivity extends Activity {
     final boolean presetResult=presetsAvailable;
     final boolean backupAvailable=initial!=null;
     final String[] presetResultNames=names;
-    runOnUiThread(()->{if(closing)return;settings=result;settingsAddress=target;settingsTarget=device;presetNames=presetResultNames;connecting.setVisibility(View.GONE);status.setText(presetResult?"Настройки считаны. Можно менять звук.":"Каналы доступны. Список пресетов не считан.");original.setEnabled(backupAvailable);setPresetControls(true);});
+    runOnUiThread(()->{if(closing)return;writableLayout=allowWrites;settings=result;settingsAddress=target;settingsTarget=device;presetNames=presetResultNames;connecting.setVisibility(View.GONE);status.setText(presetResult?"Настройки считаны. Можно менять звук.":"Каналы доступны. Список пресетов не считан.");original.setEnabled(backupAvailable);setPresetControls(true);});
     line("========== ИТОГ: ЧТЕНИЕ НАСТРОЕК УСПЕШНО ==========");
    }catch(Exception e){
      closeLive();
