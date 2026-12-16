@@ -133,7 +133,7 @@ def check_interrupted_write():
     adb('shell', 'am', 'start', '-W', '-n', activity)
     find('Операция остановлена')
     tap('Понятно')
-    find('Дальнейшая запись заблокирована. Проверь настройки процессора в оригинальной KADSP.')
+    find('Запись в этом сеансе остановлена. Подключись снова, чтобы считать текущее состояние процессора.')
     adb('shell', 'am', 'force-stop', package)
     adb('shell', 'am', 'start', '-W', '-n', activity)
     find(warning)
