@@ -249,7 +249,8 @@ def run(directory):
     tap('Журнал диагностики')
     log = find('Записи диагностики', 'content-desc').get('text', '')
     assert log.count('Подготовка сеанса записи: идентификация 0x30') == 1, log
-    assert log.count('Запись подтверждена обратным чтением') >= 4, log
+    assert log.count('Процессор подтвердил приём команды (ACK)') >= 4, log
+    assert 'Запись подтверждена обратным чтением' not in log, log
     assert 'Защита записи:' not in log, log
     find('Сохранить TXT')
     find('Копировать')
@@ -348,3 +349,4 @@ if __name__ == '__main__':
         screenshot(output, 'failure')
         (output / 'failure.xml').write_bytes(ET.tostring(hierarchy(), encoding='utf-8'))
         raise
+
