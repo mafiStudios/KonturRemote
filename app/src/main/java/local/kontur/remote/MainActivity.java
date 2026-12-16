@@ -64,6 +64,7 @@ public class MainActivity extends Activity {
  private volatile boolean writesBlocked;
  private static final String WRITE_BLOCKED="writeBlocked-1.3.1", FAILURE_LOG="lastWriteFailure";
  private static final String PENDING_WRITE="pendingDeviceWrite";
+ private static final String C8_RECONNECT_CHECK="c8ReconnectCheck";
  private byte[] settings;
  private String[] presetNames;
  private volatile boolean closing;
@@ -775,6 +776,7 @@ public class MainActivity extends Activity {
    }catch(IOException|RuntimeException error){
     closeLive();
     line("Запись параметра: "+error.getMessage());
+    if(error instanceof Protocol.C8WriteFailure&&recoverC8(panel,target,active,(Protocol.C8WriteFailure)error))return;
     runOnUiThread(()->{
      if(closing)return;
      channelWrite=false;
@@ -817,6 +819,7 @@ public class MainActivity extends Activity {
      line("Команда C8 не отправлялась: сеанс уже закрывается");
      return;
     }
+    if(error instanceof Protocol.C8WriteFailure&&recoverC8(panel,target,active,(Protocol.C8WriteFailure)error))return;
     runOnUiThread(()->{
      channelWrite=false;
      if(!closing)channelError(panel,error);
@@ -824,6 +827,55 @@ public class MainActivity extends Activity {
    }
   };
   if(active!=null)active.runWrite(work);else deviceWorker.execute(work);
+ }
+
+ private boolean recoverC8(ChannelPanel panel,DeviceTarget target,MeterMonitor active,Protocol.C8WriteFailure failure){
+  if(cancelWrite())return false;
+  runOnUiThread(()->{
+   if(!closing&&!disconnecting){
+    status.setText("Восстанавливаем связь…");
+    panel.showReconnecting();
+   }
+  });
+  try{
+   Protocol.C8Recovery recovery;
+   try{
+    recovery=Protocol.recoverC8(target.connect(false),failure,true,this::line,this::cancelWrite);
+   }catch(Protocol.C8WriteFailure interruptedAgain){
+    line("C8: повтор прервался; перечитываем настройки без отправки команд");
+    recovery=Protocol.recoverC8(target.connect(false),interruptedAgain,false,this::line,this::cancelWrite);
+   }
+   if(recovery.complete){
+    finishChannelWrite(panel,recovery.observed,active);
+    return true;
+   }
+   completeDeviceWrite();
+   Protocol.C8Recovery result=recovery;
+   runOnUiThread(()->{
+    if(closing)return;
+    writeUnconfirmed=false;
+    try{
+     if(disconnecting)return;
+     settings=result.observed;
+     ChannelPanel.FastEdit retry=result.remaining==null?null:edits->edits.reuse(result.remaining);
+     String message=retry==null?"Считаны текущие настройки. Проверь значения перед новой правкой."
+      :"Считаны текущие настройки. Оставшиеся изменения можно отправить повторно.";
+     panel.showRecovered(result.observed,retry,message);
+     status.setText(message);
+     setPresetControls(true);
+    }catch(IOException error){
+     channelError(panel,error);
+    }finally{
+     channelWrite=false;
+     if(foreground&&active!=null)active.resume();
+    }
+   });
+   return true;
+  }catch(IOException|RuntimeException error){
+   failure.addSuppressed(error);
+   line("C8: восстановить связь не удалось: "+error.getMessage());
+   return false;
+  }
  }
 
  private void finishChannelWrite(ChannelPanel panel,byte[] result,MeterMonitor active)throws IOException{
@@ -930,8 +982,16 @@ public class MainActivity extends Activity {
   writeUnconfirmed=true;
   line("Защита записи: "+operation+" · "+error.getMessage());
   String report=diagnosticReport();
-  getPreferences(MODE_PRIVATE).edit().putBoolean(WRITE_BLOCKED,true).putString(FAILURE_LOG,report).remove(PENDING_WRITE).apply();
-  String message="Дальнейшая запись заблокирована. Проверь настройки процессора в оригинальной KADSP.";
+  SharedPreferences.Editor state=getPreferences(MODE_PRIVATE).edit()
+   .putBoolean(WRITE_BLOCKED,true).putString(FAILURE_LOG,report).remove(PENDING_WRITE);
+  boolean recoverable=error instanceof Protocol.WriteNotSent;
+  if(recoverable){
+   Protocol.WriteNotSent interrupted=(Protocol.WriteNotSent)error;
+   state.putString(C8_RECONNECT_CHECK,reconnectKey(interrupted.serial,interrupted.firmware,interrupted.expected));
+  }else state.remove(C8_RECONNECT_CHECK);
+  state.apply();
+  String message=recoverable?"Последняя команда не отправлена. Подключись снова, чтобы обновить настройки и восстановить управление."
+   :"Запись в этом сеансе остановлена. Подключись снова, чтобы считать текущее состояние процессора.";
   status.setText(message);
   boolean copied=false;
   try{
@@ -941,6 +1001,25 @@ public class MainActivity extends Activity {
   new android.app.AlertDialog.Builder(this).setTitle("Операция остановлена")
    .setMessage(operation+". "+message+(copied?" Диагностика скопирована.":" Диагностика сохранена в журнале."))
    .setPositiveButton("Понятно",null).show();
+ }
+
+ private static String reconnectKey(long serial,String firmware,byte[] settings){
+  return serial+":"+firmware+":"+android.util.Base64.encodeToString(settings,android.util.Base64.NO_WRAP);
+ }
+
+ private void restoreWritesAfterReconnect(Protocol.ReadSnapshot observed)throws IOException{
+  if(!writesBlocked)return;
+  SharedPreferences preferences=getPreferences(MODE_PRIVATE);
+  String expected=preferences.getString(C8_RECONNECT_CHECK,"");
+  if(!expected.isEmpty()){
+   boolean matches=observed.c8&&expected.equals(reconnectKey(observed.serial,observed.firmware,observed.data));
+   line(matches?"Переподключение C8: снимок совпал с состоянием до неотправленной команды"
+    :"Переподключение: считано текущее состояние, оно отличается от ожидавшегося до сбоя");
+  }
+  if(!preferences.edit().remove(C8_RECONNECT_CHECK).remove(WRITE_BLOCKED).remove(PENDING_WRITE).commit())
+   throw new IOException("Не удалось сохранить состояние нового сеанса");
+  writesBlocked=false;
+  line("Запись восстановлена после ручного подключения: текущие настройки считаны, карта адресов подтверждена");
  }
 
  private void showPresets(){
@@ -1232,7 +1311,7 @@ public class MainActivity extends Activity {
   firmwareLabel.setVisibility(firmware.isEmpty()||demo!=null?View.GONE:View.VISIBLE);
   read.setEnabled(enabled);demoMode.setEnabled(enabled);showSettings.setEnabled(enabled);showLevels.setEnabled(enabled);
   showPresets.setEnabled(enabled&&canWrite()&&presetNames!=null);save.setEnabled(enabled);compareFile.setEnabled(enabled&&!c8Connected);
-   if(enabled&&!canWrite())status.setText(writesBlocked?"Запись заблокирована · проверь настройки в KADSP"
+   if(enabled&&!canWrite())status.setText(writesBlocked?"Запись остановлена · подключись снова"
     :"Только чтение · запись для этой карты адресов не проверена");
   refreshHome();
  }
@@ -1395,7 +1474,7 @@ public class MainActivity extends Activity {
     runOnUiThread(()->{if(!closing)status.setText("Считывание настроек…");});
     Protocol.LiveChannels session=preferredSession(device,true);
     Protocol.ReadSnapshot observed=session==null?Protocol.downloadForDisplay(device.connect(false),this::line)
-     :new Protocol.ReadSnapshot(session.snapshot(),session.isC8(),session.firmware());
+     :new Protocol.ReadSnapshot(session.snapshot(),session.isC8(),session.firmware(),session.serial());
     byte[] result=observed.data;
     try{Snapshot.channels(result);}
     catch(IOException unknownLayout){
@@ -1411,6 +1490,7 @@ public class MainActivity extends Activity {
     try{Snapshot.requireWritableMap(result,observed.c8);knownMap=true;}
     catch(IOException error){knownMap=false;line("Только чтение: "+error.getMessage());}
     final boolean allowWrites=knownMap;
+    if(allowWrites)restoreWritesAfterReconnect(observed);
     if(observed.c8){
      String[] readNames=null;
      try{readNames=session!=null?session.presets(this::line):Protocol.readC8PresetNames(device.connect(false),this::line);}

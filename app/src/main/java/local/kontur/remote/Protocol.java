@@ -226,9 +226,45 @@ public final class Protocol {
   final Socket socket; final byte[] snapshot; final DataInputStream input; final OutputStream output;
   final boolean c8;
   final String firmware;
-  WriteSession(Socket socket,byte[] snapshot,boolean c8,String firmware)throws IOException{
+  final long serial;
+  private boolean crossoverNeedsPoll;
+  WriteSession(Socket socket,byte[] snapshot,boolean c8,String firmware,long serial)throws IOException{
    this.socket=socket;this.snapshot=snapshot;this.c8=c8;this.firmware=firmware;
+   this.serial=serial;
    input=new DataInputStream(socket.getInputStream());output=socket.getOutputStream();
+  }
+
+  MeterReading poll()throws IOException{
+   send(output,frame(0x24,METER_REQUEST));
+   MeterReading reading=MeterReading.decode(readFor(input,socket,108,METER_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"индикаторы уровня"));
+   crossoverNeedsPoll=false;
+   return reading;
+  }
+
+  void write(ChannelChanges changes,int index,long deadline)throws IOException{
+   ChannelPacket packet=changes.packets.get(index);
+   boolean crossover=packet.header!=null&&packet.payload.length==139&&packet.header[1]==0x28;
+   if(packet.header!=null){
+    try{
+     if(c8&&crossover&&crossoverNeedsPoll)poll();
+     send(output,packet.header);
+     if(readFor(input,socket,1,PRESET_READY_TIMEOUT_MS,deadline,"готовность к записи канала")[0]!=1)
+      throw new IOException("Контур не готов принять параметры канала");
+    }catch(IOException error){
+     if(c8)throw new WriteNotSent(serial,firmware,changes,index,error);
+     throw error;
+    }
+   }
+   try{
+    send(output,packet.payload);
+    byte[] reply=readFor(input,socket,packet.sequence<0?1:2,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,deadline,"подтверждение записи канала");
+    if(!(packet.sequence<0?reply[0]==1:WritePreview.ackMatches(reply,packet.sequence)))
+     throw new IOException("Контур не подтвердил запись параметра канала");
+   }catch(IOException error){
+    if(c8)throw new C8WriteFailure("Применение команды не подтверждено",serial,firmware,changes,index,error);
+    throw error;
+   }
+   if(crossover)crossoverNeedsPoll=true;
   }
   @Override public void close()throws IOException{socket.close();}
  }
@@ -262,7 +298,7 @@ public final class Protocol {
    send(out,frame(0x24,METER_REQUEST));
    byte[] status=readFor(in,socket,108,5000,deadline,"контрольный статус 0x24 перед записью");check(status);
    log(logger,"Контрольный статус: 108 байт, CRC OK");
-   return new WriteSession(socket,before,c8,firmwareVersion(model));
+   return new WriteSession(socket,before,c8,firmwareVersion(model),le(model,4));
   }catch(IOException|RuntimeException error){try{socket.close();}catch(IOException ignored){}throw error;}
  }
 
@@ -283,6 +319,7 @@ public final class Protocol {
 
   boolean isC8(){return link.c8;}
   String firmware(){return link.firmware;}
+  long serial(){return link.serial;}
 
   byte[] snapshot()throws IOException{
    requireOpen();
@@ -302,10 +339,7 @@ public final class Protocol {
 
   MeterReading poll()throws IOException{
    requireOpen();
-   try{
-    send(link.output,frame(0x24,METER_REQUEST));
-    return MeterReading.decode(readFor(link.input,link.socket,108,METER_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"индикаторы уровня"));
-   }catch(IOException error){throw closeOnFailure(error);}
+   try{return link.poll();}catch(IOException error){throw closeOnFailure(error);}
   }
 
   String[] presets(Log logger)throws IOException{
@@ -324,18 +358,9 @@ public final class Protocol {
    if(changes.packets.isEmpty())return snapshot();
    try{
     Snapshot.requireWritableMap(confirmed,link.c8);
-    for(ChannelPacket packet:changes.packets){
+    for(int i=0;i<changes.packets.size();i++){
      checkWriteCancelled(cancelled);
-     if(packet.header!=null){
-      send(link.output,packet.header);
-      if(readFor(link.input,link.socket,1,PRESET_READY_TIMEOUT_MS,Long.MAX_VALUE,"готовность к записи канала")[0]!=1)
-       throw new IOException("Контур не готов принять параметры канала");
-     }
-     send(link.output,packet.payload);
-     int size=packet.sequence<0?1:2;
-     byte[] reply=readFor(link.input,link.socket,size,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"подтверждение записи канала");
-     boolean accepted=packet.sequence<0?reply[0]==1:WritePreview.ackMatches(reply,packet.sequence);
-     if(!accepted)throw new IOException("Контур не подтвердил запись параметра канала");
+     link.write(changes,i,Long.MAX_VALUE);
     }
    }catch(IOException error){throw closeOnFailure(error);}
    confirmed=changes.expected.clone();
@@ -366,10 +391,30 @@ public final class Protocol {
  }
 
  private static final class ChannelPacket {
-  final byte[] header,payload;
+  final byte[] header,payload,before;
   final int sequence;
-  ChannelPacket(byte[] header,byte[] payload,int sequence){
-   this.header=header;this.payload=payload;this.sequence=sequence;
+  ChannelPacket(byte[] header,byte[] payload,int sequence,byte[] before){
+   this.header=header;this.payload=payload;this.sequence=sequence;this.before=before;
+  }
+ }
+
+ static class C8WriteFailure extends IOException {
+  final long serial;
+  final String firmware;
+  final byte[] expected;
+  final ChannelChanges changes;
+  final int index;
+  C8WriteFailure(String stage,long serial,String firmware,ChannelChanges changes,int index,IOException cause){
+   super(stage+": "+cause.getMessage(),cause);
+   this.serial=serial;this.firmware=firmware;this.changes=changes;this.index=index;
+   expected=changes.stateBefore(index);
+  }
+ }
+
+ /** A write handshake failed before any effect-bearing payload was sent. */
+ static final class WriteNotSent extends C8WriteFailure {
+  WriteNotSent(long serial,String firmware,ChannelChanges changes,int index,IOException cause){
+   super("Параметры команды не отправлены",serial,firmware,changes,index,cause);
   }
  }
 
@@ -382,6 +427,21 @@ public final class Protocol {
   private int nextSequence=0x0a;
 
   ChannelChanges(byte[] base){this.base=base;expected=base.clone();}
+
+  private byte[] stateBefore(int index){return index==packets.size()?expected:packets.get(index).before;}
+
+  private ChannelChanges from(int index){
+   ChannelChanges rest=new ChannelChanges(stateBefore(index));
+   System.arraycopy(expected,0,rest.expected,0,expected.length);
+   rest.packets.addAll(packets.subList(index,packets.size()));
+   return rest;
+  }
+
+  void reuse(ChannelChanges remaining)throws IOException{
+   if(!packets.isEmpty()||!Arrays.equals(base,remaining.base))throw new IOException("Настройки изменились перед повтором");
+   System.arraycopy(remaining.expected,0,expected,0,expected.length);
+   packets.addAll(remaining.packets);
+  }
 
   boolean isBatch(){return packets.size()>1;}
   boolean rewritesBlock(){
@@ -510,14 +570,14 @@ public final class Protocol {
    int current=Protocol.digitalInput(expected),desired=coaxial?1:0;
    if(current<0)throw new IOException("Формат источника IN5/6 не распознан");
    if(current==desired)return;
-   packets.add(new ChannelPacket(null,digitalInputPacket(coaxial),-1));
+   packets.add(new ChannelPacket(null,digitalInputPacket(coaxial),-1,expected.clone()));
    expected[DIGITAL_INPUT_OFFSET]=(byte)desired;
   }
 
   private void checkLayout()throws IOException{Snapshot.channels(expected);}
 
-  private void scalar(byte[] packet){packets.add(new ChannelPacket(null,packet,packet[6]&255));}
-  private void block(byte[] header,byte[] packet){packets.add(new ChannelPacket(header,packet,-1));}
+  private void scalar(byte[] packet){packets.add(new ChannelPacket(null,packet,packet[6]&255,expected.clone()));}
+  private void block(byte[] header,byte[] packet){packets.add(new ChannelPacket(header,packet,-1,expected.clone()));}
   private void putScalar(int offset,byte[] packet){System.arraycopy(packet,14,expected,offset,4);}
 
   private int sequence(){int value=nextSequence;nextSequence=(nextSequence+1)&255;return value;}
@@ -1017,39 +1077,57 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   Snapshot.channels(changes.expected);
   if(changes.packets.isEmpty())return displayed;
   checkWriteCancelled(cancelled);
-  IOException transmissionError=null;
   try(WriteSession session=openChannelSession(connect,logger,IDENTIFY_TIMEOUT_MS,SETTINGS_HEADER_TIMEOUT_MS,
     SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS,DOWNLOAD_TOTAL_TIMEOUT_MS,true)){
    Snapshot.requireWritableMap(session.snapshot,true);
    long deadline=deadlineAfter(DOWNLOAD_TOTAL_TIMEOUT_MS);
    if(!Arrays.equals(session.snapshot,displayed))throw new IOException("Настройки изменились. Подключись снова.");
    if(changes.isBatch()&&backupDir!=null)backupPreset(session.snapshot,"active",backupDir,logger);
-   DataInputStream input=session.input;
-   OutputStream output=session.output;
-   Socket socket=session.socket;
-   for(ChannelPacket packet:changes.packets){
+   for(int i=0;i<changes.packets.size();i++){
     checkWriteCancelled(cancelled);
-    try{
-     if(packet.header!=null){
-      send(output,packet.header);
-      if(readFor(input,socket,1,PRESET_READY_TIMEOUT_MS,deadline,"готовность C8")[0]!=1)
-       throw new IOException("C8 не готов принять параметры");
-     }
-     send(output,packet.payload);
-     byte[] ack=readFor(input,socket,packet.sequence<0?1:2,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,deadline,"подтверждение записи C8");
-     if(!(packet.sequence<0?ack[0]==1:WritePreview.ackMatches(ack,packet.sequence)))
-      throw new IOException("C8 не подтвердил команду");
-    }catch(IOException error){
-     transmissionError=error;log(logger,"C8: "+error.getMessage());break;
-    }
+    session.write(changes,i,deadline);
    }
   }
   checkWriteCancelled(cancelled);
   ReadSnapshot observed=downloadForDisplay(connect,logger);
-  if(transmissionError!=null||!observed.c8||!Arrays.equals(changes.expected,observed.data))
-   throw new IOException("Запись C8 не подтверждена. Проверь настройки в KADSP и подключись снова.",transmissionError);
+  if(!observed.c8||!Arrays.equals(changes.expected,observed.data))
+   throw new IOException("Запись C8 не подтверждена. Проверь настройки в KADSP и подключись снова.");
   log(logger,"C8: изменения подтверждены по полному снимку");
   return observed.data;
+ }
+
+ static final class C8Recovery {
+  final byte[] observed;
+  final ChannelChanges remaining;
+  final boolean complete;
+  C8Recovery(byte[] observed,ChannelChanges remaining,boolean complete){
+   this.observed=observed;this.remaining=remaining;this.complete=complete;
+  }
+ }
+
+ static C8Recovery recoverC8(Connect connect,C8WriteFailure failure,boolean retry,Log logger,WriteCancelled cancelled)throws IOException{
+  checkWriteCancelled(cancelled);
+  long deadline=deadlineAfter(12000);
+  try(WriteSession session=openChannelSession(connect,logger,2500,3500,2500,6500,8500,true)){
+   Snapshot.requireWritableMap(session.snapshot,true);
+   if(failure.serial==0||failure.serial!=session.serial||!failure.firmware.equals(session.firmware))
+    throw new IOException("После переподключения идентификатор C8 отличается");
+   if(Arrays.equals(session.snapshot,failure.changes.expected))return new C8Recovery(session.snapshot,null,true);
+   int index=failure.index;
+   boolean requestUnsent=failure instanceof WriteNotSent;
+   if(!requestUnsent&&Arrays.equals(session.snapshot,failure.changes.stateBefore(index+1)))index++;
+   else if(!Arrays.equals(session.snapshot,failure.expected))return new C8Recovery(session.snapshot,null,false);
+   ChannelChanges remaining=failure.changes.from(index);
+   if(!retry||!requestUnsent)return new C8Recovery(session.snapshot,remaining,false);
+   for(int i=0;i<remaining.packets.size();i++){
+    checkWriteCancelled(cancelled);
+    session.write(remaining,i,deadline);
+   }
+   checkWriteCancelled(cancelled);
+   byte[] actual=settings(session.socket,null,logger,deadline,3500,2500,6500);
+   Snapshot.requireWritableMap(actual,true);
+   return new C8Recovery(actual,null,Arrays.equals(actual,remaining.expected));
+  }
  }
 
  static byte[] setVerifiedMute(Connect connect,byte[] displayed,int channel,int value,Log logger)throws IOException{
@@ -1414,7 +1492,8 @@ private static void requireOnlyRange(byte[] before,byte[] after,int offset,int s
   final byte[] data;
   final boolean c8;
   final String firmware;
-  ReadSnapshot(byte[] data,boolean c8,String firmware){this.data=data;this.c8=c8;this.firmware=firmware;}
+  final long serial;
+  ReadSnapshot(byte[] data,boolean c8,String firmware,long serial){this.data=data;this.c8=c8;this.firmware=firmware;this.serial=serial;}
  }
  static ReadSnapshot downloadForDisplay(Connect connect,Log log)throws IOException{
   return downloadSnapshot(connect,log,IDENTIFY_TIMEOUT_MS,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,
@@ -1441,7 +1520,7 @@ private static void requireOnlyRange(byte[] before,byte[] after,int offset,int s
      result=settings(s,model,l,operationDeadline,headerTimeoutMs,blockTimeoutMs,settingsTotalTimeoutMs);
     }
     log(l,"ЧТЕНИЕ НАСТРОЕК УСПЕШНО: "+result.length+" байт; SHA-256 "+hash(result));
-    return new ReadSnapshot(result,c8Model(model),firmwareVersion(model));
+    return new ReadSnapshot(result,c8Model(model),firmwareVersion(model),le(model,4));
    }catch(IOException e){
     last=e;log(l,"ПОПЫТКА "+attempt+" ЗАВЕРШИЛАСЬ ОШИБКОЙ: "+e.getClass().getSimpleName()+": "+e.getMessage());
     if(attempt<attempts&&System.nanoTime()<operationDeadline){

@@ -300,6 +300,7 @@ public class OutputWriteAudit{
  static void c8UsesSnapshotAddress(byte[] original,Path addressFixture)throws Exception{
   byte[] model=model();
   model[42]='C';
+  model[4]=1;
   require("KonturAudio C8".equals(Protocol.identificationModel(model)),"C8 identification fixture");
   byte[] before=original.clone();
   for(String line:Files.readAllLines(addressFixture)){
@@ -322,12 +323,18 @@ public class OutputWriteAudit{
   responses.reset();
   responses.write(model);responses.write(settingsResponse(before));responses.write(status());responses.write(new byte[]{1,11});
   Session rejected=new Session(responses.toByteArray());
-  sessions.add(rejected);sessions.add(new Session(model));sessions.add(new Session(settingsResponse(before)));
+  sessions.add(rejected);
   try{
    Protocol.applyC8Changes(sessions::remove,before,ch->{ch.mute(8,true);ch.gain(8,-5);},null);
    throw new AssertionError("C8 write with wrong ACK was accepted");
-  }catch(IOException expected){
+  }catch(Protocol.C8WriteFailure expected){
    require(rejected.isClosed()&&rejected.output.size()==159&&sessions.isEmpty(),"C8 must stop after the first rejected packet");
+   responses.reset();
+   responses.write(model);responses.write(settingsResponse(before));responses.write(status());
+   Session verifyOnly=new Session(responses.toByteArray());
+   Protocol.C8Recovery result=Protocol.recoverC8(()->verifyOnly,expected,true,null,()->false);
+   require(Arrays.equals(result.observed,before)&&!result.complete&&result.remaining!=null,"missing ACK needs explicit retry");
+   require(verifyOnly.output.size()==127,"a sent payload must not be repeated automatically");
   }
   byte[] selected=before.clone();
   int slot=Protocol.activeSlot(before)==2?3:2;
@@ -376,6 +383,40 @@ public class OutputWriteAudit{
    require(Arrays.equals(before,live.apply(unmute)),"fast C8 next edit");
   }
   require(fast.output.size()==127+64,"fast C8 must send two edits without rereading settings");
+
+  responses.reset();
+  responses.write(model);responses.write(settingsResponse(before));responses.write(status());
+  responses.write(new byte[]{1,1});responses.write(status());
+  Session noSecondReady=new Session(responses.toByteArray());
+  byte[] firstFilter=OutputControl.filter(before,8,true,true,350,OutputControl.BESSEL,4);
+  byte[] onlyFirst=before.clone();
+  OutputControl.applyFilter(onlyFirst,firstFilter);
+  try(Protocol.LiveChannels live=new Protocol.LiveChannels(()->noSecondReady,null,true)){
+   Protocol.ChannelChanges filters=live.edit();
+   filters.filter(8,true,true,350,OutputControl.BESSEL,4);
+   filters.filter(8,false,true,3000,OutputControl.BUTTERWORTH,4);
+   try{live.apply(filters);throw new AssertionError("second filter accepted without READY");}
+   catch(Protocol.WriteNotSent error){
+    require(Arrays.equals(error.expected,onlyFirst),"reconnect snapshot must include only the acknowledged first filter");
+    require(noSecondReady.isClosed(),"partial C8 session must close");
+    byte[] secondFilter=OutputControl.filter(onlyFirst,8,false,true,3000,OutputControl.BUTTERWORTH,4);
+    byte[] both=onlyFirst.clone();
+    OutputControl.applyFilter(both,secondFilter);
+    responses.reset();
+    responses.write(model);responses.write(settingsResponse(onlyFirst));responses.write(status());
+    responses.write(new byte[]{1,1});responses.write(settingsResponse(both));
+    Session reconnect=new Session(responses.toByteArray());
+    Protocol.C8Recovery recovered=Protocol.recoverC8(()->reconnect,error,true,null,()->false);
+    require(Arrays.equals(recovered.observed,both)&&recovered.complete,"C8 did not finish the pending filter");
+    byte[] continued=reconnect.output.toByteArray();
+    require(Arrays.equals(secondFilter,Arrays.copyOfRange(continued,159,298))&&continued[299]==0x41,
+     "C8 must only send the missing filter and then read back");
+   }
+  }
+  byte[] writes=noSecondReady.output.toByteArray();
+  int poll=127+32+139;
+  require(writes.length==poll+32+32,"second payload must not be sent");
+  require(writes[poll+1]==0x24&&writes[poll+33]==0x28,"status poll must separate the filter headers");
  }
 
  static void assertUnsafePresetNeverActivates(byte[] before,byte[] identity)throws Exception{

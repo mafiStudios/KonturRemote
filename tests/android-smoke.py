@@ -349,4 +349,3 @@ if __name__ == '__main__':
         screenshot(output, 'failure')
         (output / 'failure.xml').write_bytes(ET.tostring(hierarchy(), encoding='utf-8'))
         raise
-

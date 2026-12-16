@@ -1018,9 +1018,11 @@ final class ChannelPanel extends LinearLayout {
  private void write(Operation operation,FastEdit fast){
   if(!editable()||busy)return;
   busy=true;
-  if(page!=Page.CHANNELS)showFeedback("Отправка…");
+  showFeedback("Отправляется…");
   apply.write(this,snapshot,operation,fast);
  }
+
+ void showReconnecting(){showFeedback("Восстанавливаю связь…");}
 
  void showResult(byte[] actual,boolean verified)throws IOException{
   channels=Snapshot.channels(actual);snapshot=actual;
@@ -1040,11 +1042,10 @@ final class ChannelPanel extends LinearLayout {
   boolean unsent=dirty;
   channels=Snapshot.channels(actual);snapshot=actual;
   busy=false;stale=false;dirty=false;leaveAfterWrite=false;
+  retry=null;retryButton.setVisibility(GONE);
   if(page==Page.CHANNELS)updateChannelRows();
-  else{
-   render(scroll.getScrollY());
-   if(pending!=null){retry=pending;retryButton.setVisibility(VISIBLE);}
-  }
+  else render(scroll.getScrollY());
+  if(pending!=null){retry=pending;retryButton.setVisibility(VISIBLE);}
   showFeedback(unsent?message+" Последние правки нужно ввести снова.":message);
  }
 
