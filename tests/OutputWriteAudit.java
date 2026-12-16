@@ -358,6 +358,24 @@ public class OutputWriteAudit{
   require(names.length==10&&names[0].equals("Preset 1")&&names[9].isEmpty(),"C8 preset names");
   byte[] listed=listing.output.toByteArray();
   require(listed.length==66&&listed[33]==0x43&&listed[64]==1&&listed[65]==1,"C8 block list handshake");
+  responses.reset();
+  responses.write(model);responses.write(1);responses.write(presetBlock);
+  Session readyListing=new Session(responses.toByteArray());
+  require(Arrays.equals(names,Protocol.readC8PresetNames(()->readyListing,null)),"C8 READY list names");
+  require(Arrays.equals(listed,readyListing.output.toByteArray()),"C8 READY list handshake");
+  responses.reset();
+  responses.write(model);responses.write(settingsResponse(before));responses.write(status());
+  responses.write(new byte[]{1,10,1,10});
+  Session fast=new Session(responses.toByteArray());
+  try(Protocol.LiveChannels live=new Protocol.LiveChannels(()->fast,null,true)){
+   Protocol.ChannelChanges muteEdit=live.edit();
+   muteEdit.mute(8,true);
+   require(Arrays.equals(after,live.apply(muteEdit)),"fast C8 Mute");
+   Protocol.ChannelChanges unmute=live.edit();
+   unmute.mute(8,false);
+   require(Arrays.equals(before,live.apply(unmute)),"fast C8 next edit");
+  }
+  require(fast.output.size()==127+64,"fast C8 must send two edits without rereading settings");
  }
 
  static void assertUnsafePresetNeverActivates(byte[] before,byte[] identity)throws Exception{

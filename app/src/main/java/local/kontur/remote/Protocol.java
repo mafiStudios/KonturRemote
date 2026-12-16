@@ -70,6 +70,11 @@ public final class Protocol {
   while(end<62&&info[end]!=0)end++;
   return new String(info,30,end-30,StandardCharsets.US_ASCII);
  }
+ static String firmwareVersion(byte[] info){
+  if(info.length!=128)return "";
+  long device=le(info,16),revision=le(info,8);
+  return device>=10000000&&device<=99999999&&revision<=65535?device+"_"+revision:"";
+ }
  private static boolean c8Model(byte[] info){return identificationModel(info).equals("KonturAudio C8");}
  private static byte[] identify(Socket socket,Log l,long operationDeadline,int timeoutMs,boolean allowC8)throws IOException{
   DataInputStream in=new DataInputStream(socket.getInputStream());OutputStream out=socket.getOutputStream();
@@ -80,7 +85,7 @@ public final class Protocol {
   log(l,"Идентификация: получено 128 байт");
   if(c8Model(info)){
    if(!allowC8)throw new IOException("C8 распознан. Доступно чтение.");
-   log(l,"Идентификация: C8, режим чтения");
+   log(l,"Идентификация: C8, версия ПО "+firmwareVersion(info));
    return info;
   }
   if(!identificationModel(info).equals("KonturAudio A8")){
@@ -93,7 +98,7 @@ public final class Protocol {
    }
    throw new IOException("Устройство ответило, но совместимость не подтверждена. Ответ: "+hex(info));
   }
-  log(l,"Идентификация: устройство Контур распознано");
+  log(l,"Идентификация: устройство Контур распознано · версия ПО "+firmwareVersion(info));
   return info;
  }
  private static int blockNumber(byte[] b){return (b[4]&255)|((b[5]&255)<<8);}
@@ -220,8 +225,10 @@ public final class Protocol {
  static final class WriteSession implements AutoCloseable {
   final Socket socket; final byte[] snapshot; final DataInputStream input; final OutputStream output;
   final boolean c8;
-  WriteSession(Socket socket,byte[] snapshot,boolean c8)throws IOException{
-   this.socket=socket;this.snapshot=snapshot;this.c8=c8;input=new DataInputStream(socket.getInputStream());output=socket.getOutputStream();
+  final String firmware;
+  WriteSession(Socket socket,byte[] snapshot,boolean c8,String firmware)throws IOException{
+   this.socket=socket;this.snapshot=snapshot;this.c8=c8;this.firmware=firmware;
+   input=new DataInputStream(socket.getInputStream());output=socket.getOutputStream();
   }
   @Override public void close()throws IOException{socket.close();}
  }
@@ -255,7 +262,7 @@ public final class Protocol {
    send(out,frame(0x24,METER_REQUEST));
    byte[] status=readFor(in,socket,108,5000,deadline,"контрольный статус 0x24 перед записью");check(status);
    log(logger,"Контрольный статус: 108 байт, CRC OK");
-   return new WriteSession(socket,before,c8);
+   return new WriteSession(socket,before,c8,firmwareVersion(model));
   }catch(IOException|RuntimeException error){try{socket.close();}catch(IOException ignored){}throw error;}
  }
 
@@ -275,6 +282,7 @@ public final class Protocol {
   }
 
   boolean isC8(){return link.c8;}
+  String firmware(){return link.firmware;}
 
   byte[] snapshot()throws IOException{
    requireOpen();
@@ -312,11 +320,10 @@ public final class Protocol {
 
   byte[] apply(ChannelChanges changes,WriteCancelled cancelled)throws IOException{
    requireOpen();
-   if(link.c8)throw new IOException("Для записи в C8 требуется проверка снимка");
    if(changes.base!=confirmed)throw new IOException("Настройки изменились после подготовки команды");
    if(changes.packets.isEmpty())return snapshot();
    try{
-    Snapshot.requireWritableMap(confirmed,false);
+    Snapshot.requireWritableMap(confirmed,link.c8);
     for(ChannelPacket packet:changes.packets){
      checkWriteCancelled(cancelled);
      if(packet.header!=null){
@@ -1406,7 +1413,8 @@ private static void requireOnlyRange(byte[] before,byte[] after,int offset,int s
  static final class ReadSnapshot {
   final byte[] data;
   final boolean c8;
-  ReadSnapshot(byte[] data,boolean c8){this.data=data;this.c8=c8;}
+  final String firmware;
+  ReadSnapshot(byte[] data,boolean c8,String firmware){this.data=data;this.c8=c8;this.firmware=firmware;}
  }
  static ReadSnapshot downloadForDisplay(Connect connect,Log log)throws IOException{
   return downloadSnapshot(connect,log,IDENTIFY_TIMEOUT_MS,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,
@@ -1433,7 +1441,7 @@ private static void requireOnlyRange(byte[] before,byte[] after,int offset,int s
      result=settings(s,model,l,operationDeadline,headerTimeoutMs,blockTimeoutMs,settingsTotalTimeoutMs);
     }
     log(l,"ЧТЕНИЕ НАСТРОЕК УСПЕШНО: "+result.length+" байт; SHA-256 "+hash(result));
-    return new ReadSnapshot(result,c8Model(model));
+    return new ReadSnapshot(result,c8Model(model),firmwareVersion(model));
    }catch(IOException e){
     last=e;log(l,"ПОПЫТКА "+attempt+" ЗАВЕРШИЛАСЬ ОШИБКОЙ: "+e.getClass().getSimpleName()+": "+e.getMessage());
     if(attempt<attempts&&System.nanoTime()<operationDeadline){
@@ -1469,12 +1477,22 @@ private static void requireOnlyRange(byte[] before,byte[] after,int offset,int s
   long deadline=deadlineAfter(PRESET_READY_TIMEOUT_MS+PRESET_DATA_TIMEOUT_MS);
   int dataSize=10*32;
   send(out,frame(0x43,new byte[0]));
-  byte[] header=readFor(in,socket,4,PRESET_READY_TIMEOUT_MS,deadline,"заголовок списка пресетов C8");
-  if(le(header,0)!=dataSize)throw new IOException("Неизвестный размер списка пресетов C8");
+  byte[] first=readFor(in,socket,1,PRESET_READY_TIMEOUT_MS,deadline,"первый байт списка пресетов C8");
+  log(logger,"C8: первый байт списка пресетов 0x"+hex(first));
+  if(first[0]==2){
+   send(out,frame(0x43,new byte[0]));
+   first=readFor(in,socket,1,PRESET_READY_TIMEOUT_MS,deadline,"повтор готовности списка пресетов C8");
+   log(logger,"C8: ответ на повтор запроса пресетов 0x"+hex(first));
+  }
+  if(first[0]!=1){
+   if((first[0]&255)!=(dataSize&255))throw new IOException("Неизвестный ответ списка пресетов C8: "+hex(first));
+   byte[] tail=readFor(in,socket,3,PRESET_READY_TIMEOUT_MS,deadline,"остаток заголовка списка пресетов C8");
+   if(le(new byte[]{first[0],tail[0],tail[1],tail[2]},0)!=dataSize)throw new IOException("Неизвестный размер списка пресетов C8");
+  }
   ack(out);
   byte[] block=readFor(in,socket,dataSize+6,PRESET_DATA_TIMEOUT_MS,deadline,"блок списка пресетов C8");
   check(block);
-  if(block[4]!=0||block[5]!=0)throw new IOException("Ожидался блок списка пресетов C8 с номером 0");
+  if(first[0]!=1&&(block[4]!=0||block[5]!=0))throw new IOException("Ожидался блок списка пресетов C8 с номером 0");
   String[] names=new String[10];
   for(int i=0;i<names.length;i++)names[i]=Snapshot.name(block,6+i*32,32);
   ack(out);

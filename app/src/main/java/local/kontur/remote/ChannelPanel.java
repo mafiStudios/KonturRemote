@@ -1022,11 +1022,12 @@ final class ChannelPanel extends LinearLayout {
   apply.write(this,snapshot,operation,fast);
  }
 
- void showResult(byte[] actual)throws IOException{
+ void showResult(byte[] actual,boolean verified)throws IOException{
   channels=Snapshot.channels(actual);snapshot=actual;
   busy=false;stale=false;
-  if(page==Page.CHANNELS){updateChannelRows();if(c8)showFeedback("Изменения подтверждены повторным чтением");return;}
-  if(dirty)flushSoon();else{showFeedback("Изменения применены");finishNavigation();}
+  String feedback=verified||demo?"Изменения применены":"Процессор принял команду";
+  if(page==Page.CHANNELS){updateChannelRows();if(c8)showFeedback(feedback);return;}
+  if(dirty)flushSoon();else{showFeedback(feedback);finishNavigation();}
  }
 
  void showFailure(String message){
