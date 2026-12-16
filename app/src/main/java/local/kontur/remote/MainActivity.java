@@ -26,6 +26,7 @@ public class MainActivity extends Activity {
  private static final int SAVE=41, ORIGINAL=42, COMPARE=43, OPEN_BIN=46, SAVE_LOG=47, SAVE_KAPA=48, OPEN_PRESET=49, SAVE_PRESET_BACKUP=50, OPEN_KAPA_BATCH=51;
  private static final int SAVE_FULL_LOG=52;
  private String ip,firmware="";
+ private long deviceSerial;
  private ExchangeTrace exchangeTrace;
  private FriendlyUi.Colors colors;
  private interface DeviceTarget {Protocol.Connect connect(boolean meters)throws IOException;}
@@ -57,7 +58,7 @@ public class MainActivity extends Activity {
  private interface MeterUpdates {void update(Protocol.MeterReading sample);}
  private MeterMonitor monitor;
  private boolean foreground=true, channelWrite;
- private Button showLevels;
+ private Button showLevels,showVolume;
  private Button read,demoMode,disconnectButton,save,original,compareFile,showSettings,showPresets;
  private volatile boolean disconnecting;
  private boolean writeUnconfirmed;
@@ -84,6 +85,7 @@ public class MainActivity extends Activity {
   final boolean c8Connected;
   final boolean writableLayout;
   final String firmware;
+  final long serial;
   final String[] presets;
   final DemoDevice demo;
   final InetAddress address;
@@ -93,6 +95,7 @@ public class MainActivity extends Activity {
    c8Connected=activity.c8Connected;
    writableLayout=activity.writableLayout;
    firmware=activity.firmware;
+   serial=activity.deviceSerial;
    settings=activity.settings;presets=activity.presetNames;demo=activity.demo;address=activity.settingsAddress;
    journal=activity.journalText();mixerMemory=new HashMap<>(activity.mixerMemory);
   }
@@ -191,6 +194,7 @@ public class MainActivity extends Activity {
   pair.topMargin=dp(10);
   homeActions.addView(secondary,pair);
   showLevels=homeButton("Уровни сигнала",false);
+  showVolume=homeButton("Громкость",false);
   showPresets=homeButton("Пресеты",false);
   showPresets.setContentDescription("Пресеты: сохранённые настройки звука");
   LinearLayout.LayoutParams left=new LinearLayout.LayoutParams(0,-1,1);
@@ -198,10 +202,12 @@ public class MainActivity extends Activity {
   secondary.addView(showLevels,left);
   LinearLayout.LayoutParams right=new LinearLayout.LayoutParams(0,-1,1);
   right.setMarginStart(dp(6));
-  secondary.addView(showPresets,right);
-  for(Button action:new Button[]{showSettings,showLevels,showPresets})action.setEnabled(false);
+  secondary.addView(showVolume,right);
+  addHomeAction(homeActions,showPresets);
+  for(Button action:new Button[]{showSettings,showLevels,showVolume,showPresets})action.setEnabled(false);
   showSettings.setOnClickListener(v->showSettings());
   showLevels.setOnClickListener(v->showLevels());
+  showVolume.setOnClickListener(v->{if(settings!=null)showSnapshot(settings,"Громкость",viewTarget(),true);});
   showPresets.setOnClickListener(v->showPresets());
 
   // These actions appear in the overflow menu and keep their enabled state during I/O.
@@ -222,6 +228,7 @@ public class MainActivity extends Activity {
    c8Connected=previous.c8Connected;
    writableLayout=previous.writableLayout;
    firmware=previous.firmware;
+   deviceSerial=previous.serial;
    settings=previous.settings;presetNames=previous.presets;demo=previous.demo;settingsAddress=previous.address;
    journal.append(previous.journal);
    mixerMemory.putAll(previous.mixerMemory);
@@ -547,6 +554,10 @@ public class MainActivity extends Activity {
  }
 
  private void showSnapshot(byte[] snapshot,String title,DeviceTarget target){
+  showSnapshot(snapshot,title,target,false);
+ }
+
+ private void showSnapshot(byte[] snapshot,String title,DeviceTarget target,boolean volume){
   try{
    boolean c8=target!=null&&c8Connected;
    Snapshot.Channel[] channels=Snapshot.channels(snapshot);
@@ -558,6 +569,8 @@ public class MainActivity extends Activity {
    ChannelPanel panel=new ChannelPanel(this,snapshot,channels,apply,screen::dismiss,demo!=null&&target!=null,
     c8?"Каналы C8":title,mixerMemory,
     demo!=null?"demo":settingsAddress==null?"offline":settingsAddress.getHostAddress(),tabletMode(),c8);
+   if(volume)panel.openVolume(demo!=null?"demo-volume":(c8?"c8":"a8")+"-volume-"+deviceSerial,
+    demo!=null?"demo":deviceSerial==0?null:firmware);
    screen.setOnKeyListener((dialog,key,event)->key==android.view.KeyEvent.KEYCODE_BACK
     &&event.getAction()==android.view.KeyEvent.ACTION_UP&&panel.backToChannels());
    layout.addView(panel,new LinearLayout.LayoutParams(-1,0,1));
@@ -620,12 +633,12 @@ public class MainActivity extends Activity {
 
  private final class MeterMonitor {
    private final android.app.Dialog screen;
-  private final ScheduledFuture<?> ticks;
+  private volatile ScheduledFuture<?> ticks;
   private final DeviceTarget target;
   private final MeterUpdates updates;
    private final boolean simulated;
   private Protocol.MeterSession session;
-  private long nextAttempt;
+  private long pollInterval=350;
   private volatile boolean paused,stopped;
   private boolean unavailable;
   private int consecutiveFailures;
@@ -634,11 +647,17 @@ public class MainActivity extends Activity {
    MeterMonitor(android.app.Dialog screen,DeviceTarget target,MeterUpdates updates){
     this.screen=screen;this.target=target;this.updates=updates;
     simulated=demo!=null;
-   ticks=deviceWorker.scheduleWithFixedDelay(this::poll,0,350,TimeUnit.MILLISECONDS);
+   schedulePoll(0);
+  }
+
+  private void schedulePoll(long delay){
+   if(!stopped&&!closing)ticks=deviceWorker.schedule(this::poll,delay,TimeUnit.MILLISECONDS);
   }
 
   private void poll(){
-   if(paused||stopped||android.os.SystemClock.elapsedRealtime()<nextAttempt)return;
+   if(stopped)return;
+   if(paused){schedulePoll(350);return;}
+   long started=android.os.SystemClock.elapsedRealtime();
    try{
     Protocol.MeterReading reading;
     if(live!=null&&liveTarget==target)reading=live.poll();
@@ -650,6 +669,9 @@ public class MainActivity extends Activity {
     consecutiveFailures=0;
      receivedSample=true;
     publish(reading);
+    long elapsed=android.os.SystemClock.elapsedRealtime()-started;
+    pollInterval=simulated?350:Math.max(pollInterval/2,Math.max(50,Math.min(1200,2*elapsed)));
+    schedulePoll(Math.max(0,pollInterval-elapsed));
    }catch(IOException|RuntimeException error){
     if(liveTarget==target)closeLive();
     disconnect();
@@ -661,7 +683,8 @@ public class MainActivity extends Activity {
       });
       return;
      }
-    nextAttempt=android.os.SystemClock.elapsedRealtime()+(receivedSample?350:1800);
+    pollInterval=700;
+    schedulePoll(receivedSample?700:1800);
     if(!unavailable){
      unavailable=true;
      publish(null);
@@ -698,7 +721,8 @@ public class MainActivity extends Activity {
   void stop(){
    if(stopped)return;
    stopped=true;
-   ticks.cancel(false);
+   ScheduledFuture<?> scheduled=ticks;
+   if(scheduled!=null)scheduled.cancel(false);
    deviceWorker.execute(this::disconnect);
   }
  }
@@ -1309,7 +1333,7 @@ public class MainActivity extends Activity {
  private void setPresetControls(boolean enabled){
   firmwareLabel.setText("Контур "+(c8Connected?"C8":"A8")+" · ПО "+firmware);
   firmwareLabel.setVisibility(firmware.isEmpty()||demo!=null?View.GONE:View.VISIBLE);
-  read.setEnabled(enabled);demoMode.setEnabled(enabled);showSettings.setEnabled(enabled);showLevels.setEnabled(enabled);
+  read.setEnabled(enabled);demoMode.setEnabled(enabled);showSettings.setEnabled(enabled);showLevels.setEnabled(enabled);showVolume.setEnabled(enabled);
   showPresets.setEnabled(enabled&&canWrite()&&presetNames!=null);save.setEnabled(enabled);compareFile.setEnabled(enabled&&!c8Connected);
    if(enabled&&!canWrite())status.setText(writesBlocked?"Запись остановлена · подключись снова"
     :"Только чтение · запись для этой карты адресов не проверена");
@@ -1498,7 +1522,7 @@ public class MainActivity extends Activity {
      final String[] c8Names=readNames;
      runOnUiThread(()->{
       if(closing)return;
-      c8Connected=true;writableLayout=allowWrites;settings=result;settingsAddress=target;c8Target=device;presetNames=c8Names;firmware=observed.firmware;
+      c8Connected=true;writableLayout=allowWrites;settings=result;settingsAddress=target;c8Target=device;presetNames=c8Names;firmware=observed.firmware;deviceSerial=observed.serial;
       connecting.setVisibility(View.GONE);status.setText("C8 подключён · настройки считаны");setPresetControls(true);
      });
      return;
@@ -1525,7 +1549,7 @@ public class MainActivity extends Activity {
     final boolean presetResult=presetsAvailable;
     final boolean backupAvailable=initial!=null;
     final String[] presetResultNames=names;
-    runOnUiThread(()->{if(closing)return;writableLayout=allowWrites;settings=result;settingsAddress=target;settingsTarget=device;presetNames=presetResultNames;firmware=observed.firmware;connecting.setVisibility(View.GONE);status.setText(presetResult?"Настройки считаны. Можно менять звук.":"Каналы доступны. Список пресетов не считан.");original.setEnabled(backupAvailable);setPresetControls(true);});
+    runOnUiThread(()->{if(closing)return;writableLayout=allowWrites;settings=result;settingsAddress=target;settingsTarget=device;presetNames=presetResultNames;firmware=observed.firmware;deviceSerial=observed.serial;connecting.setVisibility(View.GONE);status.setText(presetResult?"Настройки считаны. Можно менять звук.":"Каналы доступны. Список пресетов не считан.");original.setEnabled(backupAvailable);setPresetControls(true);});
     line("========== ИТОГ: ЧТЕНИЕ НАСТРОЕК УСПЕШНО ==========");
    }catch(Exception e){
      closeLive();

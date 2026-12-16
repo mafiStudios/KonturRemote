@@ -35,7 +35,7 @@ final class ChannelPanel extends LinearLayout {
  private interface Edit {byte[] write(Protocol.Connect connect,byte[] before,Protocol.Log log)throws IOException;}
 
  private enum Page {
-  CHANNELS("Kontur Remote"), MIXER("Микшер"), SETTINGS("Настройка"), COMPRESSOR("Компрессор");
+  CHANNELS("Kontur Remote"), MIXER("Микшер"), SETTINGS("Настройка"), COMPRESSOR("Компрессор"), VOLUME("Громкость");
   final String label;
   Page(String label){this.label=label;}
  }
@@ -67,6 +67,10 @@ final class ChannelPanel extends LinearLayout {
  private final TextView[] channelNames=new TextView[18];
  private Button digitalSource;
  private final int[] listPositions=new int[2];
+ private static final int OUTPUTS_MASK=((1<<18)-1)^((1<<8)-1);
+ private final int[] volumeOffsets=new int[2];
+ private String volumeKey,muteFirmware;
+ private Runnable volumeConfirmed;
  private byte[] snapshot;
  private Snapshot.Channel[] channels;
  private Protocol.MeterReading sample;
@@ -175,6 +179,7 @@ final class ChannelPanel extends LinearLayout {
  }
 
  boolean backToChannels(){
+  if(page==Page.VOLUME)return busy;
   if(page==Page.CHANNELS)return busy;
   requestFocus();
   leaveAfterWrite=true;
@@ -198,13 +203,15 @@ final class ChannelPanel extends LinearLayout {
   page=next;dirty=false;showFeedback("");render(0);
  }
 
+ void openVolume(String key,String firmware){volumeKey=key;muteFirmware=firmware;page=Page.VOLUME;render(0);}
+
  private void render(int position){
   retry=null;retryButton.setVisibility(GONE);
   cancelSubmit();
   requestFocus();
   boolean list=page==Page.CHANNELS;
   title.setText(list?listTitle:page.label);
-  subtitle.setText(list?(demo?"Демо":""):channelLabel(index)+" · "+name(index)+(demo?" · Демо":""));
+  subtitle.setText(list||page==Page.VOLUME?(demo?"Демо":""):channelLabel(index)+" · "+name(index)+(demo?" · Демо":""));
   subtitle.setVisibility(subtitle.length()==0?GONE:VISIBLE);
   groups.setVisibility(list?VISIBLE:GONE);
   sizeHeader();
@@ -216,18 +223,140 @@ final class ChannelPanel extends LinearLayout {
    case MIXER:showMixer();break;
    case SETTINGS:showSettings();break;
    case COMPRESSOR:showCompressor();break;
+   case VOLUME:showVolumeControls();break;
   }
   positionGraph();
   scroll.post(()->scroll.scrollTo(0,position));
  }
 
+ private void showVolumeControls(){
+  LinearLayout[] columns=wide?twoColumns(body):null;
+  LinearLayout controls=card(wide?columns[0]:body);
+  LinearLayout levelCard=card(wide?columns[1]:body);
+  int subwoofer=linkPreferences.getInt(volumeKey+"-subwoofer",0)&OUTPUTS_MASK;
+  volumeFader(controls,"Общая громкость",0,OUTPUTS_MASK);
+  volumeFader(controls,"Громкость сабвуфера",1,subwoofer);
+  Button select=button("Выходы сабвуфера",false);
+  addSpaced(controls,select,-1,controlSize(),8);
+  select.setEnabled(editable());
+  select.setOnClickListener(v->chooseSubwoofer(subwoofer));
+  boolean restore=linkPreferences.contains(globalMuteKey());
+  Button mute=button(restore?"Снять глобальный Mute":"Глобальный Mute",restore);
+  addSpaced(controls,mute,-1,controlSize(),8);
+  mute.setEnabled(editable()&&muteFirmware!=null);
+  mute.setOnClickListener(v->toggleGlobalMute(restore));
+  levelCard.addView(label("Уровни выходов",16,colors.ink,true));
+  for(int channel=8;channel<channels.length;channel++){
+   TextView name=label(channelLabel(channel)+" · "+name(channel),13,colors.ink,false);
+   addSpaced(levelCard,name,-1,-2,5);
+   Meter meter=new Meter(getContext(),activeColors());
+   meters[channel]=meter;
+   levelCard.addView(meter,new LayoutParams(-1,dp(22)));
+   meter.show(sample,channel);
+  }
+ }
+
+ private void volumeFader(LinearLayout host,String title,int fader,int mask){
+  TextView value=label(title,15,colors.ink,true);
+  addSpaced(host,value,-1,-2,8);
+  int minimum=-160, maximum=60;
+  boolean canShift=false, withinRange=true;
+  for(int channel=8;channel<channels.length;channel++){
+   double gain=channels[channel].gainDb;
+   if((mask&(1<<channel))==0||!Double.isFinite(gain))continue;
+   canShift=true;
+   withinRange&=gain>=-40.0001&&gain<=15.0001;
+   minimum=Math.max(minimum,volumeOffsets[fader]+Math.min(0,(int)Math.ceil((-40-gain)*4-0.0001)));
+   maximum=Math.min(maximum,volumeOffsets[fader]+Math.max(0,(int)Math.floor((15-gain)*4+0.0001)));
+  }
+  final int floor=minimum,ceiling=maximum;
+  SeekBar slider=new SeekBar(getContext());
+  slider.setContentDescription(title);
+  slider.setMax(ceiling-floor);
+  slider.setProgress(volumeOffsets[fader]-floor);
+  slider.setEnabled(editable()&&canShift&&withinRange&&ceiling>floor);
+  host.addView(slider,new LayoutParams(-1,controlSize()));
+  value.setText(mask==0?title+" · выбери выходы"
+   :!withinRange?title+" · усиление выхода вне диапазона":volumeLabel(title,volumeOffsets[fader]));
+  slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+   public void onStartTrackingTouch(SeekBar bar){}
+   public void onProgressChanged(SeekBar bar,int progress,boolean user){
+    if(user)value.setText(volumeLabel(title,floor+progress));
+   }
+   public void onStopTrackingTouch(SeekBar bar){
+    int next=floor+bar.getProgress(),delta=next-volumeOffsets[fader];
+    if(busy||!editable()||delta==0){bar.setProgress(volumeOffsets[fader]-floor);return;}
+    Snapshot.Channel[] initial=channels;
+    volumeConfirmed=()->volumeOffsets[fader]=next;
+    write(null,edits->{
+     for(int channel=8;channel<initial.length;channel++){
+      double gain=initial[channel].gainDb;
+      if((mask&(1<<channel))!=0&&Double.isFinite(gain))
+       edits.gain(channel,Math.max(-40,Math.min(15,gain+delta/4.0)));
+     }
+    });
+   }
+  });
+ }
+
+ private String volumeLabel(String title,int offset){
+  return String.format(Locale.getDefault(),"%s · %+.2f дБ",title,offset/4.0);
+ }
+
+ private void chooseSubwoofer(int mask){
+  if(busy||!editable())return;
+  CharSequence[] labels=new CharSequence[channels.length-8];
+  boolean[] checked=new boolean[labels.length];
+  for(int i=0;i<labels.length;i++){
+   labels[i]=channelLabel(i+8)+" · "+name(i+8);
+   checked[i]=(mask&(1<<(i+8)))!=0;
+  }
+  new AlertDialog.Builder(getContext()).setTitle("Выходы сабвуфера")
+   .setMultiChoiceItems(labels,checked,(dialog,i,value)->checked[i]=value)
+   .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",(dialog,which)->{
+    int selected=0;
+    for(int i=0;i<checked.length;i++)if(checked[i])selected|=1<<(i+8);
+    linkPreferences.edit().putInt(volumeKey+"-subwoofer",selected).apply();
+    volumeOffsets[1]=0;
+    render(scroll.getScrollY());
+   }).show();
+ }
+
+ private String globalMuteKey(){
+  return volumeKey+"-global-mute-"+muteFirmware+"-"+Protocol.activeSlot(snapshot);
+ }
+
+ private void toggleGlobalMute(boolean restore){
+  if(busy||!editable())return;
+  String key=globalMuteKey();
+  int previous=linkPreferences.getInt(key,0);
+  if(!restore){
+   for(int channel=8;channel<channels.length;channel++)
+    if(channels[channel].isMuted())previous|=1<<channel;
+   if(!linkPreferences.edit().putInt(key,previous).commit()){
+    showFeedback("Не удалось сохранить состояния Mute");return;
+   }
+  }
+  int mask=restore?previous:OUTPUTS_MASK;
+  volumeConfirmed=restore?()->linkPreferences.edit().remove(key).apply():null;
+  write(null,edits->{
+   for(int channel=8;channel<channels.length;channel++)edits.mute(channel,(mask&(1<<channel))!=0);
+  });
+ }
+
  private void showChannels(){
+  groups.setPadding(dp(12),0,dp(12),dp(group==1?14:8));
   style(inputs,group==0);style(outputs,group==1);
   inputs.setSelected(group==0);outputs.setSelected(group==1);
   while(groups.getChildCount()>2)groups.removeViewAt(2);
   if(apply!=null){
    LinearLayout tools=groups;
-   if(!wide){tools=row();addSpaced(body,tools,-1,-2,0);}
+   if(!wide){
+    tools=row();
+    LayoutParams toolbarSize=new LayoutParams(-1,-2);
+    toolbarSize.bottomMargin=dp(12);
+    body.addView(tools,toolbarSize);
+   }
    action(tools,"Синхронизация",false,wide?1.45f:1).setOnClickListener(v->{if(editable())showLinks();});
    if(group==1)action(tools,"Группы усиления",false,wide?1.45f:1).setOnClickListener(v->{if(editable())showGainGroups();});
   }
@@ -1028,6 +1157,11 @@ final class ChannelPanel extends LinearLayout {
   channels=Snapshot.channels(actual);snapshot=actual;
   busy=false;stale=false;
   String feedback=verified||demo?"Изменения применены":"Процессор принял команду";
+  if(page==Page.VOLUME){
+   if(volumeConfirmed!=null)volumeConfirmed.run();
+   volumeConfirmed=null;
+   render(scroll.getScrollY());showFeedback(feedback);return;
+  }
   if(page==Page.CHANNELS){updateChannelRows();if(c8)showFeedback(feedback);return;}
   if(dirty)flushSoon();else{showFeedback(feedback);finishNavigation();}
  }
@@ -1043,6 +1177,7 @@ final class ChannelPanel extends LinearLayout {
   channels=Snapshot.channels(actual);snapshot=actual;
   busy=false;stale=false;dirty=false;leaveAfterWrite=false;
   retry=null;retryButton.setVisibility(GONE);
+  if(page==Page.VOLUME&&pending==null){volumeConfirmed=null;java.util.Arrays.fill(volumeOffsets,0);}
   if(page==Page.CHANNELS)updateChannelRows();
   else render(scroll.getScrollY());
   if(pending!=null){retry=pending;retryButton.setVisibility(VISIBLE);}

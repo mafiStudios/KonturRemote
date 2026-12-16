@@ -1313,6 +1313,12 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   double threshold=Math.round((20+(raw-COMPRESSOR_REFERENCE)/0.999)*100.0)/100.0;
   double ratio=data.getDouble(start+COMPRESSOR_RATIO);
   int knee=Snapshot.u(snapshot,start+COMPRESSOR_KNEE);
+  if(raw==0.0){
+   // KADSP shows 20 dBu for the factory threshold and preserves its wire value
+   // when only the ratio or knee is edited.
+   threshold=20;
+   if(ratio==1.0&&knee==100)knee=20;
+  }
   CompressorSettings result=new CompressorSettings(threshold,ratio,knee);
   if(!Double.isFinite(raw)||!validCompressor(result)||data.getDouble(start+231)!=1.0)return null;
   for(int point=0;point<COMPRESSOR_POINTS;point++){

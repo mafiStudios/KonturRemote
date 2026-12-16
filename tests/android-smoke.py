@@ -157,6 +157,14 @@ def run(directory):
     find('Подключи Контур')
     screenshot(directory, '01-home-light')
     tap('Попробовать демо · без процессора')
+    tap('Громкость')
+    find('Общая громкость', 'content-desc')
+    find('Выходы сабвуфера')
+    tap('Глобальный Mute')
+    find('Снять глобальный Mute')
+    tap('Снять глобальный Mute')
+    find('Глобальный Mute')
+    tap('Назад', 'content-desc')
     tap('Настроить каналы  ›')
 
     audible = 'Вход 1. Звук включён. Отключить звук'
