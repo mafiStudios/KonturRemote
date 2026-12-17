@@ -156,9 +156,29 @@ def run(directory):
     appearance('Светлое')
     find('Подключи Контур')
     screenshot(directory, '01-home-light')
+    tap('Громкость')
+    find('Включить управление музыкой')
+    find('Подключиться')
+    tap('Вернуться на главный экран', 'content-desc')
+    tools_menu()
+    tap('Запускать с плеера')
+    adb('shell', 'am', 'force-stop', 'local.kontur.remote')
+    adb('shell', 'am', 'start', '-W', '-n', 'local.kontur.remote/.MainActivity')
+    find('Включить управление музыкой')
+    tap('Вернуться на главный экран', 'content-desc')
+    tools_menu()
+    tap('Запускать с плеера')
     tap('Попробовать демо · без процессора')
     tap('Громкость')
     find('Общая громкость', 'content-desc')
+    find('Сабвуфер', 'content-desc')
+    find('Night Drive')
+    tap('Следующий трек', 'content-desc')
+    find('Blue Hour')
+    tap('Пауза', 'content-desc')
+    find('Играть', 'content-desc')
+    tap('Играть', 'content-desc')
+    find('Пауза', 'content-desc')
     find('Выходы сабвуфера')
     tap('Глобальный Mute')
     find('Снять глобальный Mute')
@@ -169,6 +189,16 @@ def run(directory):
 
     audible = 'Вход 1. Звук включён. Отключить звук'
     muted = 'Вход 1. Звук выключен. Включить звук'
+    x1, _, x2, y2 = rectangle(find(audible, 'content-desc'))
+    quick_tap = f'input tap {(x1 + x2) // 2} {y2 - 5}'
+    adb('shell', ' && '.join([quick_tap] * 4))
+    screen = hierarchy()
+    states = {node.get('content-desc') for node in screen.iter('node') if bounds(node)}
+    assert audible in states or muted in states, states
+    assert not any(node.get('text') == 'Отправляется…' for node in screen.iter('node'))
+    if muted in states:
+        tap(muted, 'content-desc')
+        find(audible, 'content-desc')
     for _ in range(2):
         tap(audible, 'content-desc')
         find(muted, 'content-desc')

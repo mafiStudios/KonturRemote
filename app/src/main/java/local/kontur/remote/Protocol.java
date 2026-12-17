@@ -1071,6 +1071,11 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
  }
 
  static byte[] applyC8Changes(Connect connect,byte[] displayed,PrepareChanges prepare,File backupDir,Log logger,WriteCancelled cancelled)throws IOException{
+  return applyC8Changes(connect,displayed,prepare,backupDir,logger,cancelled,-1,null);
+ }
+
+ static byte[] applyC8Changes(Connect connect,byte[] displayed,PrepareChanges prepare,File backupDir,Log logger,
+                              WriteCancelled cancelled,long serial,String firmware)throws IOException{
   Snapshot.channels(displayed);
   ChannelChanges changes=new ChannelChanges(displayed);
   prepare.prepare(changes);
@@ -1079,6 +1084,8 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   checkWriteCancelled(cancelled);
   try(WriteSession session=openChannelSession(connect,logger,IDENTIFY_TIMEOUT_MS,SETTINGS_HEADER_TIMEOUT_MS,
     SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS,DOWNLOAD_TOTAL_TIMEOUT_MS,true)){
+   if(serial>=0&&(serial!=session.serial||!session.firmware.equals(firmware)))
+    throw new IOException("Подключён другой процессор или изменилась прошивка. Подключись снова.");
    Snapshot.requireWritableMap(session.snapshot,true);
    long deadline=deadlineAfter(DOWNLOAD_TOTAL_TIMEOUT_MS);
    if(!Arrays.equals(session.snapshot,displayed))throw new IOException("Настройки изменились. Подключись снова.");
