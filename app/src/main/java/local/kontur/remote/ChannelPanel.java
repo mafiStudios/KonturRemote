@@ -67,6 +67,11 @@ final class ChannelPanel extends LinearLayout {
  private final TextView[] channelNames=new TextView[18];
  private Button digitalSource;
  private final int[] listPositions=new int[2];
+ private Runnable returnToLevels;
+
+ void setReturnToLevels(Runnable action){returnToLevels=action;}
+ private final android.util.SparseIntArray selectedBands=new android.util.SparseIntArray();
+ private final android.util.SparseIntArray stripOffsets=new android.util.SparseIntArray();
  private static final int OUTPUTS_MASK=((1<<18)-1)^((1<<8)-1);
  private static final int NO_VOLUME_REQUEST=Integer.MIN_VALUE;
  private final int[] volumeOffsets=new int[2];
@@ -121,6 +126,7 @@ final class ChannelPanel extends LinearLayout {
   heading.addView(this.title);
   subtitle=label("",13,colors.muted,true);
   subtitle.setGravity(Gravity.CENTER);
+  subtitle.setOnClickListener(v->chooseChannel());
   heading.addView(subtitle);
   header.addView(heading,new LayoutParams(0,-2,1));
   headerSpacer=new View(context);
@@ -204,13 +210,34 @@ final class ChannelPanel extends LinearLayout {
  }
 
  private void returnToList(){
+  if(returnToLevels!=null){returnToLevels.run();return;}
   page=Page.CHANNELS;dirty=false;showFeedback("");render(listPositions[group]);
  }
 
  private void open(int channel,Page next){
   if(busy)return;
-  listPositions[group]=scroll.getScrollY();index=channel;bandIndex=0;bandScrollX=0;
+  if(page==Page.CHANNELS)listPositions[group]=scroll.getScrollY();
+  index=channel;
+  bandIndex=selectedBands.get(channel);bandScrollX=stripOffsets.get(channel);
   page=next;dirty=false;showFeedback("");render(0);
+ }
+
+ private void chooseChannel(){
+  if(page!=Page.SETTINGS&&page!=Page.MIXER&&page!=Page.COMPRESSOR)return;
+  requestFocus();
+  if(busy||dirty){showFeedback("Дождись отправки изменений");return;}
+  final int first=group==0?0:8;
+  int end=group==0?8:channels.length;
+  java.util.ArrayList<String> labels=new java.util.ArrayList<>();
+  java.util.ArrayList<Integer> indices=new java.util.ArrayList<>();
+  for(int i=first;i<end;i++){
+   if(page==Page.COMPRESSOR&&!OutputControl.supported(i))continue;
+   labels.add(channelLabel(i)+" · "+name(i));indices.add(i);
+  }
+  new AlertDialog.Builder(getContext()).setTitle("Перейти к каналу")
+   .setSingleChoiceItems(labels.toArray(new String[0]),indices.indexOf(index),(dialog,which)->{
+    dialog.dismiss();if(!busy&&!dirty)open(indices.get(which),page);
+   }).setNegativeButton("Отмена",null).show();
  }
 
  void openVolume(String key,String firmware){
@@ -222,6 +249,9 @@ final class ChannelPanel extends LinearLayout {
  static final class Location{
   private final Page page;
   private final int group,index,band,bandScroll,scroll;
+  Location(int channel){
+   page=Page.SETTINGS;group=channel<8?0:1;index=channel;band=0;bandScroll=0;scroll=0;
+  }
   private Location(ChannelPanel panel){
    page=panel.page;group=panel.group;index=panel.index;band=panel.bandIndex;
    bandScroll=panel.bandScrollX;scroll=panel.scroll.getScrollY();
@@ -258,6 +288,9 @@ final class ChannelPanel extends LinearLayout {
   title.setText(list?listTitle:page.label);
   subtitle.setText(list||page==Page.VOLUME?(demo?"Демо":""):channelLabel(index)+" · "+name(index)+(demo?" · Демо":""));
   subtitle.setVisibility(subtitle.length()==0?GONE:VISIBLE);
+  boolean canChoose=!list&&page!=Page.VOLUME;
+  subtitle.setClickable(canChoose);
+  if(canChoose)subtitle.append("  ▾");
   groups.setVisibility(list?VISIBLE:GONE);
   sizeHeader();
   body.removeAllViews();graphPane.removeAllViews();graphCard=null;channelControls=null;
@@ -885,11 +918,17 @@ final class ChannelPanel extends LinearLayout {
   Numeric[] values=new Numeric[3];
   if(bands.length>0){
    LinearLayout eq=card(body);
-   eq.addView(label("Эквалайзер · "+bands.length+" полос",16,colors.ink,true));
+   TextView bandHeading=label("",16,colors.ink,true);
+   eq.addView(bandHeading);
    HorizontalScrollView strip=new HorizontalScrollView(getContext());
    strip.setHorizontalScrollBarEnabled(true);strip.setContentDescription("Полосы эквалайзера. Листай вправо");
    LinearLayout keys=row();strip.addView(keys);addSpaced(eq,strip,-1,-2,8);
-   strip.setOnScrollChangeListener((v,x,y,oldX,oldY)->bandScrollX=x);
+   final int stripChannel=index;
+   strip.setOnScrollChangeListener((v,x,y,oldX,oldY)->{
+    if(v.isAttachedToWindow()&&index==stripChannel){
+     bandScrollX=x;stripOffsets.put(stripChannel,x);
+    }
+   });
    int remembered=bandScrollX;strip.post(()->strip.scrollTo(remembered,0));
    LinearLayout bandActions=row();addSpaced(eq,bandActions,-1,-2,8);
    Button type=action(bandActions,"",false,1),bypass=action(bandActions,"",true,1.35f);
@@ -918,13 +957,17 @@ final class ChannelPanel extends LinearLayout {
    List<Button> selectors=new ArrayList<>();
    Runnable bindBand=()->{
     BandDraft draft=drafts[bandIndex];
-    boolean allowed=editable()&&Snapshot.supportsLivePeq(channel,bands[bandIndex]);
+    boolean allowed=editable()&&draft.type!=null&&Snapshot.supportsLivePeq(channel,bands[bandIndex]);
+    bandHeading.setText("Эквалайзер · полоса "+(bandIndex+1)+" из "+bands.length+" · "+draft.fields[0]+" Гц");
     for(int f=0;f<3;f++)values[f].setText(draft.fields[f]);
     values[0].allow(allowed);values[1].allow(allowed&&draft.type.usesQuality());values[2].allow(allowed&&draft.type.usesGain());
     for(int b=0;b<selectors.size();b++){
      Button selector=selectors.get(b);
      boolean active=b==bandIndex;
      selector.setSelected(active);style(selector,active);
+     selector.setAlpha(!active&&drafts[b].bypassed?0.65f:1f);
+     if(android.os.Build.VERSION.SDK_INT>=30)
+      selector.setStateDescription(drafts[b].bypassed?"Выключена":"Включена");
     }
     type.setText(draft.type==null?"Тип неизвестен":"Тип: "+draft.type.label+" ▾");type.setEnabled(allowed);
     phase.setVisibility(draft.type!=null&&!draft.type.usesGain()?VISIBLE:GONE);
@@ -949,7 +992,7 @@ final class ChannelPanel extends LinearLayout {
     Button key=button(Integer.toString(b+1),false);key.setContentDescription("Полоса "+(b+1)+" из "+bands.length);
     LayoutParams lp=new LayoutParams(wide?dp(30):controlSize(),controlSize());
     lp.setMarginEnd(dp(wide?3:8));keys.addView(key,lp);selectors.add(key);
-    key.setOnClickListener(v->{requestFocus();bandIndex=number;bindBand.run();});
+    key.setOnClickListener(v->{requestFocus();bandIndex=number;selectedBands.put(index,number);bindBand.run();});
    }
    if(bandIndex>=bands.length)bandIndex=0;
    bindBand.run();
@@ -1564,21 +1607,27 @@ final class ChannelPanel extends LinearLayout {
  }
 
  private static final class Meter extends View {
+  private final PeakHold hold=new PeakHold();
+  private int peak,lit;
+  private static final int count=27;
   private final FriendlyUi.Colors colors;
   private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
   private final float scale;
   private double db=Double.NaN;
   Meter(Context context,FriendlyUi.Colors colors){super(context);this.colors=colors;scale=context.getResources().getDisplayMetrics().density;setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);}
-  void show(Protocol.MeterReading sample,int index){db=sample==null?Double.NaN:sample.levels[index];invalidate();}
+  void show(Protocol.MeterReading sample,int index){
+   db=sample==null?Double.NaN:sample.levels[index];
+   lit=Double.isFinite(db)?(int)Math.round(count*Math.max(0,Math.min(1,(db+60)/84))):0;
+   peak=hold.update(lit,Double.isNaN(db),android.os.SystemClock.elapsedRealtime());
+   invalidate();
+  }
   private String reading(){return Double.isNaN(db)?"—":Double.isFinite(db)?format(db,1)+" dBu":"−∞ dBu";}
   @Override protected void onDraw(Canvas canvas){
    super.onDraw(canvas);
-   int count=27;
    float right=getWidth()-Math.min(72*scale,0.53f*getWidth()),segment=right/count,gap=Math.min(2*scale,segment/3),y=getHeight()/2f;
    if(right<=0)return;
-   int lit=Double.isFinite(db)?(int)Math.round(count*Math.max(0,Math.min(1,(db+60)/84))):0;
    for(int i=0;i<count;i++){
-    paint.setColor(i<lit?(i>24?0xffef9852:FriendlyUi.SKY):colors.track);
+    paint.setColor(i<lit||i==peak-1?(i>24?0xffef9852:FriendlyUi.SKY):colors.track);
     canvas.drawRoundRect(i*segment,y-3.5f*scale,(i+1)*segment-gap,y+3.5f*scale,1.5f*scale,1.5f*scale,paint);
    }
    paint.setColor(colors.muted);paint.setTextSize(11*scale);paint.setTextAlign(Paint.Align.RIGHT);

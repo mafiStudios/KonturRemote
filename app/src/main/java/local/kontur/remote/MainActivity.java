@@ -25,6 +25,60 @@ import static local.kontur.remote.FriendlyUi.*;
 public class MainActivity extends Activity {
  private static final int SAVE=41, ORIGINAL=42, COMPARE=43, OPEN_BIN=46, SAVE_LOG=47, SAVE_KAPA=48, OPEN_PRESET=49, SAVE_PRESET_BACKUP=50, OPEN_KAPA_BATCH=51;
  private static final int SAVE_FULL_LOG=52;
+ private static final int SAVE_RULES=53, LOAD_RULES=54;
+ private String rulesTarget;
+
+ private String rulesProfile(){
+  return demo==null&&settings!=null&&deviceSerial>0?channelProfile(c8Connected,deviceSerial):null;
+ }
+ private String rulesVolumeKey(){return (c8Connected?"c8":"a8")+"-volume-"+deviceSerial;}
+
+ private void chooseRulesFile(){
+  String profile=rulesProfile();
+  if(profile==null)return;
+  new android.app.AlertDialog.Builder(this).setTitle("Группы, синхронизация и сабвуфер")
+   .setItems(new String[]{"Сохранить в файл","Загрузить из файла"},(dialog,which)->{
+    if(!profile.equals(rulesProfile()))return;
+    rulesTarget=profile;
+    if(which==0)createFile("text/plain","KonturRemote-"+profile.replace(':','-')+"-groups.txt",SAVE_RULES);
+    else startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+     .setType("text/*"),LOAD_RULES);
+   }).show();
+ }
+
+ private void transferRules(android.net.Uri uri,boolean save){
+  String target=rulesTarget;rulesTarget=null;
+  if(uri==null)return;
+  if(target==null||!target.equals(rulesProfile())){toast("Подключи нужный процессор и выбери файл снова");return;}
+  SharedPreferences prefs=getSharedPreferences("channel-links",MODE_PRIVATE);
+  String volume=rulesVolumeKey();
+  if(save){
+   String text="KonturRemote groups 1\n"+target+"\n"+prefs.getString(target,"0,0,0")+"\n"+prefs.getInt(volume+"-subwoofer",0)+"\n";
+   saveBytes(uri,text.getBytes(java.nio.charset.StandardCharsets.UTF_8),()->toast("Группы сохранены"));
+   return;
+  }
+  fileJob(()->{
+   try(InputStream in=getContentResolver().openInputStream(uri)){
+    if(in==null)throw new IOException("Не удалось открыть файл");
+    ByteArrayOutputStream bytes=new ByteArrayOutputStream();byte[] buffer=new byte[1024];
+    for(int n;(n=in.read(buffer))!=-1;){
+     if(bytes.size()+n>65536)throw new IOException("Файл групп слишком велик");
+     bytes.write(buffer,0,n);
+    }
+    return LocalRules.parse(bytes.toString("UTF-8"));
+   }
+  },rules->{
+   if(!target.equals(rulesProfile())){toast("Подключение изменилось");return;}
+   new android.app.AlertDialog.Builder(this).setTitle("Заменить локальные настройки?")
+    .setMessage("Из файла "+rules.source+" → "+target+". Будут заменены группы усиления, связи каналов и выбор выходов сабвуфера.")
+    .setNegativeButton("Отмена",null).setPositiveButton("Загрузить",(dialog,which)->{
+     if(!target.equals(rulesProfile())){toast("Подключение изменилось");return;}
+     prefs.edit().putString(target,rules.links).putInt(volume+"-subwoofer",rules.subwoofer)
+      .remove(volume+"-subwoofer-signature").apply();
+     toast(rules.subwoofer==0?"Группы загружены":"Группы загружены. Подтверди выходы сабвуфера на пульте");
+    }).show();
+  },this::fileError);
+ }
  private String ip,firmware="";
  private long deviceSerial;
  private ExchangeTrace exchangeTrace;
@@ -137,6 +191,7 @@ public class MainActivity extends Activity {
   catch(IOException error){line("Полный журнал недоступен: "+error.getMessage());}
   writesBlocked=getPreferences(MODE_PRIVATE).getBoolean(WRITE_BLOCKED,false);
   String interruptedWrite=getPreferences(MODE_PRIVATE).getString(PENDING_WRITE,"");
+  if(state!=null)rulesTarget=state.getString("rulesTarget");
   colors=FriendlyUi.colors(this);
   deviceWorker.setRemoveOnCancelPolicy(true);
   if(state!=null){logToSave=state.getString("logToSave");kapaToSave=state.getByteArray("kapaToSave");restoreSlot=state.getInt("restoreSlot",-1);backupToSave=state.getString("backupToSave");demoFileToSave=state.getBoolean("demoFileToSave");}
@@ -323,6 +378,48 @@ public class MainActivity extends Activity {
   }
  }
 
+ private android.content.SharedPreferences recentDevices(){
+  return getSharedPreferences("recent-processors",MODE_PRIVATE);
+ }
+
+ private void rememberDevice(boolean c8,long serial,InetAddress address){
+  if(serial<=0||demo!=null)return;
+  android.content.SharedPreferences prefs=recentDevices();
+  String key=channelProfile(c8,serial);
+  java.util.LinkedHashSet<String> keys=new java.util.LinkedHashSet<>();
+  keys.add(key);
+  android.content.SharedPreferences.Editor edit=prefs.edit();
+  for(String previous:prefs.getString("order","").split(",")){
+   if(previous.isEmpty()||keys.contains(previous))continue;
+   if(keys.size()<8)keys.add(previous);
+   else edit.remove(previous).remove(previous+"-alias");
+  }
+  edit.putString(key,address.getHostAddress()).putString("order",android.text.TextUtils.join(",",keys)).apply();
+ }
+
+ private void showRecentDevice(EditText address){
+  android.content.SharedPreferences prefs=recentDevices();
+  String[] keys=prefs.getString("order","").split(",");
+  String[] labels=new String[keys.length];
+  for(int i=0;i<keys.length;i++){
+   String id=keys[i].toUpperCase(java.util.Locale.ROOT).replace(":"," №");
+   String alias=prefs.getString(keys[i]+"-alias","");
+   labels[i]=(alias.isEmpty()?id:alias+" · "+id)+" · "+prefs.getString(keys[i],"");
+  }
+  new android.app.AlertDialog.Builder(this).setTitle("Недавние процессоры").setItems(labels,(list,i)->{
+   String key=keys[i],host=prefs.getString(key,"");
+   EditText alias=new EditText(this);
+   alias.setSingleLine(true);alias.setHint("Например, моя машина");
+   alias.setText(prefs.getString(key+"-alias",""));
+   alias.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(48)});
+   new android.app.AlertDialog.Builder(this).setTitle("Название на этом телефоне").setMessage(labels[i])
+    .setView(alias).setPositiveButton("Выбрать",(detail,which)->{
+     prefs.edit().putString(key+"-alias",alias.getText().toString().trim()).apply();
+     address.setText(host);
+    }).setNegativeButton("Отмена",null).show();
+  }).show();
+ }
+
  private void showAddress(){
   LinearLayout form=FriendlyUi.column(this);
   form.setPadding(dp(24),dp(8),dp(24),0);
@@ -333,6 +430,10 @@ public class MainActivity extends Activity {
   address.setContentDescription("IP-адрес процессора");
   address.setText(ip);
   form.addView(address);
+  if(!recentDevices().getString("order","").isEmpty()){
+   Button recent=homeButton("Недавние процессоры",false);
+   form.addView(recent);recent.setOnClickListener(v->showRecentDevice(address));
+  }
   android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle("Адрес процессора")
    .setView(form).setPositiveButton("Готово",null).setNegativeButton("Отмена",null).create();
   dialog.setOnShowListener(v->dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(button->{
@@ -389,7 +490,7 @@ public class MainActivity extends Activity {
  private void showTools(android.view.View anchor){
   PopupMenu menu=new PopupMenu(this,anchor);
   String[] labels={"Экспорт логов ZIP","Журнал диагностики","Адрес процессора","Оформление",
-    "Режим планшета","Полная проверка записи","Запускать с плеера","Держать экран включённым на пульте"};
+    "Режим планшета","Полная проверка записи","Запускать с плеера","Держать экран включённым на пульте","Перенос групп"};
   for(int i=0;i<labels.length;i++)menu.getMenu().add(0,i,i,labels[i]);
   menu.getMenu().findItem(0).setEnabled(exchangeTrace!=null);
   menu.getMenu().findItem(2).setEnabled(demo==null);
@@ -398,6 +499,7 @@ public class MainActivity extends Activity {
   menu.getMenu().findItem(5).setCheckable(true).setChecked(fullWriteVerification()).setEnabled(!channelWrite);
   menu.getMenu().findItem(6).setCheckable(true).setChecked(startWithPlayer());
   menu.getMenu().findItem(7).setCheckable(true).setChecked(playerStayAwake());
+  menu.getMenu().findItem(8).setEnabled(rulesProfile()!=null);
   menu.setOnMenuItemClickListener(item->{
    switch(item.getItemId()){
     case 0:createFile("application/zip","KonturRemote-diagnostics.zip",SAVE_FULL_LOG);break;
@@ -415,6 +517,7 @@ public class MainActivity extends Activity {
       toast("Не удалось сохранить экран запуска");
      break;
     case 7:getPreferences(MODE_PRIVATE).edit().putBoolean(PLAYER_STAY_AWAKE,!playerStayAwake()).apply();break;
+    case 8:chooseRulesFile();break;
     default:return false;
    }
    return true;
@@ -542,6 +645,7 @@ public class MainActivity extends Activity {
 
  @Override protected void onSaveInstanceState(Bundle state){
   super.onSaveInstanceState(state);
+  state.putString("rulesTarget",rulesTarget);
   state.putString("logToSave",logToSave);
   state.putByteArray("kapaToSave",kapaToSave);
   state.putInt("restoreSlot",restoreSlot);
@@ -685,6 +789,10 @@ public class MainActivity extends Activity {
  }
 
  private void showSnapshot(byte[] snapshot,String title,DeviceTarget target,boolean volume,ChannelPanel.Location place){
+  showSnapshot(snapshot,title,target,volume,place,-1);
+ }
+
+ private void showSnapshot(byte[] snapshot,String title,DeviceTarget target,boolean volume,ChannelPanel.Location place,int levelsPosition){
   try{
    boolean c8=target!=null&&c8Connected;
    Snapshot.Channel[] channels=Snapshot.channels(snapshot);
@@ -699,6 +807,9 @@ public class MainActivity extends Activity {
    if(volume)panel.openVolume(demo!=null?"demo-volume":(c8?"c8":"a8")+"-volume-"+deviceSerial,
     demo!=null?"demo":deviceSerial==0?null:firmware);
    else panel.restoreLocation(place);
+   if(levelsPosition>=0)panel.setReturnToLevels(()->{
+    screen.dismiss();if(viewTarget()==target)showLevels(levelsPosition);
+   });
    if(volume)volumeDialog=screen;
    screen.setOnKeyListener((dialog,key,event)->key==android.view.KeyEvent.KEYCODE_BACK
     &&event.getAction()==android.view.KeyEvent.ACTION_UP&&panel.backToChannels());
@@ -715,6 +826,10 @@ public class MainActivity extends Activity {
  private DeviceTarget viewTarget(){return c8Connected?c8Target:settingsTarget;}
 
  private void showLevels(){
+  showLevels(0);
+ }
+
+ private void showLevels(int position){
   DeviceTarget target=viewTarget();
   if(settings==null||target==null)return;
   try{
@@ -736,6 +851,14 @@ public class MainActivity extends Activity {
     String label=i<8?"IN "+(i+1):"OUT "+(i-7);
     if(!channels[i].name.isEmpty())label+=" · "+channels[i].name;
     SignalMeter bar=new SignalMeter(this,label,i>=8&&i<16);
+    final int channel=i;
+    bar.setContentDescription("Настроить "+label);
+    bar.setOnClickListener(v->{
+     if(settings==null||target!=viewTarget())return;
+     int offset=scroll.getScrollY();
+     screen.dismiss();
+     showSnapshot(settings,"Каналы",target,false,new ChannelPanel.Location(channel),offset);
+    });
     (i<8?inputs:outputs).addView(bar);
     bars[i]=bar;
    }
@@ -746,6 +869,7 @@ public class MainActivity extends Activity {
     state.setText(reading==null?"Нет свежих показаний":preview?"Тестовый сигнал · RMS, dBu":"Уровень RMS · dBu");
     for(int i=0;i<bars.length;i++)bars[i].update(reading,i);
    });
+   scroll.post(()->scroll.scrollTo(0,position));
   }catch(IOException error){
    Toast.makeText(this,"Не удалось открыть индикаторы: "+error.getMessage(),Toast.LENGTH_LONG).show();
   }
@@ -1264,6 +1388,11 @@ public class MainActivity extends Activity {
   fileJob(()->{
    byte[][] slots=readPresets(uri);
    if(slots.length!=PresetArchive.SLOT_COUNT)throw new IOException("Выбери KAPA с десятью пресетами");
+   for(int i=1;i<slots.length;i++){
+    if(i+1==Protocol.activeSlot(before))continue;
+    Snapshot.requireCompatiblePreset(before,slots[i]);
+    Snapshot.requireSafePreset(slots[i]);
+   }
    return slots;
   },slots->{
    if(settings!=before||presetNames==null){fileError(new IOException("Настройки изменились. Выбери файл ещё раз."));return;}
@@ -1362,13 +1491,22 @@ public class MainActivity extends Activity {
 
  private void confirmRestore(int slot,byte[] preset,byte[] before){
   boolean active=slot==0;
-  new android.app.AlertDialog.Builder(this).setTitle(active?"Применить файл к активным настройкам?":"Перезаписать слот "+slot+"?")
-   .setMessage(Snapshot.name(preset,2,32)+(active?"\nНастройки звука изменятся сразу. Прежние настройки будут сохранены в ASW."
+  final int channels;
+  try{
+   Snapshot.requireCompatiblePreset(before,preset);
+   Snapshot.requireSafePreset(preset);
+   channels=Snapshot.channels(preset).length;
+  }catch(IOException error){fileError(error);return;}
+  android.app.AlertDialog confirmation=new android.app.AlertDialog.Builder(this).setTitle(active?"Применить файл к активным настройкам?":"Перезаписать слот "+slot+"?")
+   .setMessage(Snapshot.name(preset,2,32)+" · каналов: "+channels+(active?"\nНастройки звука изменятся сразу. Прежние настройки будут сохранены в ASW."
     :"\nТекущее содержимое слота будет сохранено в резервную копию ASW."))
    .setNegativeButton("Отмена",null).setPositiveButton("Перезаписать",(dialog,which)->{
     if(settings==before)restorePreset(slot,preset);
     else fileError(new IOException("Настройки изменились. Выбери файл ещё раз."));
-   }).show();
+   }).setNeutralButton("Посмотреть",null).create();
+  confirmation.show();
+  confirmation.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->
+   showSnapshot(preset,"Предпросмотр файла",null));
  }
 
  private void restorePreset(int slot,byte[] preset){
@@ -1739,6 +1877,7 @@ public class MainActivity extends Activity {
      runOnUiThread(()->{
       if(!finishConnection(attempt))return;
       c8Connected=true;writableLayout=allowWrites;settings=result;settingsAddress=target;c8Target=device;presetNames=c8Names;firmware=observed.firmware;deviceSerial=observed.serial;
+      rememberDevice(true,deviceSerial,target);
       status.setText(c8Names==null?"C8 подключён · список пресетов не считан":"C8 подключён · настройки считаны");
       setPresetControls(true);showConnectedVolume();showReconnectedChannels();offerLinkMigration();
      });
@@ -1770,6 +1909,7 @@ public class MainActivity extends Activity {
      if(!finishConnection(attempt))return;
      writableLayout=allowWrites;settings=result;settingsAddress=target;settingsTarget=device;
      presetNames=presetResultNames;firmware=observed.firmware;deviceSerial=observed.serial;
+     rememberDevice(false,deviceSerial,target);
      status.setText(presetResult?"Настройки считаны. Можно менять звук.":"Каналы доступны. Список пресетов не считан.");
      original.setEnabled(backupAvailable);setPresetControls(true);showConnectedVolume();showReconnectedChannels();offerLinkMigration();
     });
@@ -1817,6 +1957,7 @@ public class MainActivity extends Activity {
  @Override protected void onActivityResult(int request,int result,Intent data){
   super.onActivityResult(request,result,data);
   android.net.Uri uri=result==RESULT_OK&&data!=null?data.getData():null;
+  if(request==SAVE_RULES||request==LOAD_RULES){transferRules(uri,request==SAVE_RULES);return;}
   if(request==OPEN_PRESET){
    int slot=restoreSlot;
    restoreSlot=-1;

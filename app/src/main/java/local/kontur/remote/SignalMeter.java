@@ -64,20 +64,22 @@ final class SignalMeter extends LinearLayout {
  private static final class Bar extends View {
   private static final int SEGMENTS=32;
   private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
-  private int filled;
+  private final PeakHold hold=new PeakHold();
+  private int filled,peak;
   private final int empty;
 
   Bar(Context context){super(context);empty=FriendlyUi.colors(context).track;}
   void setLevel(double level){
    int next=Double.isNaN(level)?0:(int)Math.ceil(SEGMENTS*Math.max(0,Math.min(1,(level+45)/63)));
-   if(filled!=next){filled=next;invalidate();}
+   int marker=hold.update(next,Double.isNaN(level),android.os.SystemClock.elapsedRealtime());
+   if(filled!=next||peak!=marker){filled=next;peak=marker;invalidate();}
   }
   @Override protected void onDraw(Canvas canvas){
    super.onDraw(canvas);
    float step=getWidth()/(float)SEGMENTS;
    float gap=Math.min(step*0.25f,2*getResources().getDisplayMetrics().density);
    for(int i=0;i<SEGMENTS;i++){
-    paint.setColor(i>=filled?empty:i>=28?0xffe65059:i>=23?0xffefa14f:SKY);
+    paint.setColor(i>=filled&&i!=peak-1?empty:i>=28?0xffe65059:i>=23?0xffefa14f:SKY);
     canvas.drawRoundRect(i*step,0,(i+1)*step-gap,getHeight(),gap,gap,paint);
    }
   }
