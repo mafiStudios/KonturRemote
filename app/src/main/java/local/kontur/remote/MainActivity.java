@@ -408,7 +408,10 @@ public class MainActivity extends Activity {
      getPreferences(MODE_PRIVATE).edit().putBoolean("fullWriteVerification",enabled).apply();
      toast(enabled?"Полная проверка записи включена":"Быстрый режим записи включён");
      break;
-    case 6:getPreferences(MODE_PRIVATE).edit().putBoolean(START_WITH_PLAYER,!startWithPlayer()).apply();break;
+    case 6:
+     if(!getPreferences(MODE_PRIVATE).edit().putBoolean(START_WITH_PLAYER,!startWithPlayer()).commit())
+      toast("Не удалось сохранить экран запуска");
+     break;
     case 7:getPreferences(MODE_PRIVATE).edit().putBoolean(PLAYER_STAY_AWAKE,!playerStayAwake()).apply();break;
     default:return false;
    }
