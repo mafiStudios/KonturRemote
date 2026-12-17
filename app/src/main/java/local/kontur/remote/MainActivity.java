@@ -284,7 +284,9 @@ public class MainActivity extends Activity {
   }else if(writesBlocked&&demo==null){
    status.setText("Запись заблокирована · проверь настройки в KADSP");
   }
-  if(interruptedWrite.isEmpty()&&(state==null?startWithPlayer():state.getBoolean("volumeOpen")))
+  boolean restorePlayer=retained instanceof LastSession&&state!=null
+   ?state.getBoolean("volumeOpen"):startWithPlayer();
+  if(interruptedWrite.isEmpty()&&restorePlayer)
    root.post(()->{if(!closing)openVolume();});
  }
 

@@ -162,6 +162,10 @@ def run(directory):
     tap('Вернуться на главный экран', 'content-desc')
     tools_menu()
     tap('Запускать с плеера')
+    preferences = ET.fromstring(adb('exec-out', 'run-as', 'local.kontur.remote',
+                                    'cat', 'shared_prefs/MainActivity.xml'))
+    startup = preferences.find("./boolean[@name='startWithPlayer']")
+    assert startup is not None and startup.get('value') == 'true', 'Player startup preference was not saved'
     adb('shell', 'am', 'force-stop', 'local.kontur.remote')
     adb('shell', 'am', 'start', '-W', '-n', 'local.kontur.remote/.MainActivity')
     find('Включить управление музыкой')
