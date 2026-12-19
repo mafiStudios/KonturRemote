@@ -8,6 +8,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      DIAGNOSTICS_APK: Kontur-Diagnostics-2.0
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v5
@@ -18,12 +20,15 @@ jobs:
         with:
           gradle-version: '8.9'
       - run: |
+          mkdir -p "$RUNNER_TEMP/diagnostics-tests"
+          javac -encoding UTF-8 -d "$RUNNER_TEMP/diagnostics-tests" diagnostics/src/main/java/local/kontur/diagnostics/Capture.java diagnostics/tests/CaptureReplay.java
+          java -cp "$RUNNER_TEMP/diagnostics-tests" local.kontur.diagnostics.CaptureReplay
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
           gradle :diagnostics:assembleDebug --stacktrace
-          cp diagnostics/build/outputs/apk/debug/diagnostics-debug.apk Kontur-Diagnostics-1.0.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify Kontur-Diagnostics-1.0.apk
+          cp diagnostics/build/outputs/apk/debug/diagnostics-debug.apk "$DIAGNOSTICS_APK.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$DIAGNOSTICS_APK.apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: Kontur-Diagnostics-1.0
-          path: Kontur-Diagnostics-1.0.apk
+          name: ${{ env.DIAGNOSTICS_APK }}
+          path: ${{ env.DIAGNOSTICS_APK }}.apk
           if-no-files-found: error

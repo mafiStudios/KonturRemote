@@ -7,6 +7,7 @@ import android.graphics.Typeface;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.Uri;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -18,6 +19,9 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.io.IOException;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.FileInputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -34,35 +38,39 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.zip.GZIPOutputStream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+import java.util.zip.ZipInputStream;
 
 public final class ReportActivity extends Activity {
  private final ExecutorService worker=Executors.newSingleThreadExecutor();
  private final List<String> lines=new ArrayList<>();
  private final List<String> packedLines=new ArrayList<>();
  private TextView heading, pageText, position;
- private static final int SAVE_REPORT=1;
+ private static final int SAVE_REPORT=1, SAVE_ARCHIVE=2;
  private Button previous, next, save, format;
  private boolean packed=true;
  private int page, rows=8;
  private String reportId="", report="";
+ private byte[] archive;
+ private String archiveName;
+ private String journalText="";
  private boolean disposed;
 
  @Override public void onCreate(Bundle state){
   super.onCreate(state);
   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
   getWindow().getDecorView().setSystemUiVisibility(5894);
-  if(state!=null&&state.getBoolean("reportVisible")){
+  if(state!=null&&state.getString("archiveName")!=null){
    reportId=state.getString("reportId","");
-   report=state.getString("report","");
+   archiveName=state.getString("archiveName");
    page=state.getInt("page");
    packed=state.getBoolean("packed",true);
-   ArrayList<String> savedLines=state.getStringArrayList("lines");
-   ArrayList<String> savedPacked=state.getStringArrayList("packedLines");
-   if(savedLines!=null)lines.addAll(savedLines);
-   if(savedPacked!=null)packedLines.addAll(savedPacked);
-   showReport();
+   if(restoreReport(state.getString("address","")))showReport();
+   else showSetup();
   }else showSetup();
  }
+ private String reportAddress="";
 
  private LinearLayout screen(){
   LinearLayout layout=new LinearLayout(this);
@@ -102,6 +110,9 @@ public final class ReportActivity extends Activity {
   }
   reportId=new SimpleDateFormat("dd.MM.yyyy HH:mm:ss",Locale.ROOT).format(new Date());
   report="";
+  archive=null;
+  archiveName=null;
+  packed=true;
   page=0;
   lines.clear();
   packedLines.clear();
@@ -112,16 +123,19 @@ public final class ReportActivity extends Activity {
    capture.collect(()->open(target));
    runOnUiThread(()->{
     if(disposed)return;
-    buildReport(address,capture);
+    buildReport(address,capture,true);
     render();
    });
   });
  }
 
- private void buildReport(String address,Capture capture){
+ private void buildReport(String address,Capture capture,boolean createArchive){
+  reportAddress=address;
   lines.clear();
+  packedLines.clear();
   lines.add("Контур · "+address+":7001");
   for(String entry:capture.journal.toString().split("\n")) lines.add(entry);
+  journalText=reportId+"\n"+TextUtils.join("\n",lines);
   lines.add("");
   lines.add("Размеры и SHA-256 исходных данных");
   for(Map.Entry<String,byte[]> file:capture.files.entrySet()){
@@ -133,6 +147,7 @@ public final class ReportActivity extends Activity {
   packedLines.addAll(lines);
   for(Map.Entry<String,byte[]> file:capture.files.entrySet()){
    byte[] data=file.getValue();
+   if(file.getKey().startsWith("exchange"))continue;
    lines.add("");
    lines.add(file.getKey()+" · "+data.length+" байт");
    for(int offset=0;offset<data.length;offset+=16){
@@ -144,6 +159,47 @@ public final class ReportActivity extends Activity {
   lines.add("КОНЕЦ ОТЧЁТА");
   packedLines.add("КОНЕЦ ОТЧЁТА");
   report=reportId+"\n"+TextUtils.join("\n",lines);
+  if(!createArchive)return;
+  try{
+   ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+   try(ZipOutputStream zip=new ZipOutputStream(bytes)){
+    zip.putNextEntry(new ZipEntry("journal.txt"));zip.write((reportId+"\n"+address+"\n"+capture.journal).getBytes(StandardCharsets.UTF_8));zip.closeEntry();
+    for(Map.Entry<String,byte[]> file:capture.files.entrySet()){
+     zip.putNextEntry(new ZipEntry(file.getKey()));zip.write(file.getValue());zip.closeEntry();
+    }
+   }
+   archive=bytes.toByteArray();
+   File file=File.createTempFile("Kontur-",".zip",getCacheDir());
+   try(FileOutputStream output=new FileOutputStream(file)){output.write(archive);}
+   archiveName=file.getName();
+  }catch(IOException error){archiveName=null;}
+ }
+
+ private boolean restoreReport(String address){
+  if(!DiagnosticsShareProvider.validName(archiveName))return false;
+  File file=new File(getCacheDir(),archiveName);
+  try(FileInputStream input=new FileInputStream(file)){
+   archive=readBytes(input);
+   Capture capture=new Capture();
+   try(ZipInputStream zip=new ZipInputStream(new java.io.ByteArrayInputStream(archive))){
+    for(ZipEntry entry;(entry=zip.getNextEntry())!=null;){
+     byte[] bytes=readBytes(zip);
+     if("journal.txt".equals(entry.getName())){
+      String[] parts=new String(bytes,StandardCharsets.UTF_8).split("\n",3);
+      if(parts.length==3)capture.journal.append(parts[2]);
+     }else capture.files.put(entry.getName(),bytes);
+    }
+   }
+   buildReport(address,capture,false);
+   return true;
+  }catch(IOException error){return false;}
+ }
+
+ private static byte[] readBytes(java.io.InputStream input)throws IOException{
+  ByteArrayOutputStream output=new ByteArrayOutputStream();
+  byte[] buffer=new byte[8192];
+  for(int n;(n=input.read(buffer))!=-1;)output.write(buffer,0,n);
+  return output.toByteArray();
  }
 
  private void appendPacked(String name,byte[] data){
@@ -187,9 +243,11 @@ public final class ReportActivity extends Activity {
   position.setGravity(Gravity.CENTER);
   footer.addView(position,new LinearLayout.LayoutParams(0,-2,1));
   next=addButton(footer,"Далее",()->{page++;render();});
-  save=addButton(footer,"Сохранить .txt",this::saveReport);
+  LinearLayout files=new LinearLayout(this);
+  layout.addView(files);
+  save=addButton(files,"Экспорт",this::exportMenu);
   format=addButton(footer,"HEX",()->{packed=!packed;page=0;render();});
-  addButton(footer,"Новый",()->{if(!report.isEmpty())showSetup();});
+  addButton(files,"Новый отчёт",()->{if(!report.isEmpty())showSetup();});
   render();
  }
 
@@ -214,10 +272,34 @@ public final class ReportActivity extends Activity {
   format.setText(packed?"HEX":"Компактно");
  }
 
- private void saveReport(){
+ private void exportMenu(){
+  List<String> options=new ArrayList<>();
+  if(archiveName!=null)options.add("Поделиться ZIP");
+  if(archive!=null)options.add("Сохранить ZIP с данными");
+  options.add("Сохранить TXT");
+  options.add("Скопировать журнал");
+  new android.app.AlertDialog.Builder(this).setTitle("Диагностика").setItems(options.toArray(new String[0]),(dialog,which)->{
+   String chosen=options.get(which);
+   if(chosen.equals("Поделиться ZIP")){
+    Uri uri=Uri.parse("content://"+getPackageName()+".exports/"+archiveName);
+    Intent send=new Intent(Intent.ACTION_SEND).setType("application/zip").putExtra(Intent.EXTRA_STREAM,uri);
+    send.setClipData(android.content.ClipData.newRawUri("Диагностика Контур",uri));
+    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    try{startActivity(Intent.createChooser(send,"Поделиться диагностикой"));}
+    catch(android.content.ActivityNotFoundException error){saveReport(true);}
+   }else if(chosen.startsWith("Скопировать")){
+    android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+    if(clipboard==null)return;
+    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Диагностика Контур",journalText));
+    android.widget.Toast.makeText(this,"Журнал скопирован",android.widget.Toast.LENGTH_SHORT).show();
+   }else saveReport(chosen.startsWith("Сохранить ZIP"));
+  }).show();
+ }
+
+ private void saveReport(boolean zip){
   Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-   .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"Kontur-"+new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.ROOT).format(new Date())+".txt");
-  try{startActivityForResult(intent,SAVE_REPORT);}
+   .setType(zip?"application/zip":"text/plain").putExtra(Intent.EXTRA_TITLE,"Kontur-"+new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.ROOT).format(new Date())+(zip?".zip":".txt"));
+  try{startActivityForResult(intent,zip?SAVE_ARCHIVE:SAVE_REPORT);}
   catch(android.content.ActivityNotFoundException error){
    android.widget.Toast.makeText(this,"На магнитоле нет выбора файла. Сфотографируйте страницы отчёта.",
     android.widget.Toast.LENGTH_LONG).show();
@@ -226,11 +308,12 @@ public final class ReportActivity extends Activity {
 
  @Override protected void onActivityResult(int request,int result,Intent data){
   super.onActivityResult(request,result,data);
-  if(request!=SAVE_REPORT||result!=RESULT_OK||data==null||data.getData()==null||report.isEmpty())return;
-  byte[] content=report.getBytes(StandardCharsets.UTF_8);
+  if((request!=SAVE_REPORT&&request!=SAVE_ARCHIVE)||result!=RESULT_OK||data==null||data.getData()==null||report.isEmpty())return;
+  byte[] content=request==SAVE_ARCHIVE?archive:report.getBytes(StandardCharsets.UTF_8);
+  if(content==null)return;
   worker.execute(()->{
    String message="Диагностика сохранена";
-   try(OutputStream stream=getContentResolver().openOutputStream(data.getData(),"wt")){
+   try(OutputStream stream=getContentResolver().openOutputStream(data.getData(),"w")){
     if(stream==null)throw new IOException("Файл не открыт");
     stream.write(content);
    }catch(IOException|RuntimeException error){message="Не удалось сохранить диагностику: "+error.getMessage();}
@@ -241,14 +324,12 @@ public final class ReportActivity extends Activity {
 
  @Override protected void onSaveInstanceState(Bundle state){
   super.onSaveInstanceState(state);
-  if(!report.isEmpty()){
-   state.putBoolean("reportVisible",true);
+  if(archiveName!=null){
+   state.putString("archiveName",archiveName);
+   state.putString("address",reportAddress);
    state.putString("reportId",reportId);
-   state.putString("report",report);
    state.putInt("page",page);
    state.putBoolean("packed",packed);
-   state.putStringArrayList("lines",new ArrayList<>(lines));
-   state.putStringArrayList("packedLines",new ArrayList<>(packedLines));
   }
  }
 

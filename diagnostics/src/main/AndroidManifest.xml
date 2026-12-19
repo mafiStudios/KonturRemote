@@ -3,8 +3,11 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <application android:label="Диагностика Контур" android:allowBackup="false"
         android:theme="@android:style/Theme.Material.NoActionBar">
+        <provider android:name=".DiagnosticsShareProvider"
+            android:authorities="${applicationId}.exports" android:exported="false"
+            android:grantUriPermissions="true"/>
         <activity android:name=".ReportActivity" android:exported="true"
-            android:screenOrientation="sensorLandscape">
+            android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
