@@ -59,6 +59,7 @@ final class ExchangeTrace {
     };
     return output;
    }
+   @Override public java.net.InetAddress getInetAddress(){return socket.getInetAddress();}
    @Override public void setSoTimeout(int millis)throws java.net.SocketException {socket.setSoTimeout(millis);}
    @Override public void close()throws IOException {socket.close();}
   };

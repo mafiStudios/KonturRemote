@@ -8,7 +8,21 @@ import java.nio.charset.StandardCharsets;
 
 public final class Protocol {
  public interface Log { void add(String text); }
- public interface Connect { Socket open() throws IOException; }
+ public interface Connect {
+  Socket open() throws IOException;
+  default void verifyIdentity(byte[] model)throws IOException{}
+ }
+
+ static Connect forDevice(Connect delegate,boolean c8,long serial,String firmware){
+  return new Connect(){
+   public Socket open()throws IOException{return delegate.open();}
+   public void verifyIdentity(byte[] model)throws IOException{
+    delegate.verifyIdentity(model);
+    if(c8Model(model)!=c8||le(model,4)!=serial||!firmwareVersion(model).equals(firmware))
+     throw new IOException("Подключён другой процессор или изменилась прошивка. Подключись снова.");
+   }
+  };
+ }
  interface WriteCancelled {boolean requested();}
  public static final int SIZE=15005, BLOCK=506;
  public static final int TCP_CONNECT_TIMEOUT_MS=5000;
@@ -24,7 +38,7 @@ public final class Protocol {
  private static final byte[] METER_REQUEST={0,0x43,3};
 
  public static byte[] frame(int cmd,byte[] payload){
-  if(cmd!=0x30&&cmd!=0x41&&cmd!=0x24&&cmd!=0x43)throw new IllegalArgumentException("Read only");
+  if(cmd!=0x30&&cmd!=0x41&&cmd!=0x24&&cmd!=0x25&&cmd!=0x43)throw new IllegalArgumentException("Read only");
   return commandFrame(cmd,payload);
  }
  private static byte[] commandFrame(int cmd,byte[] payload){
@@ -58,7 +72,7 @@ public final class Protocol {
   }
   return data;
  }
- private static byte[] readFor(DataInputStream in,Socket socket,int count,int timeoutMs,long operationDeadline,String stage)throws IOException{
+ static byte[] readFor(DataInputStream in,Socket socket,int count,int timeoutMs,long operationDeadline,String stage)throws IOException{
   return readBeforeDeadline(in,socket,count,earlier(deadlineAfter(timeoutMs),operationDeadline),stage);
  }
  private static byte[] identify(Socket socket,Log l,long operationDeadline,int timeoutMs)throws IOException{
@@ -76,6 +90,10 @@ public final class Protocol {
   return device>=10000000&&device<=99999999&&revision<=65535?device+"_"+revision:"";
  }
  private static boolean c8Model(byte[] info){return identificationModel(info).equals("KonturAudio C8");}
+ static final class PaDetected extends IOException {
+  final byte[] identity;
+  PaDetected(byte[] info){super("Обнаружен "+identificationModel(info));identity=info.clone();}
+ }
  private static byte[] identify(Socket socket,Log l,long operationDeadline,int timeoutMs,boolean allowC8)throws IOException{
   DataInputStream in=new DataInputStream(socket.getInputStream());OutputStream out=socket.getOutputStream();
   log(l,"Идентификация: отправка команды 0x30");
@@ -83,6 +101,8 @@ public final class Protocol {
   log(l,"Идентификация: команда 0x30 отправлена; ожидание 128 байт");
   byte[] info=readFor(in,socket,128,timeoutMs,operationDeadline,"ответ идентификации 0x30 (128 байт)");
   log(l,"Идентификация: получено 128 байт");
+  if(identificationModel(info).equals("Kontur Audio PA6")||identificationModel(info).equals("Kontur Audio PA8"))
+   throw new PaDetected(info);
   if(c8Model(info)){
    if(!allowC8)throw new IOException("C8 распознан. Доступно чтение.");
    log(l,"Идентификация: C8, версия ПО "+firmwareVersion(info));
@@ -289,6 +309,7 @@ public final class Protocol {
    long deadline=deadlineAfter(sessionTimeout);
    log(logger,"Подготовка сеанса записи: идентификация 0x30");
    byte[] model=identify(socket,logger,deadline,identifyTimeout,!Boolean.FALSE.equals(expectedC8));
+   connect.verifyIdentity(model);
    boolean c8=c8Model(model);
    if(expectedC8!=null&&c8!=expectedC8)throw new IOException("Подключён другой процессор");
    log(logger,"Подготовка сеанса записи: чтение актуального снимка 0x41");
@@ -886,6 +907,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
    send(session.output,header);
    if(readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность к записи имени пресета")[0]!=1)
     throw new IOException("Контур не готов принять имя пресета");
+   checkWriteCancelled(cancelled);
    send(session.output,packet);
    try{log(logger,"Имя пресета: ответ "+hex(readFor(session.input,session.socket,1,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,Long.MAX_VALUE,"ответ на запись имени пресета")));}
    catch(IOException error){log(logger,"Имя пресета: проверим результат повторным чтением");}
@@ -1525,6 +1547,7 @@ private static void requireOnlyRange(byte[] before,byte[] after,int offset,int s
     try(Socket s=connect.open()){
      log(l,"TCP: соединение для идентификации установлено");
      model=identify(s,l,operationDeadline,identifyTimeoutMs,allowC8);
+     connect.verifyIdentity(model);
     }
     log(l,"Этап 2/2: подключение для чтения настроек");
     byte[] result;

@@ -27,6 +27,8 @@ public class MainActivity extends Activity {
  private static final int SAVE_FULL_LOG=52;
  private static final int SAVE_RULES=53, LOAD_RULES=54;
  private String rulesTarget;
+ private DeviceTarget presetFileTarget;
+ private byte[] presetFileSnapshot;
 
  private String rulesProfile(){
   return demo==null&&settings!=null&&deviceSerial>0?channelProfile(c8Connected,deviceSerial):null;
@@ -780,6 +782,27 @@ public class MainActivity extends Activity {
   layout.addView(toolbar,new LinearLayout.LayoutParams(-1,-2));
  }
 
+ private android.app.Dialog paScreen;
+ private static final int SAVE_PA_ASW=55;
+ private byte[] paExport;
+ private void exportPa(byte[] asw){
+  paExport=asw;
+  try{createFile("application/octet-stream",(asw.length==17121?"PA8":"PA6")+"-preset.asw",SAVE_PA_ASW);}
+  catch(ActivityNotFoundException e){paExport=null;toast("Нет приложения для сохранения файла");}
+ }
+ private void showPaChannels(PaProtocol.State state,Protocol.Connect link){
+  LinearLayout layout=new LinearLayout(this);
+  android.app.Dialog screen=fullScreen(layout);
+  PaChannelPanel panel=new PaChannelPanel(this,state,tabletMode(),screen::dismiss,link,deviceWorker,this::exportPa);
+  screen.setCancelable(false);
+  layout.addView(panel,new LinearLayout.LayoutParams(-1,-1));
+  screen.setOnKeyListener((dialog,key,event)->key==android.view.KeyEvent.KEYCODE_BACK
+   &&event.getAction()==android.view.KeyEvent.ACTION_UP&&panel.back());
+  screen.setOnDismissListener(dialog->{if(paScreen==screen)paScreen=null;});
+  paScreen=screen;
+  showFullScreen(screen);
+ }
+
  private void showSnapshot(byte[] snapshot,String title,DeviceTarget target){
   showSnapshot(snapshot,title,target,false);
  }
@@ -1059,10 +1082,11 @@ public class MainActivity extends Activity {
       if(channelWriteCancelled(target))throw new IOException("Запись отменена");
       Protocol.Connect connect=target.connect(false);
       beginDeviceWrite("Запись параметра A8");
-      finishChannelWrite(panel,operation.write(()->{
+      Protocol.Connect checked=()->{
        if(channelWriteCancelled(target))throw new IOException("Запись отменена");
        return connect.open();
-      },this::line),active);
+      };
+      finishChannelWrite(panel,operation.write(preview?checked:Protocol.forDevice(checked,c8,serial,expectedFirmware),this::line),active);
      return;
     }
     if(!preview)requireChannelIdentity(c8,serial,expectedFirmware,session.isC8(),session.serial(),session.firmware());
@@ -1220,8 +1244,8 @@ public class MainActivity extends Activity {
   live=null;liveTarget=null;
  }
 
- private Protocol.LiveChannels preferredSession(DeviceTarget target){return preferredSession(target,false);}
- private Protocol.LiveChannels preferredSession(DeviceTarget target,boolean allowC8){
+ private Protocol.LiveChannels preferredSession(DeviceTarget target)throws IOException{return preferredSession(target,false);}
+ private Protocol.LiveChannels preferredSession(DeviceTarget target,boolean allowC8)throws Protocol.PaDetected{
   if(live!=null&&liveTarget==target)return live;
   closeLive();
   if(legacyTarget==target)return null;
@@ -1229,6 +1253,8 @@ public class MainActivity extends Activity {
    live=new Protocol.LiveChannels(target.connect(false),this::line,allowC8);
    liveTarget=target;
    return live;
+  }catch(Protocol.PaDetected pa){
+   throw pa;
   }catch(IOException error){
    closeLive();
    legacyTarget=target;
@@ -1251,9 +1277,14 @@ public class MainActivity extends Activity {
  }
 
  private Protocol.Connect exclusiveConnection(DeviceTarget target)throws IOException{
-  if(closing||disconnecting)throw new IOException("Сеанс завершён");
+  if(closing||disconnecting||target!=viewTarget())throw new IOException("Сеанс завершён");
   closeLive();
-  return target.connect(false);
+  Protocol.Connect connect=target.connect(false);
+  Protocol.Connect checked=()->{
+   if(closing||disconnecting||target!=viewTarget())throw new IOException("Сеанс завершён");
+   return connect.open();
+  };
+  return demo==null?Protocol.forDevice(checked,c8Connected,deviceSerial,firmware):checked;
  }
 
  private void channelError(ChannelPanel panel,Exception error){
@@ -1375,6 +1406,7 @@ public class MainActivity extends Activity {
  }
 
  private void pickArchive(){
+  presetFileTarget=viewTarget();presetFileSnapshot=settings;
   startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
    .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),OPEN_KAPA_BATCH);
  }
@@ -1440,13 +1472,13 @@ public class MainActivity extends Activity {
      final int progress=slot;
      current=slot;
      runOnUiThread(()->{if(!closing)status.setText("Проверка и запись слота "+progress+"…");});
-     Protocol.restorePreset(connect,displayed,slot,names[slot-1],slots[slot-1],backups,this::line,this::cancelWrite);
+     Protocol.restorePreset(connect,displayed,slot,names[slot-1],slots[slot-1],backups,this::line,()->channelWriteCancelled(target));
      confirmed.add(slot);
     }
     String[] updated=Protocol.presets(connect,this::line);
     completeDeviceWrite();
     runOnUiThread(()->{
-     if(closing)return;
+     if(closing||disconnecting||target!=viewTarget())return;
      presetNames=updated;
      setPresetControls(true);
      status.setText("Проверены слоты "+confirmed);
@@ -1455,7 +1487,7 @@ public class MainActivity extends Activity {
     int failed=current;
     line("Импорт KAPA: "+error.getMessage());
     runOnUiThread(()->{
-     if(closing)return;
+     if(closing||disconnecting||target!=viewTarget())return;
      stopWrites("Импорт остановлен на слоте "+failed+". Подтверждены "+(confirmed.isEmpty()?"ни одного":confirmed),error);
     });
    }
@@ -1463,11 +1495,17 @@ public class MainActivity extends Activity {
  }
 
  private void confirmActivation(int slot){
+  DeviceTarget target=viewTarget();
+  byte[] before=settings;
   new android.app.AlertDialog.Builder(this).setTitle("Активировать пресет "+slot+"?")
-   .setNegativeButton("Отмена",null).setPositiveButton("Активировать",(dialog,which)->switchPreset(slot)).show();
+   .setNegativeButton("Отмена",null).setPositiveButton("Активировать",(dialog,which)->{
+    if(target==viewTarget()&&before==settings)switchPreset(slot);
+    else toast("Настройки изменились. Выбери пресет снова.");
+   }).show();
  }
 
  private void pickPresetFile(int slot){
+  presetFileTarget=viewTarget();presetFileSnapshot=settings;
   restoreSlot=slot;
   startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
    .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),OPEN_PRESET);
@@ -1522,12 +1560,12 @@ public class MainActivity extends Activity {
    try{
     Protocol.Connect connect=exclusiveConnection(target);
     beginDeviceWrite("Запись пресета "+slot);
-    byte[] active=slot==0?Protocol.restoreActivePreset(connect,displayed,preset,backups,this::line,this::cancelWrite):displayed;
-    if(slot!=0)Protocol.restorePreset(connect,displayed,slot,previousName,preset,backups,this::line,this::cancelWrite);
+    byte[] active=slot==0?Protocol.restoreActivePreset(connect,displayed,preset,backups,this::line,()->channelWriteCancelled(target)):displayed;
+    if(slot!=0)Protocol.restorePreset(connect,displayed,slot,previousName,preset,backups,this::line,()->channelWriteCancelled(target));
     String[] updated=Protocol.presets(connect,this::line);
     completeDeviceWrite();
     runOnUiThread(()->{
-     if(closing)return;
+     if(closing||disconnecting||target!=viewTarget())return;
      presetNames=updated;
      settings=active;
      if(slot==0)mixerMemory.clear();
@@ -1537,7 +1575,7 @@ public class MainActivity extends Activity {
    }catch(IOException|RuntimeException error){
     line("Запись пресета: "+error.getMessage());
     runOnUiThread(()->{
-     if(closing)return;
+     if(closing||disconnecting||target!=viewTarget())return;
      stopWrites("Запись пресета не подтверждена",error);
     });
    }
@@ -1564,6 +1602,9 @@ public class MainActivity extends Activity {
  }
 
  private void showPresetRename(int slot){
+  DeviceTarget target=viewTarget();
+  byte[] before=settings;
+  String[] names=presetNames;
   EditText field=new EditText(this);
   field.setSingleLine(true);
   field.setText(presetNames[slot-1]);
@@ -1575,6 +1616,10 @@ public class MainActivity extends Activity {
    try{
     Protocol.presetNamePacket(name);
     dialog.dismiss();
+    if(target!=viewTarget()||before!=settings||names!=presetNames){
+     toast("Настройки изменились. Выбери пресет снова.");
+     return;
+    }
     changePresetName(slot,name);
    }catch(IllegalArgumentException error){
     field.setError(error.getMessage());
@@ -1594,10 +1639,10 @@ public class MainActivity extends Activity {
   deviceWorker.execute(()->{
    try{
     beginDeviceWrite("Переименование пресета "+slot);
-    String[] updated=Protocol.renamePreset(exclusiveConnection(target),displayed,names,slot,name,this::line,this::cancelWrite);
+    String[] updated=Protocol.renamePreset(exclusiveConnection(target),displayed,names,slot,name,this::line,()->channelWriteCancelled(target));
     completeDeviceWrite();
     runOnUiThread(()->{
-     if(closing)return;
+     if(closing||disconnecting||target!=viewTarget())return;
      presetNames=updated;
      setPresetControls(true);
      status.setText("Название пресета "+slot+" сохранено");
@@ -1605,7 +1650,7 @@ public class MainActivity extends Activity {
    }catch(IOException|RuntimeException error){
     line("Пресеты: "+error.getMessage());
     runOnUiThread(()->{
-     if(closing)return;
+     if(closing||disconnecting||target!=viewTarget())return;
      stopWrites("Переименование пресета не подтверждено",error);
     });
    }
@@ -1690,10 +1735,10 @@ public class MainActivity extends Activity {
   deviceWorker.execute(()->{
    try{
     beginDeviceWrite("Активация пресета "+slot);
-    byte[] result=Protocol.switchPreset(exclusiveConnection(target),displayed,slot,c8,this::line,this::cancelWrite);
+    byte[] result=Protocol.switchPreset(exclusiveConnection(target),displayed,slot,c8,this::line,()->channelWriteCancelled(target));
     completeDeviceWrite();
     runOnUiThread(()->{
-     if(closing)return;
+     if(closing||disconnecting||target!=viewTarget())return;
      settings=result;
      status.setText("Активен пресет "+slot);
      setPresetControls(true);
@@ -1701,7 +1746,7 @@ public class MainActivity extends Activity {
    }catch(IOException|RuntimeException error){
     line("Пресет: "+error.getMessage());
     runOnUiThread(()->{
-     if(closing)return;
+     if(closing||disconnecting||target!=viewTarget())return;
      stopWrites("Переключение пресета не подтверждено",error);
     });
    }
@@ -1735,11 +1780,11 @@ public class MainActivity extends Activity {
  }
  private Protocol.Connect connection(InetAddress target,boolean meters,ConnectionAttempt attempt)throws IOException{
     ConnectivityManager cm=(ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
-    final Network network=selectWifiNetwork(cm,target,meters);
-    if(!meters)line("Для соединений с DSP выбрана сеть "+network);
+    final Network network=target.isLoopbackAddress()?null:selectWifiNetwork(cm,target,meters);
+    if(!meters)line(network==null?"Локальное подключение":"Для соединений с DSP выбрана сеть "+network);
     return ()->{
      if(!meters)line("TCP: подключение к "+target.getHostAddress()+":7001");
-     Socket s=network.getSocketFactory().createSocket();
+     Socket s=network==null?new Socket():network.getSocketFactory().createSocket();
      try{
       if(attempt!=null)attempt.track(s);
       s.setTcpNoDelay(true);s.connect(new InetSocketAddress(target,7001),meters?700:Protocol.TCP_CONNECT_TIMEOUT_MS);
@@ -1845,7 +1890,22 @@ public class MainActivity extends Activity {
     runOnUiThread(()->{
      if(!closing&&connectingDevice==attempt){status.setText("Считываем настройки…");updateReconnect();}
     });
-    Protocol.LiveChannels session=preferredSession(device,true);
+    Protocol.LiveChannels session;
+    try{session=preferredSession(device,true);}
+    catch(Protocol.PaDetected pa){
+     if(connectingDevice!=attempt||closing)return;
+     line(pa.getMessage()+" · чтение настроек PA");
+     Protocol.Connect paLink=device.connect(false);
+     PaProtocol.State state=PaProtocol.download(paLink,pa.identity);
+     runOnUiThread(()->{
+      if(!finishConnection(attempt))return;
+      if(reconnectDialog!=null)reconnectDialog.dismiss();
+      status.setText(state.model+" · "+state.firmware+" · Снимок прочитан");
+      allowSessionChoice();updateReconnect();
+      showPaChannels(state,paLink);
+     });
+     return;
+    }
     if(connectingDevice!=attempt){closeLive();return;}
     Protocol.ReadSnapshot observed=session==null?Protocol.downloadForDisplay(device.connect(false),this::line)
      :new Protocol.ReadSnapshot(session.snapshot(),session.isC8(),session.firmware(),session.serial());
@@ -1957,6 +2017,17 @@ public class MainActivity extends Activity {
  @Override protected void onActivityResult(int request,int result,Intent data){
   super.onActivityResult(request,result,data);
   android.net.Uri uri=result==RESULT_OK&&data!=null?data.getData():null;
+  if(request==SAVE_PA_ASW){
+   byte[] asw=paExport;paExport=null;
+   if(uri!=null&&asw!=null)saveBytes(uri,asw,()->toast("Пресет ASW сохранён"));
+   else if(uri!=null)toast("Повторите экспорт пресета");
+   return;
+  }
+  if(request==OPEN_PRESET||request==OPEN_KAPA_BATCH){
+   boolean valid=presetFileTarget!=null&&presetFileTarget==viewTarget()&&presetFileSnapshot==settings;
+   presetFileTarget=null;presetFileSnapshot=null;
+   if(uri!=null&&!valid){restoreSlot=-1;toast("Сеанс изменился. Выбери файл повторно.");return;}
+  }
   if(request==SAVE_RULES||request==LOAD_RULES){transferRules(uri,request==SAVE_RULES);return;}
   if(request==OPEN_PRESET){
    int slot=restoreSlot;
@@ -2068,6 +2139,7 @@ public class MainActivity extends Activity {
  }
  @Override protected void onDestroy(){
   closing=true;
+  if(paScreen!=null)paScreen.dismiss();
   ConnectionAttempt attempt=connectingDevice;
   if(attempt!=null){connectingDevice=null;attempt.cancel();}
   if(monitor!=null){monitor.stop();monitor=null;}

@@ -98,7 +98,7 @@ final class OutputControl {
   return packet;
  }
 
- private static int[] filterCoefficients(double hz,boolean highPass,boolean enabled,int family,int order,int stage){
+ static int[] filterCoefficients(double hz,boolean highPass,boolean enabled,int family,int order,int stage){
   int baseOrder=family==LINKWITZ?order/2:order;
   int baseStages=(baseOrder+1)/2;
   int stageCount=family==LINKWITZ?2*baseStages:baseStages;

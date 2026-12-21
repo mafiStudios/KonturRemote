@@ -424,13 +424,18 @@ final class ChannelPanel extends LinearLayout {
   track.addView(slider,new android.widget.FrameLayout.LayoutParams(length,dp(45),Gravity.CENTER));
   addSpaced(host,less,dp(61),dp(compactVolume?32:38),2);
   value.setText(mask==0?"Выбери выходы":range.adjustable?volumeLabel(volumeOffsets[fader]):"Недоступно");
-  boolean[] cancelled={false};
+  boolean[] cancelled={false},outsideThumb={false};
   slider.setOnTouchListener((view,event)->{
    switch(event.getActionMasked()){
-    case android.view.MotionEvent.ACTION_DOWN:cancelled[0]=false;break;
+    case android.view.MotionEvent.ACTION_DOWN:
+     cancelled[0]=false;
+     float thumb=slider.getThumb().getBounds().exactCenterX()+slider.getPaddingLeft()-slider.getThumbOffset();
+     if(slider.getLayoutDirection()==View.LAYOUT_DIRECTION_RTL)thumb=slider.getWidth()-thumb;
+     outsideThumb[0]=Math.abs(event.getX()-thumb)>dp(16);
+     break;
     case android.view.MotionEvent.ACTION_CANCEL:cancelled[0]=true;break;
    }
-   return false;
+   return outsideThumb[0];
   });
   slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
    public void onStartTrackingTouch(SeekBar bar){draggingVolume[fader]=true;}
@@ -503,6 +508,7 @@ final class ChannelPanel extends LinearLayout {
    if(requested==NO_VOLUME_REQUEST)continue;
    requestedVolume[fader]=NO_VOLUME_REQUEST;
    int mask=fader==0?OUTPUTS_MASK:subwooferMask();
+   if(fader==1&&(mask==0||!subwooferSignature(mask).equals(linkPreferences.getString(volumeKey+"-subwoofer-signature",""))))continue;
    VolumeRange range=new VolumeRange(fader,mask);
    int next=Math.max(range.floor,Math.min(range.ceiling,requested));
    int delta=next-volumeOffsets[fader];
@@ -534,8 +540,10 @@ final class ChannelPanel extends LinearLayout {
   new AlertDialog.Builder(getContext()).setTitle("Выходы сабвуфера")
    .setMultiChoiceItems(labels,checked,(dialog,i,value)->checked[i]=value)
    .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",(dialog,which)->{
+    if(busy||!editable()||!isAttachedToWindow())return;
     int selected=0;
     for(int i=0;i<checked.length;i++)if(checked[i])selected|=1<<(i+8);
+    requestedVolume[1]=NO_VOLUME_REQUEST;
     linkPreferences.edit().putInt(volumeKey+"-subwoofer",selected)
      .putString(volumeKey+"-subwoofer-signature",subwooferSignature(selected)).apply();
     volumeOffsets[1]=0;

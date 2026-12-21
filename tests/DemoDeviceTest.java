@@ -18,6 +18,19 @@ public final class DemoDeviceTest {
    require(!socket.isBound()&&!socket.isConnected(),"network isolation");
   }
   byte[] initial=Protocol.download(connect,null);
+  for(Protocol.Connect other:new Protocol.Connect[]{
+   Protocol.forDevice(connect,false,1,""),Protocol.forDevice(connect,false,0,"20010301_18"),
+   Protocol.forDevice(connect,true,0,"")}){
+   try{
+    Protocol.switchPreset(other,initial,2,null);
+    throw new AssertionError("Preset activation accepted a different device");
+   }catch(java.io.IOException expected){
+    require(expected.getMessage().contains("другой процессор"),"Rejected by identity check");
+   }
+   require(Arrays.equals(initial,Protocol.download(connect,null)),"Rejected activation left the preset unchanged");
+  }
+  require(Arrays.equals(initial,Protocol.switchPreset(Protocol.forDevice(connect,false,0,""),initial,1,null)),
+   "Matching identity can open the same preset");
   byte[] current=initial;
   require(Protocol.activeSlot(current)==1,"initial slot");
   String[] names=Protocol.presets(connect);
