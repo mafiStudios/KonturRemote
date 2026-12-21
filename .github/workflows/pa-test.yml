@@ -1,7 +1,7 @@
-name: Test PA on installed Kontur Remote 1.6.0
+name: Capture demo screens of installed Kontur Remote 1.6.0
 on:
   push:
-    branches: ['experimental/pa-android-check']
+    branches: ['experimental/demo-views-160']
 permissions:
   contents: read
   actions: read
@@ -12,7 +12,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [6, 8]
         screen: [phone, wide]
     steps:
       - uses: actions/checkout@v4
@@ -24,7 +23,7 @@ jobs:
           github-token: ${{ github.token }}
           run-id: 50716413455
           path: apk
-      - name: Boot Android and test PA${{ matrix.model }} ${{ matrix.screen }}
+      - name: Boot Android and test Demo ${{ matrix.screen }}
         run: |
           set -eu
           apk=apk/KonturRemote-1.6.0.apk
@@ -45,10 +44,10 @@ jobs:
           timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do kill -0 "$1" || exit 1; sleep 2; done' _ "$emulator_pid" || { tail -100 "$RUNNER_TEMP/emulator.log"; exit 1; }
           adb install "$apk"
           adb shell dumpsys package local.kontur.remote | grep 'versionName=1.6.0'
-          python3 -u tests/android-pa.py reports ${{ matrix.model }} ${{ matrix.screen }}
+          python3 -u tests/demo-views.py ${{ matrix.screen }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: PA${{ matrix.model }}-${{ matrix.screen }}
+          name: Demo-${{ matrix.screen }}
           path: reports
           if-no-files-found: ignore
