@@ -73,7 +73,8 @@ def start(first):
         tap('Ещё')
         tap('Адрес процессора')
         find('Готово')
-        replace('127.0.0.1')
+        replace('10.0.2.2')
+        find('10.0.2.2')
         tap('Готово')
     tap('Подключиться')
     find('Выходы   '+str(model+4))
@@ -91,7 +92,14 @@ def run(s):
     shell('wm','dismiss-keyguard')
     for key in ('window_animation_scale','transition_animation_scale','animator_duration_scale'):
         shell('settings','put','global',key,'0')
-    adb('reverse','tcp:7001','tcp:7001')
+    # Android Emulator routes 10.0.2.2 to the host loopback interface.
+    # Use the normal Wi-Fi connection path. The APK rejects 127/8.
+    shell('svc','wifi','enable')
+    for _ in range(24):
+        if b'inet 10.0.2.' in shell('ip','-4','addr','show','wlan0'):
+            break
+        time.sleep(1)
+    print(shell('ip','-4','addr','show','wlan0').decode())
     start(True)
     shot(out,'channels')
     tap('Настройка')
@@ -175,5 +183,4 @@ with Server(model) as server:
         raise
     finally:
         shell('am','force-stop',app)
-        adb('reverse','--remove','tcp:7001',check=False)
         server.shutdown()
