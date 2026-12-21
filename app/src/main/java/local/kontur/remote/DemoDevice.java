@@ -10,7 +10,7 @@ import java.net.SocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 
-/** Local, synthetic A8 session. No socket is bound or connected. */
+/** Local, synthetic A8/C8 session. No socket is bound or connected. */
 final class DemoDevice {
  private static final byte[] ACK={1};
  private static final int UNITY=1<<24, CHANNELS=18;
@@ -24,9 +24,25 @@ final class DemoDevice {
  private byte[] active;
  private int slot=1;
  private long samples;
+ private boolean c8;
 
  DemoDevice(){
   for(int i=0;i<stored.length;i++)stored[i]=makePreset(i);
+  activate(1);
+ }
+
+ DemoDevice(InputStream c8Addresses)throws IOException{
+  this();
+  try(java.io.BufferedReader reader=new java.io.BufferedReader(new java.io.InputStreamReader(c8Addresses,StandardCharsets.US_ASCII))){
+   for(String line;(line=reader.readLine())!=null;){
+    if(line.startsWith("#")||line.trim().isEmpty())continue;
+    String[] pair=line.trim().split("\\s+");
+    int at=Integer.parseInt(pair[0]),id=Integer.parseInt(pair[1],16);
+    for(byte[] preset:stored)ByteBuffer.wrap(preset).putShort(at,(short)id);
+   }
+  }
+  Snapshot.requireWritableMap(stored[0],true);
+  c8=true;
   activate(1);
  }
 
@@ -150,17 +166,17 @@ final class DemoDevice {
   int type=Snapshot.u(frame,14+size),address=Snapshot.id(frame,12);
   if(type==7){
    int output=8+Snapshot.u(frame,19)-0x80;
-   int input=address-Snapshot.mixerAddress(output);
+   int input=address-Snapshot.id(active,Snapshot.mixerRecord(output)+4);
    System.arraycopy(frame,14,active,Snapshot.mixerOffset(active,output)+4*input,4);
    return;
   }
   for(int c=0;c<CHANNELS;c++){
    int offset=Snapshot.gainOffset(c);
-   if(type==0x10&&address==Snapshot.gainAddress(c)){
+   if(type==0x10&&address==Snapshot.gainAddress(active,c)){
     System.arraycopy(frame,14,active,offset+4,4);
     return;
    }
-   if((type==0x11||type==0x12)&&address==Snapshot.muteAddress(c)){
+   if((type==0x11||type==0x12)&&address==Snapshot.muteAddress(active,c)){
     System.arraycopy(frame,14,active,Snapshot.muteOffset(c),size);
     return;
    }
@@ -222,7 +238,7 @@ final class DemoDevice {
    int selected=Snapshot.u(frame,6);
    switch(Snapshot.u(frame,1)){
     case 0x30:
-     byte[] info=new byte[128],model="KonturAudio A8".getBytes(StandardCharsets.US_ASCII);
+     byte[] info=new byte[128],model=(c8?"KonturAudio C8":"KonturAudio A8").getBytes(StandardCharsets.US_ASCII);
      System.arraycopy(model,0,info,30,model.length);
      return info;
     case 0x24:return meters();

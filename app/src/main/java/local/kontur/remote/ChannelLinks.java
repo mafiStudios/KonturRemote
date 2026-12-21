@@ -15,11 +15,12 @@ final class ChannelLinks {
   boolean enabled;
   int channels,parameters;
 
-  Link(String stored){
+  Link(String stored){this(stored,0x3ffff);}
+  Link(String stored,int mask){
    String[] fields=stored.split(",");
    if(fields.length!=3)return;
    try{
-    channels=Integer.parseInt(fields[0])&0x3ffff;
+    channels=Integer.parseInt(fields[0])&mask;
     parameters=Integer.parseInt(fields[1])&0x7f;
     enabled="1".equals(fields[2]);
    }catch(NumberFormatException ignored){}
@@ -31,14 +32,16 @@ final class ChannelLinks {
  final List<Link> sync=new ArrayList<>();
  final int[] gainGroups=new int[3];
 
- ChannelLinks(String stored){
+ ChannelLinks(String stored){this(stored,8,18);}
+ ChannelLinks(String stored,int inputs,int count){
+  int mask=(1<<count)-1;
   String[] rows=stored.split(";");
   String[] groups=rows[0].split(",");
   for(int i=0;i<Math.min(groups.length,gainGroups.length);i++){
-   try{gainGroups[i]=Integer.parseInt(groups[i])&0x3ff00;}
+   try{gainGroups[i]=Integer.parseInt(groups[i])&mask&(-1<<inputs);}
    catch(NumberFormatException ignored){}
   }
-  for(int i=1;i<rows.length;i++)sync.add(new Link(rows[i]));
+  for(int i=1;i<rows.length;i++)sync.add(new Link(rows[i],mask));
  }
 
  String encode(){

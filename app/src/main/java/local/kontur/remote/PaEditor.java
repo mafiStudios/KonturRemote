@@ -9,6 +9,7 @@ import java.util.Arrays;
 /** Edits a copy. A change contains both the expected ASW and its bench message. */
 final class PaEditor {
     static final Charset TEXT = Charset.forName("windows-1251");
+    static int tag(int i){return i<8?149+323*i:i<14?2733+310*(i-8):4611+1044*(i-14);}
     final PaProtocol.State state;
     private final PaProtocol.Preview preview;
     PaEditor(PaProtocol.State s) { state=s; preview=new PaProtocol.Preview(s); }
@@ -190,6 +191,51 @@ final class PaEditor {
             commands.add(edit.message);
             editor=new PaEditor(editor.copy(edit.data));
         }
+    }
+
+    static final class Batch extends Protocol.EditSet {
+        private final PaProtocol.State source;
+        private PaEditor editor;
+        private final java.util.ArrayList<byte[]> packets=new java.util.ArrayList<>();
+        private final boolean direct;
+        Batch(PaProtocol.State s,boolean direct){source=s;editor=new PaEditor(s);this.direct=direct;}
+        private void add(Change c)throws IOException{
+            if(Arrays.equals(editor.state.settings,c.data))return;
+            if(direct&&!c.mapped)throw new IOException("Параметр доступен только локально");
+            packets.add(c.message);
+            editor=new PaEditor(editor.copy(c.data));
+        }
+        Change finish(){return new Change(source,editor.state.settings,packets);}
+        void gain(int i,double db)throws IOException{add(editor.gain(i,db));}
+        void mute(int i,boolean off)throws IOException{add(editor.mute(i,off));}
+        void polarity(int i,boolean inv)throws IOException{add(editor.polarity(i,inv));}
+        void delay(int i,int samples)throws IOException{add(editor.delay(i,samples/96.0));}
+        void equalizer(int i,Protocol.PeqEdit e)throws IOException{
+            add(editor.eq(i,e.band-1,e.hz,e.q,e.db,e.type.ordinal(),e.bypass));
+        }
+        void filter(int i,boolean hp,boolean on,double hz,int family,int order)throws IOException{
+            add(editor.filter(i,hp,hz,family,order,on));
+        }
+        void mixer(int i,long[] levels)throws IOException{
+            for(int j=0;j<levels.length;j++){
+                if(levels[j]==Snapshot.value(editor.state.settings,tag(i)+944+4*j))continue;
+                if(levels[j]<0||levels[j]>1<<24)throw new IOException("Уровень микшера PA");
+                byte[] cmd=editor.preview.route(10,j,i,levels[j]!=0);
+                ByteBuffer.wrap(cmd).putInt(15,(int)levels[j]);
+                ByteBuffer.wrap(cmd).order(ByteOrder.LITTLE_ENDIAN).putInt(2,(int)Protocol.crc(cmd,6));
+                if(direct && levels[j]!=0 && levels[j]!=(1<<24))throw new IOException("Для PA подтверждено только включение маршрута");
+                add(editor.scalar(cmd));
+            }
+        }
+        void rename(int i,String name)throws IOException{
+            if(direct)throw new IOException("Переименование PA доступно локально");
+            byte[] d=editor.state.settings.clone();
+            System.arraycopy(editor.named(name),2,d,tag(i)-44,32);
+            editor=new PaEditor(editor.copy(d));
+        }
+        void compressor(int i,Protocol.CompressorSettings c){throw new IllegalArgumentException("Нет компрессора PA");}
+        void compressorTime(int i,double[] v)throws IOException{throw new IOException("Нет компрессора PA");}
+        void digitalInput(boolean coax)throws IOException{throw new IOException("SPDIF PA недоступен");}
     }
 
     byte[] named(String name) {

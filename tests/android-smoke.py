@@ -143,6 +143,22 @@ def check_interrupted_write():
     assert 'Прерванная запись C8' in report, report
 
 
+def pa_screens(directory, size):
+    for model in ('PA6', 'PA8'):
+        tap('Попробовать демо · без процессора')
+        tap(model)
+        tap('Настроить каналы  ›')
+        tap('Выходы')
+        find('Выход 1')
+        screenshot(directory, f'{model}-{size}-outputs')
+        tap('Настройка')
+        find('Амплитудно-частотная характеристика', 'content-desc')
+        screenshot(directory, f'{model}-{size}-settings')
+        tap('Назад', 'content-desc')
+        tap('Назад', 'content-desc')
+        tap('Выйти из демо')
+
+
 def run(directory):
     adb('shell', 'wm', 'size', '864x1728')
     adb('shell', 'wm', 'density', '384')
@@ -156,7 +172,7 @@ def run(directory):
     appearance('Светлое')
     find('Подключи Контур')
     screenshot(directory, '01-home-light')
-    tap('Громкость')
+    tap('Пульт')
     find('Включить управление музыкой')
     find('Подключиться')
     tap('Вернуться на главный экран', 'content-desc')
@@ -174,8 +190,10 @@ def run(directory):
     tap('Вернуться на главный экран', 'content-desc')
     tools_menu()
     tap('Запускать с плеера')
+    pa_screens(directory, 'phone')
     tap('Попробовать демо · без процессора')
-    tap('Громкость')
+    tap('A8')
+    tap('Пульт')
     find('Общая громкость', 'content-desc')
     find('Сабвуфер', 'content-desc')
     find('Night Drive')
@@ -371,7 +389,9 @@ def run(directory):
         tap('Назад', 'content-desc')
         tap('Назад', 'content-desc')
         tap('Выйти из демо')
+        pa_screens(directory, 'wide')
         tap('Попробовать демо · без процессора')
+        tap('A8')
         find('Можно пробовать настройки и следить за уровнем тестового сигнала.')
         tap('Настроить каналы  ›')
         find('Вход 1. Звук включён. Отключить звук', 'content-desc')

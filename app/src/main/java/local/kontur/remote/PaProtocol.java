@@ -117,9 +117,7 @@ final class PaProtocol {
 
         int gainTag(int i) {
             if (i < 0 || i >= 14 + outputs) throw new IndexOutOfBoundsException();
-            if (i < 8) return 149 + 323 * i;
-            if (i < 14) return 2733 + 310 * (i - 8);
-            return 4611 + 1044 * (i - 14);
+            return PaEditor.tag(i);
         }
 
         String channelName(int i) { return name(settings, gainTag(i) - 44); }

@@ -257,19 +257,22 @@ public class MainActivity extends Activity {
 
   read=homeButton("Подключиться",true);
   addHomeAction(device,read);
-  read.setOnClickListener(v->{if(demo==null)start();else loadDemo();});
+  read.setOnClickListener(v->{if(pa!=null){
+   int model=pa.demo()?(pa.state.outputs==12?3:2):-1;
+   leavePa(()->{if(model<0)start();else enterDemo(model);});
+  }else if(demo==null)start();else loadDemo();});
   stopConnection=homeButton("Отменить подключение",false);
   addHomeAction(device,stopConnection);stopConnection.setVisibility(View.GONE);
   stopConnection.setOnClickListener(v->cancelConnection());
-  offlineVolume=homeButton("Громкость",false);
+  offlineVolume=homeButton("Пульт",false);
   addHomeAction(device,offlineVolume);
   offlineVolume.setOnClickListener(v->openVolume());
   disconnectButton=homeButton("Отключиться",false);
   addHomeAction(device,disconnectButton);
-  disconnectButton.setOnClickListener(v->disconnectDevice(null,false));
+  disconnectButton.setOnClickListener(v->{if(pa!=null)leavePa(()->{});else disconnectDevice(null,false);});
   demoMode=homeButton("Попробовать демо",false);
   addHomeAction(device,demoMode);
-  demoMode.setOnClickListener(v->{if(demo==null)enterDemo();else exitDemo();});
+  demoMode.setOnClickListener(v->{if(pa!=null){boolean local=pa.demo();leavePa(()->{if(!local)chooseDemo();});}else if(demo==null)chooseDemo();else exitDemo();});
 
   homeActions=homeSection(homeColumns,"Настройка звука");
   layoutHomeColumns();
@@ -283,7 +286,7 @@ public class MainActivity extends Activity {
   pair.topMargin=dp(10);
   homeActions.addView(secondary,pair);
   showLevels=homeButton("Уровни сигнала",false);
-  showVolume=homeButton("Громкость",false);
+  showVolume=homeButton("Пульт",false);
   showPresets=homeButton("Пресеты",false);
   showPresets.setContentDescription("Пресеты: сохранённые настройки звука");
   LinearLayout.LayoutParams left=new LinearLayout.LayoutParams(0,-1,1);
@@ -325,7 +328,7 @@ public class MainActivity extends Activity {
    settings=previous.settings;presetNames=previous.presets;demo=previous.demo;settingsAddress=previous.address;
    journal.append(previous.journal);
    mixerMemory.putAll(previous.mixerMemory);
-   if(demo!=null){DemoDevice local=demo;settingsTarget=meters->local::open;}
+   if(demo!=null){DemoDevice local=demo;settingsTarget=meters->local::open;if(c8Connected)c8Target=settingsTarget;}
    else if(settingsAddress!=null){
     InetAddress address=settingsAddress;
     DeviceTarget target=meters->connection(address,meters);
@@ -358,8 +361,8 @@ public class MainActivity extends Activity {
  }
 
  private void refreshHome(){
-  boolean ready=settings!=null;
-  boolean preview=demo!=null;
+  boolean ready=settings!=null||pa!=null;
+  boolean preview=demo!=null||pa!=null&&pa.demo();
   homeTitle.setText(preview?"Демо-режим":ready?"Твой звук":"Подключи Контур");
   firstConnection.setVisibility(ready||preview?View.GONE:View.VISIBLE);
   activePreset.setVisibility(ready?View.VISIBLE:View.GONE);
@@ -367,11 +370,14 @@ public class MainActivity extends Activity {
   offlineVolume.setVisibility(ready||preview?View.GONE:View.VISIBLE);
   stopConnection.setVisibility(connectingDevice==null?View.GONE:View.VISIBLE);
   read.setText(preview?"Обновить демо":ready?"Обновить настройки":"Подключиться");
-  disconnectButton.setVisibility(!preview&&viewTarget()!=null?View.VISIBLE:View.GONE);
+  disconnectButton.setVisibility(!preview&&(pa!=null||viewTarget()!=null)?View.VISIBLE:View.GONE);
   disconnectButton.setEnabled(!disconnecting&&(read.isEnabled()||channelWrite));
   FriendlyUi.styleButton(read,!ready);
   demoMode.setText(preview?"Выйти из демо":"Попробовать демо · без процессора");
-  if(ready){
+  if(pa!=null){
+   int slot=pa.state.settings[0]&255;
+   activePreset.setText(slot>=1&&slot<=10?"Пресет "+slot+" · "+pa.state.names[slot-1]:"Активные настройки");
+  }else if(ready){
    int slot=Protocol.activeSlot(settings);
    String name=slot>=1&&presetNames!=null&&slot<=presetNames.length?presetNames[slot-1]:
     Snapshot.name(settings,2,32);
@@ -669,20 +675,22 @@ public class MainActivity extends Activity {
  }
 
  private void showSettings(){
+  if(pa!=null){sharedPa(false,null,-1);return;}
   if(settings!=null)showSnapshot(settings,"Настройка звука",viewTarget());
  }
 
  private void openVolume(){
+  if(pa!=null){sharedPa(true,null,-1);return;}
   if(volumeDialog!=null&&volumeDialog.isShowing())return;
   if(settings!=null&&viewTarget()!=null){
-   showSnapshot(settings,"Громкость",viewTarget(),true);
+   showSnapshot(settings,"Пульт",viewTarget(),true);
    return;
   }
   LinearLayout layout=FriendlyUi.column(this);
   android.app.Dialog screen=fullScreen(layout);
   volumeDialog=screen;
   screen.setOnDismissListener(dialog->clearVolume(screen));
-  addToolbar(layout,screen,"Громкость");
+  addToolbar(layout,screen,"Пульт");
   ScrollView scroll=new ScrollView(this);
   LinearLayout body=FriendlyUi.column(this);
   body.setPadding(dp(12),0,dp(12),dp(10));
@@ -790,17 +798,76 @@ public class MainActivity extends Activity {
   try{createFile("application/octet-stream",(asw.length==17121?"PA8":"PA6")+"-preset.asw",SAVE_PA_ASW);}
   catch(ActivityNotFoundException e){paExport=null;toast("Нет приложения для сохранения файла");}
  }
- private void showPaChannels(PaProtocol.State state,Protocol.Connect link){
+
+ private PaChannelPanel pa;
+ private void enterPa(PaProtocol.State state,Protocol.Connect link,PaDemoDevice local){
+  settings=null;settingsTarget=null;c8Connected=false;c8Target=null;demo=null;presetNames=null;
+  mixerMemory.clear();
+  pa=new PaChannelPanel(this,state,local,this::refreshPa,link,deviceWorker,this::exportPa);
+  refreshPa();
+ }
+ private void refreshPa(){
+  boolean enabled=!pa.busy;
+  for(Button b:new Button[]{read,demoMode,showSettings,showVolume,showLevels,showPresets})b.setEnabled(enabled);
+  save.setEnabled(false);compareFile.setEnabled(false);original.setEnabled(false);
+  firmwareLabel.setVisibility(View.GONE);retryPresets.setVisibility(View.GONE);
+  status.setText(pa.label()+" · "+pa.state.firmware);
+  refreshHome();
+ }
+ private void leavePa(Runnable after){
+  if(pa.busy)return;
+  Runnable leave=()->{exitDemo();after.run();};
+  if(pa.dirty)new android.app.AlertDialog.Builder(this).setMessage("Закрыть без сохранения изменений?")
+   .setNegativeButton("Отмена",null).setPositiveButton("Да",(d,n)->leave.run()).show();
+  else leave.run();
+ }
+ private void sharedPa(boolean volume,ChannelPanel.Location place,int offset){
+  PaChannelPanel session=pa;
+  PaProtocol.State state=session.state;
   LinearLayout layout=new LinearLayout(this);
   android.app.Dialog screen=fullScreen(layout);
-  PaChannelPanel panel=new PaChannelPanel(this,state,tabletMode(),screen::dismiss,link,deviceWorker,this::exportPa);
-  screen.setCancelable(false);
+  String key=(session.demo()?"demo-":"session-"+System.identityHashCode(session))+state.model;
+  ChannelPanel panel=new ChannelPanel(this,state.settings,Snapshot.paChannels(state.settings,14+state.outputs),
+    session::write,screen::dismiss,session.demo(),"Настройка звука",mixerMemory,key,tabletMode(),false,state);
+  if(volume){volumeDialog=screen;panel.openVolume(key+"-volume",state.firmware);}
+  else panel.restoreLocation(place);
+  if(offset>=0)panel.setReturnToLevels(()->{screen.dismiss();if(pa==session)showLevels(offset);});
+  if(!session.demo())panel.setDisconnectAction(()->leavePa(screen::dismiss));
   layout.addView(panel,new LinearLayout.LayoutParams(-1,-1));
-  screen.setOnKeyListener((dialog,key,event)->key==android.view.KeyEvent.KEYCODE_BACK
-   &&event.getAction()==android.view.KeyEvent.ACTION_UP&&panel.back());
-  screen.setOnDismissListener(dialog->{if(paScreen==screen)paScreen=null;});
+  screen.setOnKeyListener((dialog,keyCode,event)->keyCode==android.view.KeyEvent.KEYCODE_BACK
+   &&event.getAction()==android.view.KeyEvent.ACTION_UP&&panel.backToChannels());
+  screen.setOnDismissListener(dialog->{if(paScreen==screen)paScreen=null;clearVolume(screen);});
   paScreen=screen;
   showFullScreen(screen);
+  if(volume)keepPlayerAwake(screen);
+  paMeters(screen,panel::showReading);
+ }
+ private void paMeters(android.app.Dialog screen,MeterUpdates updates){
+  PaChannelPanel session=pa;
+  View view=screen.getWindow().getDecorView();
+  view.post(new Runnable(){
+   public void run(){
+    if(!screen.isShowing()||session!=pa||closing)return;
+    PaProtocol.State s=session.state;
+    Protocol.MeterReading sample=new Protocol.MeterReading(14+s.outputs);
+    double t=android.os.SystemClock.elapsedRealtime()/350.0;
+    for(int i=0;i<sample.levels.length;i++){
+     if(session.demo()){
+      double signal=-18+9*Math.sin(t+i);
+      if(i>=14){
+       signal=Double.NEGATIVE_INFINITY;
+       for(int j=0;j<14;j++)if(s.routed(j,i))signal=Math.max(signal,sample.levels[j]);
+      }
+      sample.levels[i]=s.muted(i)?Double.NEGATIVE_INFINITY:signal+s.gainDb(i);
+     }else{
+      long raw=java.nio.ByteBuffer.wrap(s.meters).getInt(i*4)&0xffffffffL;
+      sample.levels[i]=20*Math.log10(raw/16777216.0)+24.11;
+     }
+    }
+    updates.update(sample);
+    if(session.demo())view.postDelayed(this,120);
+   }
+  });
  }
 
  private void showSnapshot(byte[] snapshot,String title,DeviceTarget target){
@@ -826,8 +893,8 @@ public class MainActivity extends Activity {
    else if(canWrite()&&target!=null)apply=(view,before,operation,fast)->writeOutput(view,target,before,operation,fast);
    ChannelPanel panel=new ChannelPanel(this,snapshot,channels,apply,screen::dismiss,demo!=null&&target!=null,
     c8?"Каналы C8":title,mixerMemory,
-    demo!=null?"demo":deviceSerial==0?"session-"+System.identityHashCode(target):channelProfile(c8,deviceSerial),tabletMode(),c8);
-   if(volume)panel.openVolume(demo!=null?"demo-volume":(c8?"c8":"a8")+"-volume-"+deviceSerial,
+    demo!=null?(c8?"demo-c8":"demo"):deviceSerial==0?"session-"+System.identityHashCode(target):channelProfile(c8,deviceSerial),tabletMode(),c8);
+   if(volume)panel.openVolume(demo!=null?(c8?"demo-c8-volume":"demo-volume"):(c8?"c8":"a8")+"-volume-"+deviceSerial,
     demo!=null?"demo":deviceSerial==0?null:firmware);
    else panel.restoreLocation(place);
    if(levelsPosition>=0)panel.setReturnToLevels(()->{
@@ -854,12 +921,13 @@ public class MainActivity extends Activity {
 
  private void showLevels(int position){
   DeviceTarget target=viewTarget();
-  if(settings==null||target==null)return;
+  int count=pa==null?8:14;
+  if(pa==null&&(settings==null||target==null))return;
   try{
-   Snapshot.Channel[] channels=Snapshot.channels(settings);
+   Snapshot.Channel[] channels=pa==null?Snapshot.channels(settings):Snapshot.paChannels(pa.state.settings,14+pa.state.outputs);
    LinearLayout layout=new LinearLayout(this);
    android.app.Dialog screen=fullScreen(layout);
-   boolean preview=demo!=null;
+   boolean preview=demo!=null||pa!=null&&pa.demo();
    addToolbar(layout,screen,preview?"Уровни · Демо":"Уровни сигнала");
    ScrollView scroll=new ScrollView(this);
    LinearLayout body=new LinearLayout(this);
@@ -871,27 +939,29 @@ public class MainActivity extends Activity {
    LinearLayout outputs=homeSection(body,"Выходы");
    SignalMeter[] bars=new SignalMeter[channels.length];
    for(int i=0;i<bars.length;i++){
-    String label=i<8?"IN "+(i+1):"OUT "+(i-7);
+    String label=i<count?"IN "+(i+1):"OUT "+(i-count+1);
     if(!channels[i].name.isEmpty())label+=" · "+channels[i].name;
-    SignalMeter bar=new SignalMeter(this,label,i>=8&&i<16);
+    SignalMeter bar=new SignalMeter(this,label,pa==null&&i>=8&&i<16);
     final int channel=i;
     bar.setContentDescription("Настроить "+label);
     bar.setOnClickListener(v->{
-     if(settings==null||target!=viewTarget())return;
+     if(pa==null&&(settings==null||target!=viewTarget()))return;
      int offset=scroll.getScrollY();
      screen.dismiss();
+     if(pa!=null){sharedPa(false,new ChannelPanel.Location(channel,14),offset);return;}
      showSnapshot(settings,"Каналы",target,false,new ChannelPanel.Location(channel),offset);
     });
-    (i<8?inputs:outputs).addView(bar);
+    (i<count?inputs:outputs).addView(bar);
     bars[i]=bar;
    }
    scroll.addView(body);
    layout.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
    showFullScreen(screen);
-   attachMeters(screen,target,reading->{
-    state.setText(reading==null?"Нет свежих показаний":preview?"Тестовый сигнал · RMS, dBu":"Уровень RMS · dBu");
+   MeterUpdates updates=reading->{
+    state.setText(reading==null?"Нет свежих показаний":preview?"Тестовый сигнал · RMS, dBu":pa!=null?"Снимок уровня · dBu":"Уровень RMS · dBu");
     for(int i=0;i<bars.length;i++)bars[i].update(reading,i);
-   });
+   };
+   if(pa!=null)paMeters(screen,updates);else attachMeters(screen,target,updates);
    scroll.post(()->scroll.scrollTo(0,position));
   }catch(IOException error){
    Toast.makeText(this,"Не удалось открыть индикаторы: "+error.getMessage(),Toast.LENGTH_LONG).show();
@@ -1048,7 +1118,7 @@ public class MainActivity extends Activity {
  private void writeOutput(ChannelPanel panel,DeviceTarget target,byte[] before,ChannelPanel.Operation operation,ChannelPanel.FastEdit fast){
    if(!canWrite()||channelWrite||disconnecting||target!=viewTarget()){panel.showWriteRejected();return;}
   boolean c8=target==c8Target;
-  boolean verify=fullWriteVerification();
+  boolean verify=demo==null&&fullWriteVerification();
   boolean preview=demo!=null;
   long serial=deviceSerial,requestedAt=android.os.SystemClock.elapsedRealtime();
   String expectedFirmware=firmware;
@@ -1122,7 +1192,7 @@ public class MainActivity extends Activity {
  }
 
  private void applyC8Changes(ChannelPanel panel,DeviceTarget target,byte[] before,ChannelPanel.FastEdit fast){
-   if(!fullWriteVerification()){
+   if(demo!=null||!fullWriteVerification()){
     writeOutput(panel,target,before,null,fast);
     return;
    }
@@ -1193,7 +1263,7 @@ public class MainActivity extends Activity {
     try{
      if(disconnecting)return;
      settings=result.observed;
-     ChannelPanel.FastEdit retry=result.remaining==null?null:edits->edits.reuse(result.remaining);
+     ChannelPanel.FastEdit retry=result.remaining==null?null:edits->((Protocol.ChannelChanges)edits).reuse(result.remaining);
      String message=retry==null?"Считаны текущие настройки. Проверь значения перед новой правкой."
       :"Считаны текущие настройки. Оставшиеся изменения можно отправить повторно.";
      panel.showRecovered(result.observed,retry,message);
@@ -1244,7 +1314,7 @@ public class MainActivity extends Activity {
   live=null;liveTarget=null;
  }
 
- private Protocol.LiveChannels preferredSession(DeviceTarget target)throws IOException{return preferredSession(target,false);}
+ private Protocol.LiveChannels preferredSession(DeviceTarget target)throws IOException{return preferredSession(target,demo!=null&&c8Connected);}
  private Protocol.LiveChannels preferredSession(DeviceTarget target,boolean allowC8)throws Protocol.PaDetected{
   if(live!=null&&liveTarget==target)return live;
   closeLive();
@@ -1373,6 +1443,7 @@ public class MainActivity extends Activity {
  }
 
  private void showPresets(){
+  if(pa!=null){pa.menu();return;}
   if(presetNames==null||settings==null||viewTarget()==null)return;
   String[] slots=new String[presetNames.length];
   int active=Protocol.activeSlot(settings);
@@ -1795,15 +1866,28 @@ public class MainActivity extends Activity {
     };
  }
 
- private void enterDemo(){
-  demo=new DemoDevice();
+ private void chooseDemo(){
+  new android.app.AlertDialog.Builder(this).setTitle("Демо-режим")
+   .setItems(new String[]{"A8","C8","PA6","PA8"},(dialog,n)->enterDemo(n))
+   .setNegativeButton("Отмена",null).show();
+ }
+ private void enterDemo(int model){
+  try{
+   if(model>=2){
+    PaDemoDevice local=new PaDemoDevice(getAssets().open(model==2?"demo/pa6.bin":"demo/pa8.bin"));
+    deviceWorker.execute(this::closeLive);
+    enterPa(local.state(),null,local);return;
+   }
+   if(model==1)try(java.io.InputStream data=getAssets().open("demo/c8-addresses.txt")){demo=new DemoDevice(data);}
+   else demo=new DemoDevice();
+  }catch(IOException error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();return;}
   firmware="";
   mixerMemory.clear();
   settingsAddress=null;
   DemoDevice local=demo;
-  c8Connected=false;
-  c8Target=null;
+  c8Connected=model==1;
   settingsTarget=meters->local::open;
+  c8Target=c8Connected?settingsTarget:null;
   settings=null;
   presetNames=null;
   original.setEnabled(false);
@@ -1835,7 +1919,7 @@ public class MainActivity extends Activity {
      settings=result;
      presetNames=names;
      original.setEnabled(originalAvailable);
-     status.setText("Можно пробовать настройки и следить за уровнем тестового сигнала.");
+     status.setText((c8Connected?"C8 · ":"")+"Можно пробовать настройки и следить за уровнем тестового сигнала.");
      setPresetControls(true);
     });
    }catch(IOException error){
@@ -1850,6 +1934,8 @@ public class MainActivity extends Activity {
  }
 
  private void exitDemo(){
+  if(pa!=null){pa.close();pa=null;}
+  c8Connected=false;c8Target=null;firmware="";
   deviceWorker.execute(this::closeLive);
   demo=null;
   mixerMemory.clear();
@@ -1902,7 +1988,7 @@ public class MainActivity extends Activity {
       if(reconnectDialog!=null)reconnectDialog.dismiss();
       status.setText(state.model+" · "+state.firmware+" · Снимок прочитан");
       allowSessionChoice();updateReconnect();
-      showPaChannels(state,paLink);
+      enterPa(state,paLink,null);
      });
      return;
     }
@@ -2139,7 +2225,7 @@ public class MainActivity extends Activity {
  }
  @Override protected void onDestroy(){
   closing=true;
-  if(paScreen!=null)paScreen.dismiss();
+  if(pa!=null)pa.close();if(paScreen!=null)paScreen.dismiss();
   ConnectionAttempt attempt=connectingDevice;
   if(attempt!=null){connectingDevice=null;attempt.cancel();}
   if(monitor!=null){monitor.stop();monitor=null;}

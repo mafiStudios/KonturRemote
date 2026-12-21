@@ -198,7 +198,9 @@ public final class Protocol {
   return result;
  }
  static final class MeterReading {
-  final double[] levels=new double[18];
+  final double[] levels;
+  MeterReading(){this(18);}
+  MeterReading(int size){levels=new double[size];}
   final double[] compression=new double[8];
 
   static MeterReading decode(byte[] reply)throws IOException{
@@ -442,7 +444,21 @@ public final class Protocol {
  enum Recovery { COMPLETE, RETRYABLE, CONFLICT }
 
  /** Validates and prepares all edits before the first packet is sent. */
- static final class ChannelChanges {
+ static abstract class EditSet {
+  abstract void mute(int channel,boolean muted)throws IOException;
+  abstract void polarity(int channel,boolean inverted)throws IOException;
+  abstract void gain(int channel,double db)throws IOException;
+  abstract void delay(int channel,int samples)throws IOException;
+  abstract void equalizer(int channel,PeqEdit edit)throws IOException;
+  abstract void mixer(int channel,long[] levels)throws IOException;
+  abstract void filter(int channel,boolean highPass,boolean enabled,double hz,int family,int order)throws IOException;
+  abstract void compressor(int channel,CompressorSettings settings);
+  abstract void compressorTime(int channel,double[] timing)throws IOException;
+  abstract void rename(int channel,String name)throws IOException;
+  abstract void digitalInput(boolean coaxial)throws IOException;
+ }
+
+ static final class ChannelChanges extends EditSet {
   private final byte[] base,expected;
   private final List<ChannelPacket> packets=new ArrayList<>();
   private int nextSequence=0x0a;

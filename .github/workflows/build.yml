@@ -10,7 +10,7 @@ on:
   pull_request:
     branches: [main, master]
   push:
-    branches: [main, master, 'experimental/0.131-phone', 'experimental/1.0', 'experimental/1.1-tablet-preview', 'experimental/1.1', 'experimental/1.5.3', 'experimental/1.6.0']
+    branches: [main, master, 'experimental/0.131-phone', 'experimental/1.0', 'experimental/1.1-tablet-preview', 'experimental/1.1', 'experimental/1.5.3', 'experimental/1.6.0', 'experimental/1.6.1']
 
 jobs:
   build:
@@ -37,10 +37,12 @@ jobs:
       - name: Test protocol
         if: env.APK_ONLY != 'true'
         run: |
-          javac -encoding UTF-8 -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/Protocol.java app/src/main/java/local/kontur/remote/Backup.java app/src/main/java/local/kontur/remote/Snapshot.java app/src/main/java/local/kontur/remote/PeqPreview.java app/src/main/java/local/kontur/remote/OutputControl.java app/src/main/java/local/kontur/remote/WritePreview.java app/src/main/java/local/kontur/remote/Ipv4Address.java tests/Ipv4AddressTest.java tests/WritePreviewTest.java app/src/main/java/local/kontur/remote/PresetArchive.java tests/PresetArchiveTest.java tests/PresetTest.java tests/In1GainTest.java tests/DiagnosticsTest.java tests/SnapshotTest.java tests/BackupTest.java tests/PhoneReplay.java tests/RecoveryReplay.java tests/OutputWriteAudit.java tests/Replay.java
+          javac -encoding UTF-8 -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/Protocol.java app/src/main/java/local/kontur/remote/Backup.java app/src/main/java/local/kontur/remote/Snapshot.java app/src/main/java/local/kontur/remote/PaEditor.java app/src/main/java/local/kontur/remote/PaProtocol.java app/src/main/java/local/kontur/remote/PeqPreview.java app/src/main/java/local/kontur/remote/OutputControl.java app/src/main/java/local/kontur/remote/WritePreview.java app/src/main/java/local/kontur/remote/Ipv4Address.java tests/Ipv4AddressTest.java tests/WritePreviewTest.java app/src/main/java/local/kontur/remote/PresetArchive.java tests/PresetArchiveTest.java tests/PresetTest.java tests/In1GainTest.java tests/DiagnosticsTest.java tests/SnapshotTest.java tests/BackupTest.java tests/PhoneReplay.java tests/RecoveryReplay.java tests/OutputWriteAudit.java tests/Replay.java
           javac -encoding UTF-8 -cp /tmp/kontur-tests -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/DemoDevice.java tests/DemoDeviceTest.java
           javac -encoding UTF-8 -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/ChannelLinks.java tests/ChannelLinksTest.java
           java -cp /tmp/kontur-tests local.kontur.remote.ChannelLinksTest
+          javac -encoding UTF-8 -cp /tmp/kontur-tests -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/PaDemoDevice.java tests/DemoProfilesTest.java
+          java -cp /tmp/kontur-tests local.kontur.remote.DemoProfilesTest
           javac -encoding UTF-8 -cp /tmp/kontur-tests -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/LocalRules.java tests/LocalRulesTest.java
           java -cp /tmp/kontur-tests local.kontur.remote.LocalRulesTest
           java -cp /tmp/kontur-tests local.kontur.remote.DemoDeviceTest

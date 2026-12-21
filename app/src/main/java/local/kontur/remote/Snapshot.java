@@ -29,7 +29,7 @@ public final class Snapshot {
   public final PeqPreview.Type type;
   private final int[] coefficients;
   private final boolean flagsKnown;
-  private EqBand(int number,double frequencyHz,double q,double gainDb,int[] coefficients,int bypass,int type){
+  EqBand(int number,double frequencyHz,double q,double gainDb,int[] coefficients,int bypass,int type){
    this.number=number;this.frequencyHz=frequencyHz;this.q=q;this.gainDb=gainDb;
    this.coefficients=coefficients;
    bypassed=bypass==1&&isIdentity(coefficients);
@@ -60,7 +60,7 @@ public final class Snapshot {
   public final double filterFrequencyAHz,filterFrequencyBHz;
   private int[][] crossover=new int[0][];
   private boolean highPassActive,lowPassActive;
-  private Channel(String group,String name,long gainRaw,int muteRaw,boolean inverted,boolean hasDelay,long delayRaw,int delayAddress,EqBand[] eqBands,boolean eqLayoutRecognized,boolean hasFilterFrequencyCandidates,double filterFrequencyAHz,double filterFrequencyBHz){
+  Channel(String group,String name,long gainRaw,int muteRaw,boolean inverted,boolean hasDelay,long delayRaw,int delayAddress,EqBand[] eqBands,boolean eqLayoutRecognized,boolean hasFilterFrequencyCandidates,double filterFrequencyAHz,double filterFrequencyBHz){
    this.group=group;this.name=name;this.gainRaw=gainRaw;this.gainDb=db(gainRaw);this.muteRaw=muteRaw;this.inverted=inverted;
    this.hasDelay=hasDelay;this.delayRaw=delayRaw;this.delayAddress=delayAddress;this.eqBands=eqBands;this.eqLayoutRecognized=eqLayoutRecognized;
    this.hasFilterFrequencyCandidates=hasFilterFrequencyCandidates;this.filterFrequencyAHz=filterFrequencyAHz;this.filterFrequencyBHz=filterFrequencyBHz;
@@ -410,6 +410,31 @@ public final class Snapshot {
   return s.toString();
  }
  static final double PEQ_SAMPLE_RATE=96000.0;
+
+ static Channel[] paChannels(byte[] data,int count){
+  Channel[] result=new Channel[count];
+  for(int i=0;i<count;i++){
+   int p=PaEditor.tag(i);
+   boolean delay=i<8||i>=14,out=i>=14;
+   EqBand[] eq=new EqBand[out?15:5];
+   for(int j=0;j<eq.length;j++){
+    int a=p+(delay?31:18)+48*j;
+    java.nio.ByteBuffer b=java.nio.ByteBuffer.wrap(data);
+    eq[j]=new EqBand(j+1,b.getDouble(a+22),b.getDouble(a+30),b.getDouble(a+38),coefficients(data,a),u(data,a+20),u(data,a+21));
+   }
+   java.nio.ByteBuffer b=java.nio.ByteBuffer.wrap(data);
+   Channel c=new Channel(out?"OUT":"IN",PaProtocol.name(data,p-44),value(data,p+5),u(data,p-5),data[p-1]!=0,
+    delay,delay?value(data,p+16):0,delay?id(data,p+14):0,eq,true,out,out?b.getDouble(p+836):0,out?b.getDouble(p+929):0);
+   if(out){
+    List<int[]> stages=new java.util.ArrayList<>();
+    c.highPassActive=addEnabledStages(data,p+753,p+833,stages);
+    c.lowPassActive=addEnabledStages(data,p+846,p+926,stages);
+    c.crossover=stages.toArray(new int[0][]);
+   }
+   result[i]=c;
+  }
+  return result;
+ }
 
  private static int[] coefficients(byte[] bytes,int offset){
   int[] result=new int[5];
