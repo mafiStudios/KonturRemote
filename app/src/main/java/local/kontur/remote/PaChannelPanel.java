@@ -132,7 +132,7 @@ final class PaChannelPanel extends LinearLayout {
         header.addView(title,new LayoutParams(0,-2,1));
         label(title,"Kontur Remote",18,colors.ink,true,0);
         label(title,(state.outputs == 12 ? "PA8" : "PA6")+" · "+
-                (bench?"Пресет "+state.settings[0]:PaProtocol.name(state.settings,2)),
+                (bench||direct?"Пресет "+state.settings[0]:PaProtocol.name(state.settings,2)),
                 14,colors.muted,false,0);
         TextView badge = label(header,busy?"Проверка…":(bench?"Имитатор":direct?"DSP":uncertain?"Нет связи":"Локально ▾")+(dirty?" *":""),
                 13,colors.dark ? 0xfffdd797 : 0xff805000,true,0);
@@ -148,6 +148,7 @@ final class PaChannelPanel extends LinearLayout {
             action(tabs,"Входы   14",!outputs,()->group(false)).setSelected(!outputs);
             action(tabs,"Выходы   "+state.outputs,outputs,()->group(true)).setSelected(outputs);
             LinearLayout presets=row(this);
+            action(presets,"Пульт",false,this::remote);
             action(presets,"Пресеты",false,()->slots(false));
             action(presets,"Сохранить",false,()->slots(true));
         }
@@ -242,7 +243,7 @@ final class PaChannelPanel extends LinearLayout {
         popup=new AlertDialog.Builder(getContext()).setTitle("Управление DSP · "+state.firmware)
             .setMessage("Экспериментальный режим. Перед первой проверкой выключите усилители. "+
                 "Изменения сразу отправляются процессору. На физическом устройстве запись ещё не проверена. "+
-                "Доступны усиление, задержка, звук, фаза, срезы, первая полоса PEQ и маршрут IN 1. "+
+                "Кодирование каналов кроме OUT1 перенесено с A8 и C8. Групповые команды выполняются последовательно. "+
                 "Пресеты сохраняются на телефоне. Перезапись памяти DSP отключена.")
             .setNegativeButton("Отмена",null).setPositiveButton("Управлять DSP",(dialog,n)->{
                 direct=true;render();
@@ -398,8 +399,71 @@ final class PaChannelPanel extends LinearLayout {
 
     private String key(int slot){return "preset-"+slot;}
 
+    private void remote(){
+        if(busy)return;
+        popup=new AlertDialog.Builder(getContext()).setTitle("Пульт · "+(bench?"Имитатор":direct?"DSP":"На телефоне"))
+            .setItems(new String[]{"Общая громкость","Источники · активные входы"},(dialog,n)->{
+                if(n==0){
+                    LinearLayout f=form();
+                    EditText delta=field(f,"Изменить все выходы на одинаковое число дБ. Баланс сохраняется.","-1",true);
+                    ask("Общая громкость",f,()->apply(e->e.volume(read(delta))));
+                }else inputSelection();
+            }).setNegativeButton("Отмена",null).show();
+    }
+
+    private void inputSelection(){
+        LinearLayout f=form();
+        TextView info=new TextView(getContext());
+        info.setText("Отмеченные входы будут включены, остальные заглушены. Маршруты микшера сохранятся. Тип разъёма SPDIF не изменится.");
+        f.addView(info);
+        CheckBox[] active=new CheckBox[14];
+        for(int i=0;i<14;i++){
+            active[i]=enabled(f,!state.muted(i));
+            active[i].setText(code(i)+" · "+state.channelName(i));
+        }
+        ask("Источники",f,()->{
+            int mask=0;
+            for(int i=0;i<14;i++)if(active[i].isChecked())mask|=1<<i;
+            final int enabledMask=mask;
+            apply(e->e.inputs(enabledMask));
+        });
+    }
+
+    private void recallLocal(){
+        String[] list=new String[10];
+        for(int i=0;i<10;i++)list[i]=(i+1)+" · "+storage().getString(key(i+1)+"-name","Пусто");
+        popup=new AlertDialog.Builder(getContext()).setTitle("Пресеты телефона")
+            .setItems(list,(dialog,n)->{
+                String packed=storage().getString(key(n+1),null);
+                if(packed==null){note("Пустой слот");return;}
+                try{
+                    PaProtocol.State before=state;
+                    PaEditor editor=new PaEditor(before);
+                    PaEditor.Change change=editor.recall(editor.unpack(Base64.decode(packed,Base64.NO_WRAP)));
+                    if(change.packets.length==0){note("Параметры уже совпадают");return;}
+                    confirm("Применить «"+list[n]+"» к активному DSP? Команд: "+change.packets.length+
+                        ". Выключите усилители. При обрыве часть изменений может сохраниться. Память слотов DSP не перезаписывается.",
+                        ()->execute(()->PaProtocol.directEdit(link,before,change,()->detached),false,"Параметры DSP проверены"));
+                }catch(IOException|IllegalArgumentException ex){note(ex.getMessage());}
+            }).setNegativeButton("Отмена",null).show();
+    }
+
     private void slots(boolean save){
         if(busy)return;
+        if(direct&&!save){
+            String[] deviceNames=new String[11];
+            deviceNames[10]="Применить пресет с телефона…";
+            for(int i=0;i<10;i++)deviceNames[i]=(i+1)+" · "+state.names[i]+(state.settings[0]==i+1?"  ✓":"");
+            popup=new AlertDialog.Builder(getContext()).setTitle("Пресеты DSP")
+                .setItems(deviceNames,(dialog,n)->{
+                    if(n==10){recallLocal();return;}
+                    if(state.settings[0]==n+1)return;
+                    PaProtocol.State before=state;
+                    confirm("Переключить DSP на пресет "+(n+1)+"? Несохранённые изменения могут быть потеряны.",
+                        ()->execute(()->PaProtocol.switchSlot(link,before,n+1,()->detached),false,"Пресет DSP проверен"));
+                }).setNegativeButton("Отмена",null).show();
+            return;
+        }
         String[] names=new String[save?11:10];
         if(save)names[10]="Экспорт файла ASW…";
         for(int i=0;i<10;i++){

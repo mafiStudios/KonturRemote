@@ -157,25 +157,25 @@ final class PaProtocol {
 
         byte[] mute(int number, int channel, boolean muted) {
             int word = muted ? 0 : (state.inverted(channel) ? -1 : 1) << 24;
-            return scalar(number, state.gainTag(channel)-5, 0x11, word, false);
+            return scalar(number, channel, state.gainTag(channel)-5, 0x11, word, false);
         }
         byte[] polarity(int number, int channel, boolean inverted) {
             int word = state.muted(channel) ? 0 : (inverted ? -1 : 1) << 24;
-            return scalar(number, state.gainTag(channel)-5, 0x12, word, inverted);
+            return scalar(number, channel, state.gainTag(channel)-5, 0x12, word, inverted);
         }
         byte[] gain(int number, int channel, double db) {
             double raw = Math.pow(10, db/20) * 16777216;
             if (!(raw >= 1 && raw <= Integer.MAX_VALUE)) throw new IllegalArgumentException();
-            return scalar(number, state.gainTag(channel)+5, 0x10, (int)Math.round(raw), false);
+            return scalar(number, channel, state.gainTag(channel)+5, 0x10, (int)Math.round(raw), false);
         }
         byte[] delay(int number, int channel, int samples) {
             if (samples < 0 || Double.isNaN(state.delayMs(channel))) throw new IllegalArgumentException();
-            return scalar(number, state.gainTag(channel)+16, 4, samples, false);
+            return scalar(number, channel, state.gainTag(channel)+16, 4, samples, false);
         }
         byte[] route(int number, int input, int output, boolean on) {
             if (output < 14 || input < 0 || input >= 14) throw new IllegalArgumentException();
             int base = state.gainTag(output)+944;
-            byte[] b = scalar(number, base, 7, on ? 1 << 24 : 0, false);
+            byte[] b = scalar(number, output, base, 7, on ? 1 << 24 : 0, false);
             ByteBuffer v = ByteBuffer.wrap(b).order(java.nio.ByteOrder.LITTLE_ENDIAN);
             v.putShort(8,(short)(base-2+4*input));
             int address = (ByteBuffer.wrap(state.settings).getInt(base-4)&0xffffff)+input;
@@ -184,7 +184,7 @@ final class PaProtocol {
             v.putInt(2,(int)Protocol.crc(b,6));
             return b;
         }
-        private byte[] scalar(int number, int pos, int type, int word, boolean inverted) {
+        private byte[] scalar(int number, int channel, int pos, int type, int word, boolean inverted) {
             if (number < 0 || number > 255) throw new IllegalArgumentException();
             int size = type == 0x12 ? 5 : 4;
             ByteBuffer b = ByteBuffer.allocate(32).order(java.nio.ByteOrder.LITTLE_ENDIAN);
@@ -192,7 +192,7 @@ final class PaProtocol {
             b.putShort((short)(pos-2)).putShort((short)size).put(state.settings, pos-3, 3);
             b.order(java.nio.ByteOrder.BIG_ENDIAN).putInt(word);
             if (size == 5) b.put((byte)(inverted ? 1 : 0));
-            b.put((byte)type).put((byte)0x80);
+            b.put((byte)type).put((byte)Protocol.wireChannel(channel,14));
             b.order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(2, (int)Protocol.crc(b.array(), 6));
             return b.array();
         }
@@ -283,10 +283,19 @@ final class PaProtocol {
         requireMap(before);
         if(bench(before)||change==null||change.source!=before||!change.mapped)
             throw new IOException("Для этого параметра доступно только локальное редактирование");
-        if(change.message.length!=32 && change.message.length!=61 && change.message.length!=136)
+        if(change.packets.length>before.outputs*16+(14+before.outputs)*19)
+            throw new IOException("Слишком много команд PA");
+        for(byte[] packet:change.packets)if(packet.length!=32 && packet.length!=61 && packet.length!=136)
             throw new IOException("Неизвестный формат PA");
         if(cancelled==null||cancelled.requested())throw new IOException("Сеанс закрыт");
         return transaction(link,before,change,0,null,cancelled);
+    }
+
+    static State switchSlot(Protocol.Connect link,State before,int slot,Protocol.WriteCancelled cancelled) throws IOException {
+        requireMap(before);
+        if(bench(before)||slot<1||slot>10||cancelled==null||cancelled.requested())
+            throw new IOException("Недоступный слот PA");
+        return transaction(link,before,null,slot,null,cancelled);
     }
 
     private static State transaction(Protocol.Connect link,State before,PaEditor.Change change,
@@ -294,7 +303,8 @@ final class PaProtocol {
         boolean direct=cancelled!=null;
         validateIdentity(before.identity);
         if(direct){
-            if(slot!=0 || change==null || saveAs!=null)throw new IOException("Перезапись слота PA заблокирована");
+            if(saveAs!=null || (change==null ? slot<1||slot>10 : slot!=0))
+                throw new IOException("Перезапись слота PA заблокирована");
         }else if(!bench(before)) throw new IOException("Запись PA доступна только на имитаторе");
         try(Socket socket=link.open()){
             if(!direct && !socket.getInetAddress().isLoopbackAddress()) throw new IOException("Требуется локальный имитатор");
@@ -313,14 +323,17 @@ final class PaProtocol {
             byte[] expected=before.settings;
             if(change!=null){
                 expected=change.data;
-                if(change.message.length==32){
-                    byte[] cmd=change.message.clone();
+                if(change.packets.length>1)socket.setTcpNoDelay(true);
+                for(byte[] packet:change.packets){
+                    if(direct && cancelled.requested())throw new IOException("Запись прервана");
+                    if(packet.length!=32){pa.upload(0x28,0,packet);continue;}
+                    byte[] cmd=packet.clone();
                     cmd[6]=(byte)pa.number;
                     seal(cmd);
                     Protocol.send(pa.output,cmd);
                     pa.expect(8,0);
                     pa.number=(pa.number+1)&255;
-                }else pa.upload(0x28,0,change.message);
+                }
             }else{
                 same(before.slots,pa.readData(0x43,320));
                 byte[] stored=pa.transfer(pa.request(0x41,slot),n);
@@ -332,6 +345,11 @@ final class PaProtocol {
                     pa.upload(0x40,slot,payload);
                     same(named,pa.transfer(pa.request(0x41,slot),n));
                 }else{
+                    if(direct){
+                        stored[0]=before.settings[0];
+                        requireMap(new State(id,stored.clone(),before.slots,before.meters));
+                        if(cancelled.requested())throw new IOException("Смена пресета отменена");
+                    }
                     stored[0]=(byte)slot;
                     expected=stored;
                     same(expected,pa.transfer(pa.request(0x45,slot),n));

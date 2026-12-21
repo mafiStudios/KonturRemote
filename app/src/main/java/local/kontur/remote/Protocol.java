@@ -968,7 +968,11 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   return scalarPacket(output,object+4*input,address+input,7,raw,sequence);
  }
 
- private static int wireChannel(int channel){return channel<8?channel:0x80+channel-8;}
+ static int wireChannel(int channel,int inputs){
+  if(channel<0||inputs<1||inputs>128||channel>=inputs+128)throw new IllegalArgumentException("Канал вне диапазона");
+  return channel<inputs?channel:0x80+channel-inputs;
+ }
+ private static int wireChannel(int channel){return wireChannel(channel,8);}
 
  private static byte[] scalarPacket(int channel,int object,int address,int type,long raw,int sequence){
   if(sequence<0||sequence>255||raw<0||raw>0xffffffffL)throw new IllegalArgumentException("Некорректное значение");
