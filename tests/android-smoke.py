@@ -417,7 +417,10 @@ def run(directory):
     tools_menu()
     tap('Журнал диагностики')
     log = find('Записи диагностики', 'content-desc').get('text', '')
-    assert log.count('Подготовка сеанса записи: идентификация 0x30') == 1, log
+    # Four expected demo sessions: connect, two explicit preset changes,
+    # then one shared session for all subsequent controls. No extra sessions
+    # should be started by opening panels or changing individual sliders.
+    assert log.count('Подготовка сеанса записи: идентификация 0x30') == 4, log
     assert log.count('Процессор подтвердил приём команды (ACK)') >= 4, log
     assert 'Запись подтверждена обратным чтением' not in log, log
     assert 'Защита записи:' not in log, log
