@@ -83,7 +83,7 @@ final class ChannelPanel extends LinearLayout {
   return levels;
  }
  private boolean supportsBand(int channel,Snapshot.EqBand b){return pa||Snapshot.supportsLivePeq(channel,b);}
- void paResult(PaProtocol.State s)throws IOException{paState=s;showResult(s.settings,true);}
+ void paResult(PaProtocol.State s)throws IOException{paState=s;showResult(s.settings,demo);}
 
  private static final int NO_VOLUME_REQUEST=Integer.MIN_VALUE;
  private final int[] volumeOffsets=new int[2];
@@ -106,9 +106,39 @@ final class ChannelPanel extends LinearLayout {
  private boolean reconnectInProgress;
  private boolean leaveAfterWrite,submitScheduled;
  private EditText typing;
+ private boolean keyboardVisible,trackingSlider;
+ private final android.view.ViewTreeObserver.OnGlobalLayoutListener keyboardLayout=()->{
+  if(android.os.Build.VERSION.SDK_INT>=30)return;
+  android.graphics.Rect visible=new android.graphics.Rect();
+  getWindowVisibleDisplayFrame(visible);
+  int height=getRootView().getHeight();
+  if(height>0)keyboardVisibility(height-visible.height()>Math.max(dp(80),height/6));
+ };
+
+ private void keyboardVisibility(boolean visible){
+  boolean closed=keyboardVisible&&!visible;
+  keyboardVisible=visible;
+  if(closed&&typing!=null)finishInput();
+ }
+
+ private void finishInput(){
+  typing=null;
+  requestFocus();
+  hideKeyboard();
+  flushSoon();
+ }
+ @Override public android.view.WindowInsets onApplyWindowInsets(android.view.WindowInsets insets){
+  if(android.os.Build.VERSION.SDK_INT>=30)
+   keyboardVisibility(insets.isVisible(android.view.WindowInsets.Type.ime()));
+  return super.onApplyWindowInsets(insets);
+ }
+ @Override protected void onAttachedToWindow(){
+  super.onAttachedToWindow();
+  if(android.os.Build.VERSION.SDK_INT<30)getViewTreeObserver().addOnGlobalLayoutListener(keyboardLayout);
+ }
  private final Runnable submit=()->{
   submitScheduled=false;
-  if(!dirty||busy||stale||commit==null||typing!=null)return;
+  if(!dirty||busy||stale||commit==null||trackingSlider||typing!=null)return;
   dirty=false;
   commit.run();
   if(!busy)finishNavigation();
@@ -205,6 +235,8 @@ final class ChannelPanel extends LinearLayout {
  }
 
  @Override protected void onDetachedFromWindow(){
+  getViewTreeObserver().removeOnGlobalLayoutListener(keyboardLayout);
+  keyboardVisible=false;typing=null;trackingSlider=false;
   cancelSubmit();
   cancelVolume();
   dirty=false;
@@ -214,6 +246,8 @@ final class ChannelPanel extends LinearLayout {
  boolean backToChannels(){
   if(page==Page.VOLUME)return busy;
   if(page==Page.CHANNELS)return busy;
+  if(typing!=null){finishInput();return true;}
+  if(trackingSlider)return true;
   requestFocus();
   leaveAfterWrite=true;
   cancelSubmit();
@@ -294,6 +328,7 @@ final class ChannelPanel extends LinearLayout {
  }
 
  private void render(int position){
+  typing=null;trackingSlider=false;
   retry=null;retryButton.setVisibility(GONE);
   retryButton.setText("Повторить отправку");
   if(reconnect!=null){
@@ -436,24 +471,31 @@ final class ChannelPanel extends LinearLayout {
   slider.setRotation(-90);
   slider.setContentDescription(title);
   slider.setMax(range.ceiling-range.floor);slider.setProgress(volumeOffsets[fader]-range.floor);
-  slider.setKeyProgressIncrement(1);
+  slider.setKeyProgressIncrement(4);
   boolean enabled=editable()&&range.adjustable;
   slider.setEnabled(enabled);more.setEnabled(enabled);less.setEnabled(enabled);
   track.addView(slider,new android.widget.FrameLayout.LayoutParams(length,dp(45),Gravity.CENTER));
   addSpaced(host,less,dp(61),dp(compactVolume?32:38),2);
   value.setText(mask==0?"Выбери выходы":range.adjustable?volumeLabel(volumeOffsets[fader]):"Недоступно");
-  boolean[] cancelled={false},outsideThumb={false};
-  slider.setOnTouchListener((view,event)->{
-   switch(event.getActionMasked()){
-    case android.view.MotionEvent.ACTION_DOWN:
-     cancelled[0]=false;
-     float thumb=slider.getThumb().getBounds().exactCenterX()+slider.getPaddingLeft()-slider.getThumbOffset();
-     if(slider.getLayoutDirection()==View.LAYOUT_DIRECTION_RTL)thumb=slider.getWidth()-thumb;
-     outsideThumb[0]=Math.abs(event.getX()-thumb)>dp(16);
-     break;
-    case android.view.MotionEvent.ACTION_CANCEL:cancelled[0]=true;break;
+  boolean[] cancelled={false};
+  slider.setOnTouchListener(new View.OnTouchListener(){
+   float shift;
+   @Override public boolean onTouch(View view,android.view.MotionEvent event){
+    if(!view.isEnabled())return false;
+    switch(event.getActionMasked()){
+     case android.view.MotionEvent.ACTION_DOWN:
+      view.getParent().requestDisallowInterceptTouchEvent(true);
+      cancelled[0]=false;
+      // Preserve the starting volume, even if the finger lands off-centre.
+      float thumb=slider.getThumb().getBounds().exactCenterX()+slider.getPaddingLeft()-slider.getThumbOffset();
+      if(slider.getLayoutDirection()==View.LAYOUT_DIRECTION_RTL)thumb=slider.getWidth()-thumb;
+      shift=thumb-event.getX();
+      break;
+     case android.view.MotionEvent.ACTION_CANCEL:cancelled[0]=true;break;
+    }
+    event.offsetLocation(shift,0);
+    return false;
    }
-   return outsideThumb[0];
   });
   slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
    public void onStartTrackingTouch(SeekBar bar){draggingVolume[fader]=true;}
@@ -461,7 +503,7 @@ final class ChannelPanel extends LinearLayout {
     if(!user)return;
     int next=range.floor+progress;
     value.setText(volumeLabel(next));
-    requestVolume(fader,next,!draggingVolume[fader]);
+    if(!draggingVolume[fader])requestVolume(fader,next);
    }
    public void onStopTrackingTouch(SeekBar bar){
     draggingVolume[fader]=false;
@@ -470,18 +512,18 @@ final class ChannelPanel extends LinearLayout {
      bar.setProgress(volumeOffsets[fader]-range.floor);value.setText(volumeLabel(volumeOffsets[fader]));
      return;
     }
-    requestVolume(fader,range.floor+bar.getProgress(),true);
+    requestVolume(fader,range.floor+bar.getProgress());
    }
   });
   View.OnClickListener step=view->{
-   int stepSize=view==more?1:-1;
+   int stepSize=view==more?4:-4; // Quarter-dB units.
    int next=Math.max(0,Math.min(slider.getMax(),slider.getProgress()+stepSize));
    if(next==slider.getProgress()&&view==more&&range.limiting>=0){
     showFeedback("Предел усиления · "+name(range.limiting));return;
    }
    slider.setProgress(next);
    value.setText(volumeLabel(range.floor+next));
-   requestVolume(fader,range.floor+next,true);
+   requestVolume(fader,range.floor+next);
   };
   more.setOnClickListener(step);less.setOnClickListener(step);
   slider.setOnKeyListener((view,key,event)->{
@@ -496,11 +538,11 @@ final class ChannelPanel extends LinearLayout {
   return String.format(Locale.getDefault(),"%+.2f дБ",offset/4.0);
  }
 
- private void requestVolume(int fader,int value,boolean last){
+ private void requestVolume(int fader,int value){
   if(!editable()||!isAttachedToWindow())return;
   requestedVolume[fader]=value;
-  if(last){removeCallbacks(sendVolume);volumeScheduled=false;}
-  scheduleVolume(last?0:140);
+  removeCallbacks(sendVolume);volumeScheduled=false;
+  scheduleVolume(0);
  }
 
  private boolean volumePending(){return requestedVolume[0]!=NO_VOLUME_REQUEST||requestedVolume[1]!=NO_VOLUME_REQUEST;}
@@ -826,7 +868,7 @@ final class ChannelPanel extends LinearLayout {
    Button toggle=button(enabled[i]?"Вкл":"Выкл",enabled[i]);
    toggle.setEnabled(editable());
    Double savedLevel=mixerMemory.get(route);
-   double db=enabled[i]?round(Snapshot.db(levels[i]),0.25):savedLevel==null?(pa?0:Protocol.MIXER_MIN_DB):savedLevel;
+   double db=enabled[i]?round(Snapshot.db(levels[i]),0.01):savedLevel==null?(pa?0:Protocol.MIXER_MIN_DB):savedLevel;
    remembered[i]=format(db,2);
    faders[i]=new Numeric(card,"",enabled[i]?db:Double.NaN,Protocol.MIXER_MIN_DB,0,0.25,2,true,editable(),()->{
     if(!enabled[i]){enabled[i]=true;toggle.setText("Вкл");style(toggle,true);}
@@ -876,7 +918,7 @@ final class ChannelPanel extends LinearLayout {
    for(int i=0;i<desired.length;i++){
     if(!enabled[i])continue;
     double db=faders[i].value();
-    desired[i]=actual[i]!=0&&db==round(Snapshot.db(actual[i]),0.25)?actual[i]:Snapshot.encode(round(db,0.25));
+    desired[i]=actual[i]!=0&&db==round(Snapshot.db(actual[i]),0.01)?actual[i]:Snapshot.encode(round(db,0.01));
    }
    if(java.util.Arrays.equals(actual,desired))return;
    byte[] before=snapshot;
@@ -914,7 +956,7 @@ final class ChannelPanel extends LinearLayout {
   }
   LinearLayout gainDelay=card(body);channelControls=gainDelay;
   channelControlsPosition=body.indexOfChild(gainDelay);
-  Numeric gain=new Numeric(gainDelay,"Усиление, дБ",round(selected.gainDb,0.01),pa?-60:-40,pa?12:15,0.25,2,false,editable,refresh);
+  Numeric gain=new Numeric(gainDelay,"Усиление, дБ",round(selected.gainDb,0.01),pa?-60:-40,pa?12:15,1,2,false,editable,refresh);
   int affected=(links.synchronizedChannels(channel,Parameter.GAIN)|links.groupedOutputs(channel))&~(1<<channel);
   if(affected!=0){
    java.util.List<String> targets=new java.util.ArrayList<>();
@@ -962,7 +1004,7 @@ final class ChannelPanel extends LinearLayout {
    eq.addView(phase);
    String[] names={"Частота, Гц","Добротность Q","Усиление, дБ"};
    double[] lows={PeqPreview.MIN_HZ,PeqPreview.MIN_Q,PeqPreview.MIN_GAIN};
-   double[] highs={PeqPreview.MAX_HZ,PeqPreview.MAX_Q,PeqPreview.MAX_GAIN},steps={1,0.1,0.25};
+   double[] highs={PeqPreview.MAX_HZ,PeqPreview.MAX_Q,PeqPreview.MAX_GAIN},steps={1,0.1,1};
    boolean inline=wide&&!narrow(400);
    LinearLayout parameters=inline?row():eq;
    if(inline){parameters.setGravity(Gravity.TOP);addSpaced(eq,parameters,-1,-2,4);}
@@ -1289,7 +1331,8 @@ final class ChannelPanel extends LinearLayout {
   final String label,initial;
   final double min,max,step;
   final int decimals;
-  boolean binding,edited,dragging;
+  boolean binding,edited,dragging,cancelled;
+  String dragStart;
   Numeric(LinearLayout parent,String label,double value,double min,double max,double step,int decimals,boolean slider,boolean allowed,Runnable changed){
    this.label=label;this.min=min;this.max=max;this.step=step;this.decimals=decimals;
    line=row();
@@ -1316,12 +1359,33 @@ final class ChannelPanel extends LinearLayout {
 
     this.slider.setContentDescription(label);addSpaced(parent,this.slider,-1,controlSize(),4);
     syncSlider(value);
+    this.slider.setOnTouchListener((v,e)->{
+     if(e.getActionMasked()==android.view.MotionEvent.ACTION_DOWN){
+      v.getParent().requestDisallowInterceptTouchEvent(true);
+      cancelled=false;
+     }else if(e.getActionMasked()==android.view.MotionEvent.ACTION_CANCEL)cancelled=true;
+     return false;
+    });
     this.slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
      @Override public void onProgressChanged(SeekBar bar,int progress,boolean user){
-      if(user&&editable())field.setText(format(min+(max-min)*progress/bar.getMax(),decimals));
+      if(!user||!editable())return;
+      String next=format(min+(max-min)*progress/bar.getMax(),decimals);
+      if(dragging)setText(next);else field.setText(next);
      }
-     @Override public void onStartTrackingTouch(SeekBar bar){ChannelPanel.this.requestFocus();dragging=true;}
-     @Override public void onStopTrackingTouch(SeekBar bar){dragging=false;flushSoon();}
+     @Override public void onStartTrackingTouch(SeekBar bar){
+      trackingSlider=dragging=true;
+      dragStart=field.getText().toString();
+      cancelSubmit();
+      ChannelPanel.this.requestFocus();
+      hideKeyboard();
+     }
+     @Override public void onStopTrackingTouch(SeekBar bar){
+      trackingSlider=dragging=false;
+      String next=field.getText().toString();
+      if(cancelled)setText(dragStart);
+      else if(!next.equals(dragStart))field.setText(next);
+      flushSoon();
+     }
     });
    }
    field.addTextChangedListener(new TextWatcher(){
@@ -1330,20 +1394,24 @@ final class ChannelPanel extends LinearLayout {
      if(binding||!editable())return;
      edited=true;
      try{syncSlider(parse(s.toString()));}catch(IllegalArgumentException ignored){}
+     if(field.hasFocus()){typing=field;cancelSubmit();}
      changed.run();
-     if(!dragging&&field.hasFocus()){typing=field;cancelSubmit();}
     }
     @Override public void afterTextChanged(Editable s){}
    });
    field.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
    field.setOnFocusChangeListener((v,focused)->{
-    if(!focused&&typing==field){typing=null;flushSoon();}
+    if(!focused&&typing==field&&!keyboardVisible){typing=null;flushSoon();}
    });
    field.setOnEditorActionListener((v,action,event)->{
-    if(action!=android.view.inputmethod.EditorInfo.IME_ACTION_DONE)return false;
-    ChannelPanel.this.requestFocus();hideKeyboard();flushSoon();return true;
+    boolean enter=event!=null&&(event.getKeyCode()==android.view.KeyEvent.KEYCODE_ENTER||
+     event.getKeyCode()==android.view.KeyEvent.KEYCODE_NUMPAD_ENTER);
+    if(!enter&&action!=android.view.inputmethod.EditorInfo.IME_ACTION_DONE)return false;
+    if(!enter||event.getAction()==android.view.KeyEvent.ACTION_UP)finishInput();
+    return true;
    });
-   minus.setOnClickListener(v->bump(-step));plus.setOnClickListener(v->bump(step));allow(allowed);
+   double buttonStep=page==Page.MIXER?1:step;
+   minus.setOnClickListener(v->bump(-buttonStep));plus.setOnClickListener(v->bump(buttonStep));allow(allowed);
   }
   void inlineSlider(int position,boolean compactField){
    LayoutParams fieldSize=(LayoutParams)field.getLayoutParams();
@@ -1372,7 +1440,7 @@ final class ChannelPanel extends LinearLayout {
   }
   private void bump(double delta){
    if(!editable())return;
-   requestFocus();
+   requestFocus();hideKeyboard();
    double current;
    try{current=parse(field.getText().toString());}catch(IllegalArgumentException e){current=min-delta;}
    field.setText(format(Math.max(min,Math.min(max,current+delta)),decimals));
@@ -1388,11 +1456,11 @@ final class ChannelPanel extends LinearLayout {
   dirty=true;retry=null;retryButton.setVisibility(GONE);
   if(!busy){
    showFeedback("");
-   if(!submitScheduled){submitScheduled=true;postDelayed(submit,120);}
+   if(typing==null&&!trackingSlider&&!submitScheduled){submitScheduled=true;postDelayed(submit,120);}
   }
  }
  private void cancelSubmit(){removeCallbacks(submit);submitScheduled=false;}
- private void flushSoon(){cancelSubmit();if(dirty&&!busy)post(submit);}
+ private void flushSoon(){cancelSubmit();if(dirty&&!busy&&typing==null&&!trackingSlider){submitScheduled=true;post(submit);}}
  private boolean editable(){return apply!=null&&!stale&&(page!=Page.CHANNELS||!busy);}
  private void confirmEqReset(Runnable reset){
   byte[] before=snapshot;
@@ -1436,7 +1504,7 @@ final class ChannelPanel extends LinearLayout {
    boolean keepControls=volumePending()||gainWrite&&(draggingVolume[0]||draggingVolume[1]);
    gainWrite=false;
    if(keepControls){
-    showFeedback("");scheduleVolume(140);return;
+    showFeedback("");scheduleVolume(0);return;
    }
    render(scroll.getScrollY());showFeedback(feedback);return;
   }

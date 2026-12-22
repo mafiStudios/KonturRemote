@@ -81,6 +81,31 @@ def tap(value, prop='text', scroll=None):
     adb('shell', 'input', 'tap', str(x), str(y))
 
 
+def check_mixer_input():
+    field = 'Вход 1 · уровень маршрута, дБ'
+    slider = find('Вход 1 · регулятор уровня маршрута', 'content-desc')
+    left, top, right, bottom = rectangle(slider)
+    y = str((top + bottom) // 2)
+    adb('shell', 'input', 'swipe', str(right - (right-left)//5), y,
+        str(left + (right-left)//3), y, '650')
+    find('Изменения применены')
+    value = find(field, 'content-desc').get('text')
+    assert -40 < float(value.replace(',', '.')) < -15, value
+    tap(field, 'content-desc')
+    adb('shell', 'input', 'keyevent', 'KEYCODE_MOVE_END', *(['KEYCODE_DEL'] * 8))
+    adb('shell', 'input', 'text', '-1')
+    time.sleep(0.4)
+    tree = hierarchy()
+    assert any(n.get('content-desc') == field and n.get('text') == '-1' for n in tree.iter('node'))
+    assert not any(n.get('text') == 'Изменения применены' for n in tree.iter('node'))
+    adb('shell', 'input', 'text', '.37')
+    adb('shell', 'input', 'keyevent', 'KEYCODE_ENTER')
+    find('Изменения применены')
+    tap('Назад', 'content-desc')
+    tap('Микшер')
+    assert find(field, 'content-desc').get('text') == '-1.37'
+
+
 def screenshot(directory, name):
     directory.mkdir(parents=True, exist_ok=True)
     (directory / (name + '.png')).write_bytes(adb('exec-out', 'screencap', '-p'))
@@ -283,13 +308,14 @@ def run(directory):
     find('-40')
     tap('Вход 1 · уменьшить уровень маршрута', 'content-desc')
     find('Изменения применены')
-    assert find('Вход 1 · уровень маршрута, дБ', 'content-desc').get('text') == '-0.25'
+    assert find('Вход 1 · уровень маршрута, дБ', 'content-desc').get('text') == '-1.00'
     tap('Вкл')
     find('Изменения применены')
     tap('Выкл')
-    assert find('Вход 1 · уровень маршрута, дБ', 'content-desc').get('text') == '-0.25'
+    assert find('Вход 1 · уровень маршрута, дБ', 'content-desc').get('text') == '-1.00'
     find('Изменения применены')
     screenshot(directory, '03-mixer-light')
+    check_mixer_input()
 
     tap('Назад', 'content-desc')
     tap('Настройка')
@@ -366,6 +392,7 @@ def run(directory):
         tap('Микшер')
         find('Вход 8 · регулятор уровня маршрута', 'content-desc')
         screenshot(directory, '09-tablet-mixer')
+        check_mixer_input()
         tap('Назад', 'content-desc')
         tap('Настройка')
         graph = find('Амплитудно-частотная характеристика', 'content-desc')

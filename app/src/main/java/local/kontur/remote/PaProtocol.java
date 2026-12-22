@@ -14,7 +14,8 @@ final class PaProtocol {
     private final DataInputStream input;
     private final OutputStream output;
     private final Socket socket;
-    private final long deadline;
+    private long deadline;
+    private final Protocol.CommandTiming timing=new Protocol.CommandTiming();
     private int number = 10;
 
     PaProtocol(Socket socket) throws IOException {
@@ -25,7 +26,7 @@ final class PaProtocol {
     }
 
     private byte[] read(int size) throws IOException {
-        return Protocol.readFor(input, socket, size, Protocol.SETTINGS_BLOCK_TIMEOUT_MS, deadline, "PA");
+        return timing.reply(input, socket, size, Protocol.SETTINGS_BLOCK_TIMEOUT_MS, deadline, "PA");
     }
 
     private static byte[] service(int status, int number, int id) {
@@ -217,7 +218,7 @@ final class PaProtocol {
         ByteBuffer v=ByteBuffer.wrap(header).order(java.nio.ByteOrder.LITTLE_ENDIAN);
         v.putInt(7,payload.length).putInt(11,op==0x40 ? slot : payload.length);
         seal(header);
-        Protocol.send(output,header);
+        timing.sendPacket(output,header);
         expect(8,0);
         int id=11;
         for(int p=0;p<payload.length;p+=503,id++) {
@@ -226,8 +227,8 @@ final class PaProtocol {
             byte[] block=new byte[size+4];
             System.arraycopy(payload,p,block,4,size);
             ByteBuffer.wrap(block).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt((int)Protocol.crc(block,4));
-            Protocol.send(output,service(6,number,id));
-            Protocol.send(output,block);
+            timing.sendPacket(output,service(6,number,id));
+            timing.sendPacket(output,block);
             expect(p+size==payload.length ? 7 : 6,id);
         }
         number=(number+1)&255;
@@ -277,7 +278,16 @@ final class PaProtocol {
         if(!expected.equals(Protocol.hex(hash.digest())))throw new IOException("Адреса PA отличаются от карты KADSP. Запись запрещена.");
     }
 
-    static State directEdit(Protocol.Connect link,State before,PaEditor.Change change,Protocol.WriteCancelled cancelled) throws IOException {
+    static boolean canControl(State state) {
+        try {
+            requireMap(state);
+            return true;
+        } catch (IOException incompatible) {
+            return false;
+        }
+    }
+
+    private static void validateEdit(State before,PaEditor.Change change,Protocol.WriteCancelled cancelled)throws IOException{
         requireMap(before);
         if(bench(before)||change==null||change.source!=before||!change.mapped)
             throw new IOException("Для этого параметра доступно только локальное редактирование");
@@ -286,6 +296,72 @@ final class PaProtocol {
         for(byte[] packet:change.packets)if(packet.length!=32 && packet.length!=61 && packet.length!=136)
             throw new IOException("Неизвестный формат PA");
         if(cancelled==null||cancelled.requested())throw new IOException("Сеанс закрыт");
+    }
+
+    private void sendEdit(PaEditor.Change change,Protocol.WriteCancelled cancelled)throws IOException{
+        for(byte[] packet:change.packets){
+            if(cancelled!=null && cancelled.requested())throw new IOException("Запись прервана");
+            if(packet.length!=32){upload(0x28,0,packet);continue;}
+            byte[] cmd=packet.clone();
+            cmd[6]=(byte)number;
+            seal(cmd);
+            timing.sendPacket(output,cmd);
+            expect(8,0);
+            number=(number+1)&255;
+        }
+    }
+
+    // Owned by the device worker. A failed write is never replayed.
+    static final class Live implements AutoCloseable {
+        private final Protocol.Connect link;
+        private final Protocol.Log log;
+        private PaProtocol pa;
+        private byte[] meters;
+        Live(Protocol.Connect link,Protocol.Log log){this.link=link;this.log=log;}
+        public void close(){
+            if(pa!=null)try{pa.socket.close();}catch(IOException ignored){}
+            pa=null;
+            meters=null;
+        }
+        byte[] poll(State state)throws IOException{
+            try{
+                if(pa==null){
+                    long start=System.nanoTime();
+                    Socket socket=link.open();
+                    try{
+                        pa=new PaProtocol(socket);
+                        socket.setTcpNoDelay(true);
+                        Protocol.send(pa.output,Protocol.frame(0x30,new byte[0]));
+                        byte[] id=pa.read(128);
+                        link.verifyIdentity(id);
+                        same(state.identity,id);
+                    }catch(IOException|RuntimeException error){
+                        try{socket.close();}catch(IOException ignored){}
+                        throw error;
+                    }
+                    Protocol.log(log,"PA: соединение и идентификация "+(System.nanoTime()-start)/1000000+" мс");
+                }
+                pa.deadline=System.nanoTime()+550000000L;
+                meters=pa.readData(0x24,state.meters.length);
+                if(meters[4*(14+state.outputs)]!=state.settings[0])throw new IOException("Сменился пресет PA");
+                return meters;
+            }catch(IOException|RuntimeException error){close();throw error;}
+        }
+        State edit(State state,PaEditor.Change change,Protocol.WriteCancelled cancelled)throws IOException{
+            validateEdit(state,change,cancelled);
+            if(pa==null)poll(state);
+            try{
+                pa.deadline=System.nanoTime()+Protocol.DOWNLOAD_TOTAL_TIMEOUT_MS*1000000L;
+                pa.timing.reset();
+                try{pa.sendEdit(change,cancelled);}
+                finally{Protocol.log(log,"PA: "+pa.timing.report());}
+                return new State(state.identity,change.data,state.slots,meters);
+            }catch(IOException|RuntimeException error){close();throw error;}
+        }
+    }
+
+    static State directEdit(Protocol.Connect link,State before,PaEditor.Change change,Protocol.WriteCancelled cancelled) throws IOException {
+        validateEdit(before,change,cancelled);
         return transaction(link,before,change,0,null,cancelled);
     }
 
@@ -312,51 +388,37 @@ final class PaProtocol {
             link.verifyIdentity(id);
             same(before.identity,id);
             int n=before.settings.length;
-            same(before.settings,pa.readData(0x41,n));
-            if(direct){
-                byte[] meters=pa.readData(0x24,before.meters.length);
-                if(meters[4*(14+before.outputs)]!=before.settings[0])throw new IOException("Сменился пресет PA");
-                if(cancelled.requested()||Thread.currentThread().isInterrupted()) throw new IOException("Запись отменена");
-            }
-            byte[] expected=before.settings;
+            socket.setTcpNoDelay(true);
+            byte[] meters=pa.readData(0x24,before.meters.length);
+            if(meters[4*(14+before.outputs)]!=before.settings[0])throw new IOException("Сменился пресет PA");
+            if(direct && (cancelled.requested()||Thread.currentThread().isInterrupted())) throw new IOException("Запись отменена");
             if(change!=null){
-                expected=change.data;
-                if(change.packets.length>1)socket.setTcpNoDelay(true);
-                for(byte[] packet:change.packets){
-                    if(direct && cancelled.requested())throw new IOException("Запись прервана");
-                    if(packet.length!=32){pa.upload(0x28,0,packet);continue;}
-                    byte[] cmd=packet.clone();
-                    cmd[6]=(byte)pa.number;
-                    seal(cmd);
-                    Protocol.send(pa.output,cmd);
-                    pa.expect(8,0);
-                    pa.number=(pa.number+1)&255;
-                }
-            }else{
-                same(before.slots,pa.readData(0x43,320));
-                byte[] stored=pa.transfer(pa.request(0x41,slot),n);
-                same(Arrays.copyOfRange(before.slots,32*(slot-1),32*slot),Arrays.copyOfRange(stored,2,34));
-                if(saveAs!=null){
-                    byte[] named=new PaEditor(before).named(saveAs);
-                    byte[] payload=new byte[n+2];
-                    ByteBuffer.wrap(payload).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(n+2).put(named,2,n-2);
-                    pa.upload(0x40,slot,payload);
-                    same(named,pa.transfer(pa.request(0x41,slot),n));
-                }else{
-                    if(direct){
-                        stored[0]=before.settings[0];
-                        requireMap(new State(id,stored.clone(),before.slots,before.meters));
-                        if(cancelled.requested())throw new IOException("Смена пресета отменена");
-                    }
-                    stored[0]=(byte)slot;
-                    expected=stored;
-                    same(expected,pa.transfer(pa.request(0x45,slot),n));
-                }
+                pa.sendEdit(change,cancelled);
+                // Advance the local snapshot only after every packet was acknowledged.
+                return new State(id,change.data,before.slots,meters);
             }
+            if(saveAs==null){
+                // Slot selection itself returns the entire new snapshot.
+                byte[] selected=pa.transfer(pa.request(0x45,slot),n);
+                if(selected[0]!=slot)throw new IOException("Смена пресета PA не подтверждена");
+                State result=new State(id,selected,pa.readData(0x43,320),pa.readData(0x24,meters.length));
+                if(direct)requireMap(result);
+                return result;
+            }
+            // Only the local bench can overwrite a stored slot.
+            same(before.settings,pa.readData(0x41,n));
+            same(before.slots,pa.readData(0x43,320));
+            byte[] stored=pa.transfer(pa.request(0x41,slot),n);
+            same(Arrays.copyOfRange(before.slots,32*(slot-1),32*slot),Arrays.copyOfRange(stored,2,34));
+            byte[] named=new PaEditor(before).named(saveAs);
+            byte[] payload=new byte[n+2];
+            ByteBuffer.wrap(payload).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(n+2).put(named,2,n-2);
+            pa.upload(0x40,slot,payload);
+            same(named,pa.transfer(pa.request(0x41,slot),n));
             byte[] actual=pa.readData(0x41,n);
-            same(expected,actual);
+            same(before.settings,actual);
             byte[] slots=pa.readData(0x43,320);
-            if(saveAs!=null && !name(slots,32*(slot-1)).equals(saveAs.trim()))
+            if(!name(slots,32*(slot-1)).equals(saveAs.trim()))
                 throw new IOException("Имя пресета не подтверждено");
             return new State(id,actual,slots,pa.readData(0x24,before.meters.length));
         }

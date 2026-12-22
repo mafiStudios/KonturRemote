@@ -13,7 +13,7 @@ import java.io.IOException;
 import java.util.concurrent.Executor;
 import static local.kontur.remote.FriendlyUi.*;
 
-/** Starts in local mode. Direct parameter editing requires an explicit session choice. */
+/** A verified device is controlled directly. Unknown address maps are read-only. */
 final class PaChannelPanel {
     PaProtocol.State state;
     private final Protocol.Connect link;
@@ -21,7 +21,13 @@ final class PaChannelPanel {
     private final Export export;
     private final Executor worker;
     private final boolean bench;
-    boolean busy,dirty,direct,uncertain,localCopy;
+    private final boolean direct,compatible;
+    volatile boolean busy;
+    boolean dirty,uncertain;
+    final PaProtocol.Live live;
+    private final Protocol.Log log;
+    void release(){if(live!=null)worker.execute(live::close);}
+    boolean writable(){return compatible&&!uncertain&&!detached;}
     private volatile boolean detached;
     private AlertDialog popup;
 
@@ -32,28 +38,32 @@ final class PaChannelPanel {
     private void post(Runnable r){context.runOnUiThread(()->{if(!detached)r.run();});}
     private void render(){update.run();}
     boolean demo(){return demo!=null;}
-    void close(){detached=true;if(popup!=null)popup.dismiss();}
-    String label(){return state.model+" · "+(demo()?"Демо":bench?"Имитатор":uncertain?"Подключитесь снова":direct?"Управление DSP":"Локально");}
+    void close(){detached=true;release();if(popup!=null)popup.dismiss();}
+    String label(){return state.model+" · "+(demo()?"Демо":bench?"Имитатор":uncertain?"Подключитесь снова":direct?"Управление DSP":"Только чтение · карта не подтверждена");}
     void menu(){
-        if(busy)return;
-        String[] items={"Выбрать пресет","Сохранить пресет","Источники",direct?"Редактировать локально":"Управлять DSP"};
+        if(busy||!writable())return;
+        String[] items={"Выбрать пресет","Сохранить пресет","Источники"};
         popup=new AlertDialog.Builder(context).setTitle(label()).setItems(
-            java.util.Arrays.copyOf(items,bench?3:4),(dialog,n)->{
-                if(n<2)slots(n==1);else if(n==2)inputSelection();else mode();
+            items,(dialog,n)->{
+                if(n<2)slots(n==1);else inputSelection();
             }).setNegativeButton("Отмена",null).show();
     }
     PaChannelPanel(android.app.Activity context, PaProtocol.State state, PaDemoDevice demo, Runnable update,
-                   Protocol.Connect link, Executor worker, Export export) {
+                   Protocol.Connect link, Executor worker, Export export, Protocol.Log log) {
         this.context=context;this.demo=demo;this.update=update;
         this.state = state;
         this.link = link;
         this.export = export;
         this.worker = worker;
         this.bench = demo!=null||PaProtocol.bench(state);
+        this.compatible = PaProtocol.canControl(state);
+        this.direct = compatible&&!bench;
+        this.log=log;
+        live=direct?new PaProtocol.Live(link,log):null;
 
     }
     void write(ChannelPanel panel,byte[] before,ChannelPanel.Operation ignored,ChannelPanel.FastEdit fast){
-        if(busy||detached||before!=state.settings||fast==null||uncertain){
+        if(busy||!writable()||before!=state.settings||fast==null){
             panel.showWriteRejected();return;
         }
         try{
@@ -74,22 +84,6 @@ final class PaChannelPanel {
         Toast.makeText(getContext(),message==null?"Ошибка PA":message,Toast.LENGTH_LONG).show();
     }
 
-    private void mode(){
-        if(busy)return;
-        if(uncertain){note("Состояние DSP не подтверждено. Подключитесь снова.");return;}
-        if(direct){direct=false;render();note("Дальнейшие изменения останутся на телефоне");return;}
-        if(localCopy){note("Открыта локальная копия. Подключитесь снова для управления DSP.");return;}
-        try{PaProtocol.requireMap(state);}catch(IOException e){note(e.getMessage());return;}
-        popup=new AlertDialog.Builder(getContext()).setTitle("Управление DSP · "+state.firmware)
-            .setMessage("Экспериментальный режим. Перед первой проверкой выключите усилители. "+
-                "Изменения сразу отправляются процессору. На физическом устройстве запись ещё не проверена. "+
-                "Кодирование каналов кроме OUT1 перенесено с A8 и C8. Групповые команды выполняются последовательно. "+
-                "Пресеты сохраняются на телефоне. Перезапись памяти DSP отключена.")
-            .setNegativeButton("Отмена",null).setPositiveButton("Управлять DSP",(dialog,n)->{
-                direct=true;render();
-            }).show();
-    }
-
     private void confirm(String question,Runnable yes){
         popup=new AlertDialog.Builder(getContext()).setMessage(question)
             .setNegativeButton("Отмена",null).setPositiveButton("Да",(dialog,n)->yes.run()).show();
@@ -104,11 +98,13 @@ final class PaChannelPanel {
     }
 
     private void execute(Operation op,boolean changed,String success,ChannelPanel panel){
-        if(busy||detached)return;
+        if(busy||!writable())return;
         busy=true;
         render();
+        long queued=System.nanoTime();
         worker.execute(()->{
             try{
+                if(direct)Protocol.log(log,"PA: очередь "+(System.nanoTime()-queued)/1000000+" мс");
                 PaProtocol.State result=op.run();
                 post(()->{
                     busy=false;
@@ -121,7 +117,7 @@ final class PaChannelPanel {
             }catch(IOException|RuntimeException error){
                 post(()->{
                     busy=false;
-                    if(direct){direct=false;uncertain=true;}
+                    if(direct)uncertain=true;
                     if(panel!=null)panel.showFailure(error.getMessage());
                     render();
                     note(uncertain?"Запись не подтверждена. Подключитесь снова. "+error.getMessage():error.getMessage());
@@ -131,21 +127,19 @@ final class PaChannelPanel {
     }
 
     private void apply(Edit edit,ChannelPanel panel){
-        if(busy)return;
+        if(busy||!writable())return;
         PaProtocol.State before=state;
         PaEditor editor=new PaEditor(before);
         try{
             PaEditor.Change change=edit.make(editor);
             if(java.util.Arrays.equals(before.settings,change.data))return;
-            boolean send=direct;
-            if(send&&!change.mapped){note("Эта команда не подтверждена. Доступно локальное редактирование.");return;}
-            if(!bench&&!send)localCopy=true;
+            if(direct&&!change.mapped){if(panel!=null)panel.showWriteRejected();note("Эта команда не подтверждена.");return;}
             execute(()->{
                 if(detached)throw new IOException("Сеанс закрыт");
                 if(demo()){demo.apply(change);return demo.state();}
-                if(send)return PaProtocol.directEdit(link,before,change,()->detached);
-                return bench?PaProtocol.edit(link,before,change):editor.copy(change.data);
-            },!send,send?"DSP · Изменение проверено":!bench&&!dirty?"Изменения только на телефоне. DSP не изменён.":null,panel);
+                if(direct)return live.edit(before,change,()->detached);
+                return PaProtocol.edit(link,before,change);
+            },!direct,null,panel);
         }catch(IllegalArgumentException ex){note(ex.getMessage());}
     }
 
@@ -177,7 +171,7 @@ final class PaChannelPanel {
     }
 
     private void ask(String title,LinearLayout content,Runnable accept){
-        ask(title,content,demo()?"В демо":bench?"На имитатор":direct?"В DSP":"Локально",accept);
+        ask(title,content,demo()?"В демо":bench?"На имитатор":"В DSP",accept);
     }
 
     private void ask(String title,LinearLayout content,String action,Runnable accept){
@@ -227,7 +221,7 @@ final class PaChannelPanel {
                     if(change.packets.length==0){note("Параметры уже совпадают");return;}
                     confirm("Применить «"+list[n]+"» к активному DSP? Команд: "+change.packets.length+
                         ". Выключите усилители. При обрыве часть изменений может сохраниться. Память слотов DSP не перезаписывается.",
-                        ()->execute(()->PaProtocol.directEdit(link,before,change,()->detached),false,"Параметры DSP проверены"));
+                        ()->execute(()->live.edit(before,change,()->detached),false,"DSP подтвердил команды"));
                 }catch(IOException|IllegalArgumentException ex){note(ex.getMessage());}
             }).setNegativeButton("Отмена",null).show();
     }
@@ -244,7 +238,7 @@ final class PaChannelPanel {
                     if(state.settings[0]==n+1)return;
                     PaProtocol.State before=state;
                     confirm("Переключить DSP на пресет "+(n+1)+"? Несохранённые изменения могут быть потеряны.",
-                        ()->execute(()->PaProtocol.switchSlot(link,before,n+1,()->detached),false,"Пресет DSP проверен"));
+                        ()->execute(()->{live.close();return PaProtocol.switchSlot(link,before,n+1,()->detached);},false,"Пресет DSP проверен"));
                 }).setNegativeButton("Отмена",null).show();
             return;
         }
@@ -265,19 +259,16 @@ final class PaChannelPanel {
                     return;
                 }
                 if(save)saveSlot(slot);
-                else if(!bench&&!storage().contains(key(slot)))note("Пустой слот");
                 else if(dirty)confirm("Заменить несохранённые настройки?",()->load(slot));
                 else load(slot);
             }).setNegativeButton("Отмена",null).show();
     }
 
     private void load(int slot){
-        if(!bench){direct=false;localCopy=true;}
+        if(!bench)return;
         PaProtocol.State before=state;
         if(demo()){execute(()->{demo.select(slot);return demo.state();},false,null);return;}
-        execute(()->bench?PaProtocol.preset(link,before,slot,null):
-                new PaEditor(before).unpack(Base64.decode(storage().getString(key(slot),""),Base64.NO_WRAP)),
-                false,(bench?"Имитатор":"Локальная копия")+" · Слот "+slot);
+        execute(()->PaProtocol.preset(link,before,slot,null),false,"Имитатор · Слот "+slot);
     }
 
     private void saveSlot(int slot){
@@ -295,8 +286,8 @@ final class PaChannelPanel {
                 if(bench)return PaProtocol.preset(link,before,slot,title);
                 if(!storage().edit().putString(key(slot),Base64.encodeToString(data,Base64.NO_WRAP))
                     .putString(key(slot)+"-name",title).commit())throw new IOException("Не удалось сохранить пресет");
-                PaProtocol.State saved=editor.unpack(Base64.decode(storage().getString(key(slot),""),Base64.NO_WRAP));
-                return localCopy?saved:before;
+                editor.unpack(Base64.decode(storage().getString(key(slot),""),Base64.NO_WRAP));
+                return before;
             },false,"Слот "+slot+" сохранён "+(demo()?"в демо":bench?"на имитаторе":"на телефоне"));
         });
     }

@@ -244,7 +244,24 @@ public final class Protocol {
   @Override public void close()throws IOException{socket.close();}
  }
 
+ static final class CommandTiming {
+  long sent,waited;
+  void reset(){sent=waited=0;}
+  void sendPacket(OutputStream out,byte[] data)throws IOException{
+   long start=System.nanoTime();
+   try{send(out,data);}finally{sent+=System.nanoTime()-start;}
+  }
+  byte[] reply(DataInputStream input,Socket socket,int size,int timeout,long deadline,String label)throws IOException{
+   long start=System.nanoTime();
+   try{return readFor(input,socket,size,timeout,deadline,label);}finally{waited+=System.nanoTime()-start;}
+  }
+  String report(){
+   return "Отправка "+sent/1000000+" мс, ожидание ответа DSP "+waited/1000000+" мс";
+  }
+ }
+
  static final class WriteSession implements AutoCloseable {
+  final CommandTiming timing=new CommandTiming();
   final Socket socket; final byte[] snapshot; final DataInputStream input; final OutputStream output;
   final boolean c8;
   final String firmware;
@@ -269,8 +286,8 @@ public final class Protocol {
    if(packet.header!=null){
     try{
      if(c8&&crossover&&crossoverNeedsPoll)poll();
-     send(output,packet.header);
-     if(readFor(input,socket,1,PRESET_READY_TIMEOUT_MS,deadline,"готовность к записи канала")[0]!=1)
+     timing.sendPacket(output,packet.header);
+     if(timing.reply(input,socket,1,PRESET_READY_TIMEOUT_MS,deadline,"готовность к записи канала")[0]!=1)
       throw new IOException("Контур не готов принять параметры канала");
     }catch(IOException error){
      if(c8)throw new WriteNotSent(serial,firmware,changes,index,error);
@@ -278,8 +295,8 @@ public final class Protocol {
     }
    }
    try{
-    send(output,packet.payload);
-    byte[] reply=readFor(input,socket,packet.sequence<0?1:2,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,deadline,"подтверждение записи канала");
+    timing.sendPacket(output,packet.payload);
+    byte[] reply=timing.reply(input,socket,packet.sequence<0?1:2,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,deadline,"подтверждение записи канала");
     if(!(packet.sequence<0?reply[0]==1:WritePreview.ackMatches(reply,packet.sequence)))
      throw new IOException("Контур не подтвердил запись параметра канала");
    }catch(IOException error){
@@ -340,6 +357,25 @@ public final class Protocol {
    confirmed=link.snapshot;
   }
 
+  // Reopen a lost transport within the current UI session. Never replay a write.
+  LiveChannels(Connect connect,Log logger,byte[] lastConfirmed,boolean c8,long serial,String firmware)throws IOException{
+   Snapshot.requireWritableMap(lastConfirmed,c8);
+   Connect checked=forDevice(connect,c8,serial,firmware);
+   Socket socket=checked.open();
+   try{
+    byte[] model=identify(socket,logger,deadlineAfter(2500),2500,c8);
+    checked.verifyIdentity(model);
+    confirmed=lastConfirmed.clone();
+    link=new WriteSession(socket,confirmed,c8,firmware,serial);
+   }catch(IOException|RuntimeException error){
+    try{socket.close();}catch(IOException ignored){}
+    throw error;
+   }
+  }
+
+  // The socket may have closed during a meter read. No command was in flight.
+  byte[] confirmedCopy(){return confirmed.clone();}
+  String timing(){return link.timing.report();}
   boolean isC8(){return link.c8;}
   String firmware(){return link.firmware;}
   long serial(){return link.serial;}
@@ -377,6 +413,7 @@ public final class Protocol {
 
   byte[] apply(ChannelChanges changes,WriteCancelled cancelled)throws IOException{
    requireOpen();
+   link.timing.reset();
    if(changes.base!=confirmed)throw new IOException("Настройки изменились после подготовки команды");
    if(changes.packets.isEmpty())return snapshot();
    try{

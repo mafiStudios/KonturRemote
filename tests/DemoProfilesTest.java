@@ -4,6 +4,28 @@ import java.util.*;
 public final class DemoProfilesTest {
  public static void main(String[] args)throws Exception{
   String dir="app/src/main/assets/demo/";
+  for(boolean isC8:new boolean[]{false,true}){
+   DemoDevice device=isC8?new DemoDevice(new FileInputStream(dir+"c8-addresses.txt")):new DemoDevice();
+   byte[] snapshot;
+   long serial;
+   String firmware;
+   try(Protocol.LiveChannels first=new Protocol.LiveChannels(device::open,null,true)){
+    snapshot=first.snapshot();
+    serial=first.serial();
+    firmware=first.firmware();
+   }
+   Protocol.Log noDownload=message->{if(message.contains("0x41"))throw new AssertionError(message);};
+   try(Protocol.LiveChannels wrong=new Protocol.LiveChannels(device::open,noDownload,snapshot,isC8,serial+1,firmware)){
+    throw new AssertionError("Wrong serial accepted");
+   }catch(IOException expected){}
+   try(Protocol.LiveChannels restored=new Protocol.LiveChannels(device::open,noDownload,snapshot,isC8,serial,firmware)){
+    Protocol.ChannelChanges edits=restored.edit();
+    edits.mute(8,!Snapshot.channels(snapshot)[8].isMuted());
+    edits.gain(9,-1.37);
+    byte[] updated=restored.apply(edits);
+    if(!Arrays.equals(updated,Protocol.downloadForDisplay(device::open,null).data))throw new AssertionError("Lost reconnect edits");
+   }
+  }
   DemoDevice c8=new DemoDevice(new FileInputStream(dir+"c8-addresses.txt"));
   try(Protocol.LiveChannels c=new Protocol.LiveChannels(c8::open,null,true)){
    if(!c.isC8())throw new AssertionError();
@@ -23,6 +45,19 @@ public final class DemoProfilesTest {
    demo.select(2);
    PaProtocol.State p=demo.state();
    if(!p.muted(14)||!p.names[1].equals("Test"))throw new AssertionError();
+   if(!PaProtocol.canControl(p))throw new AssertionError("Verified PA must allow controls immediately");
+   byte[] changed=p.settings.clone();
+   changed[p.gainTag(14)+4]^=1;
+   PaProtocol.State other=new PaProtocol.State(p.identity,changed,p.slots,p.meters);
+   if(PaProtocol.canControl(other))throw new AssertionError("Unknown gain address accepted");
+   try{
+    PaProtocol.directEdit(()->{throw new AssertionError("Opened connection with invalid map");},
+      other,new PaEditor(other).gain(14,-1),()->false);
+    throw new AssertionError("Unverified PA edit accepted");
+   }catch(IOException expected){}
+   PaEditor.Batch single=new PaEditor.Batch(p,true);
+   single.gain(14,-1);
+   if(single.finish().packets.length!=1)throw new AssertionError("Expected one gain command");
    int last=13+p.outputs;
    PaEditor.Batch batch=new PaEditor.Batch(p,false);
    int group=(1<<14)|(1<<last);

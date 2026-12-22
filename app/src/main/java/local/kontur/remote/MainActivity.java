@@ -565,7 +565,7 @@ public class MainActivity extends Activity {
   try{version=getPackageManager().getPackageInfo(getPackageName(),0).versionName+" ";}
   catch(android.content.pm.PackageManager.NameNotFoundException ignored){}
   return "Kontur Remote "+version+"· Android "+android.os.Build.VERSION.RELEASE+"\n"
-   +(demo!=null?"Демо":c8Connected?"Контур C8":settingsTarget!=null?"Контур A8":"Подключение не установлено")
+   +(pa!=null?pa.label():demo!=null?"Демо":c8Connected?"Контур C8":settingsTarget!=null?"Контур A8":"Подключение не установлено")
    +(firmware.isEmpty()?"":" · ПО "+firmware);
  }
 
@@ -803,12 +803,13 @@ public class MainActivity extends Activity {
  private void enterPa(PaProtocol.State state,Protocol.Connect link,PaDemoDevice local){
   settings=null;settingsTarget=null;c8Connected=false;c8Target=null;demo=null;presetNames=null;
   mixerMemory.clear();
-  pa=new PaChannelPanel(this,state,local,this::refreshPa,link,deviceWorker,this::exportPa);
+  pa=new PaChannelPanel(this,state,local,this::refreshPa,link,deviceWorker,this::exportPa,this::line);
   refreshPa();
  }
  private void refreshPa(){
   boolean enabled=!pa.busy;
   for(Button b:new Button[]{read,demoMode,showSettings,showVolume,showLevels,showPresets})b.setEnabled(enabled);
+  showPresets.setEnabled(enabled&&pa.writable());
   save.setEnabled(false);compareFile.setEnabled(false);original.setEnabled(false);
   firmwareLabel.setVisibility(View.GONE);retryPresets.setVisibility(View.GONE);
   status.setText(pa.label()+" · "+pa.state.firmware);
@@ -828,7 +829,7 @@ public class MainActivity extends Activity {
   android.app.Dialog screen=fullScreen(layout);
   String key=(session.demo()?"demo-":"session-"+System.identityHashCode(session))+state.model;
   ChannelPanel panel=new ChannelPanel(this,state.settings,Snapshot.paChannels(state.settings,14+state.outputs),
-    session::write,screen::dismiss,session.demo(),"Настройка звука",mixerMemory,key,tabletMode(),false,state);
+    session.writable()?session::write:null,screen::dismiss,session.demo(),"Настройка звука",mixerMemory,key,tabletMode(),false,state);
   if(volume){volumeDialog=screen;panel.openVolume(key+"-volume",state.firmware);}
   else panel.restoreLocation(place);
   if(offset>=0)panel.setReturnToLevels(()->{screen.dismiss();if(pa==session)showLevels(offset);});
@@ -836,7 +837,7 @@ public class MainActivity extends Activity {
   layout.addView(panel,new LinearLayout.LayoutParams(-1,-1));
   screen.setOnKeyListener((dialog,keyCode,event)->keyCode==android.view.KeyEvent.KEYCODE_BACK
    &&event.getAction()==android.view.KeyEvent.ACTION_UP&&panel.backToChannels());
-  screen.setOnDismissListener(dialog->{if(paScreen==screen)paScreen=null;clearVolume(screen);});
+  screen.setOnDismissListener(dialog->{if(paScreen==screen)paScreen=null;session.release();clearVolume(screen);});
   paScreen=screen;
   showFullScreen(screen);
   if(volume)keepPlayerAwake(screen);
@@ -845,10 +846,36 @@ public class MainActivity extends Activity {
  private void paMeters(android.app.Dialog screen,MeterUpdates updates){
   PaChannelPanel session=pa;
   View view=screen.getWindow().getDecorView();
+  if(session.live!=null&&screen!=paScreen)screen.setOnDismissListener(dialog->session.release());
   view.post(new Runnable(){
+   long interval=350;
    public void run(){
     if(!screen.isShowing()||session!=pa||closing)return;
     PaProtocol.State s=session.state;
+    if(session.live!=null){
+     if(!foreground||session.busy||session.uncertain){view.postDelayed(this,120);return;}
+     deviceWorker.execute(()->{
+      long start=android.os.SystemClock.elapsedRealtime();
+      Protocol.MeterReading sample=null;
+      boolean skipped=session.busy||closing;
+      if(!skipped)try{
+       byte[] meters=session.live.poll(s);
+       sample=new Protocol.MeterReading(14+s.outputs);
+       java.nio.ByteBuffer data=java.nio.ByteBuffer.wrap(meters);
+       for(int i=0;i<sample.levels.length;i++)
+        sample.levels[i]=20*Math.log10((data.getInt()&0xffffffffL)/16777216.0)+24.11;
+      }catch(IOException error){line("Индикаторы PA: "+error.getMessage());}
+      Protocol.MeterReading result=sample;
+      long elapsed=android.os.SystemClock.elapsedRealtime()-start;
+      view.post(()->{
+       if(!screen.isShowing()||session!=pa||closing)return;
+       if(!session.busy&&!skipped&&session.state==s)updates.update(result);
+       interval=result==null?700:meterInterval(interval,elapsed);
+       view.postDelayed(this,result==null?interval:Math.max(0,interval-elapsed));
+      });
+     });
+     return;
+    }
     Protocol.MeterReading sample=new Protocol.MeterReading(14+s.outputs);
     double t=android.os.SystemClock.elapsedRealtime()/350.0;
     for(int i=0;i<sample.levels.length;i++){
@@ -958,7 +985,7 @@ public class MainActivity extends Activity {
    layout.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
    showFullScreen(screen);
    MeterUpdates updates=reading->{
-    state.setText(reading==null?"Нет свежих показаний":preview?"Тестовый сигнал · RMS, dBu":pa!=null?"Снимок уровня · dBu":"Уровень RMS · dBu");
+    state.setText(reading==null?"Нет свежих показаний":preview?"Тестовый сигнал · RMS, dBu":pa!=null&&pa.live==null?"Снимок уровня · dBu":"Уровень RMS · dBu");
     for(int i=0;i<bars.length;i++)bars[i].update(reading,i);
    };
    if(pa!=null)paMeters(screen,updates);else attachMeters(screen,target,updates);
@@ -984,6 +1011,9 @@ public class MainActivity extends Activity {
   });
  }
 
+ private static long meterInterval(long previous,long elapsed){
+  return Math.max(previous/2,Math.max(50,Math.min(1200,2*elapsed)));
+ }
  private final class MeterMonitor {
    private final android.app.Dialog screen;
   private volatile ScheduledFuture<?> ticks;
@@ -992,6 +1022,11 @@ public class MainActivity extends Activity {
   private final ChannelPanel panel;
    private final boolean simulated;
   private Protocol.MeterSession session;
+  // Only resume the last acknowledged state of this monitor's own live connection.
+  private byte[] resumeSnapshot;
+  private long resumeSerial;
+  private String resumeFirmware;
+  private boolean resumeC8;
   private long pollInterval=350;
   private volatile boolean paused,stopped;
   private boolean unavailable;
@@ -1015,8 +1050,25 @@ public class MainActivity extends Activity {
    long started=android.os.SystemClock.elapsedRealtime();
    try{
     Protocol.MeterReading reading;
-    if(live!=null&&liveTarget==target)reading=live.poll();
-    else{
+    if(live==null&&resumeSnapshot!=null&&!paused&&!stopped){
+     live=new Protocol.LiveChannels(target.connect(true),MainActivity.this::line,resumeSnapshot,resumeC8,resumeSerial,resumeFirmware);
+     liveTarget=target;
+     legacyTarget=null;
+     line("Индикаторы: восстановление соединения "+(android.os.SystemClock.elapsedRealtime()-started)+" мс");
+    }
+    if(live!=null&&liveTarget==target){
+     resumeSnapshot=null;
+     try{reading=live.poll();}
+     catch(IOException failure){
+      if(!simulated&&!paused&&!stopped){
+       resumeSnapshot=live.confirmedCopy();
+       resumeSerial=live.serial();
+       resumeFirmware=live.firmware();
+       resumeC8=live.isC8();
+      }
+      throw failure;
+     }
+    }else{
      if(session==null)session=new Protocol.MeterSession(target.connect(true));
      reading=session.poll();
     }
@@ -1025,7 +1077,7 @@ public class MainActivity extends Activity {
      receivedSample=true;
     publish(reading);
     long elapsed=android.os.SystemClock.elapsedRealtime()-started;
-    pollInterval=simulated?350:Math.max(pollInterval/2,Math.max(50,Math.min(1200,2*elapsed)));
+    pollInterval=simulated?350:meterInterval(pollInterval,elapsed);
     schedulePoll(Math.max(0,pollInterval-elapsed));
    }catch(IOException|RuntimeException error){
     if(liveTarget==target)closeLive();
@@ -1065,6 +1117,7 @@ public class MainActivity extends Activity {
   void runWrite(Runnable action){
    paused=true;
    deviceWorker.execute(()->{
+    resumeSnapshot=null;
     disconnect();
     unavailable=false;
     action.run();
@@ -1130,6 +1183,17 @@ public class MainActivity extends Activity {
   Runnable work=()->{
    try{
     if(channelWriteCancelled(target))throw new IOException("Команда не отправлена · сеанс завершён");
+    long queued=android.os.SystemClock.elapsedRealtime()-requestedAt;
+    line("Запись параметра: ожидание в очереди "+queued+" мс");
+    if(!preview&&!verify&&(live==null||liveTarget!=target)){
+     closeLive();
+     line("Быстрая запись: восстановление соединения без чтения настроек");
+     long started=android.os.SystemClock.elapsedRealtime();
+     live=new Protocol.LiveChannels(target.connect(false),this::line,before,c8,serial,expectedFirmware);
+     line("Запись параметра: соединение и идентификация "+(android.os.SystemClock.elapsedRealtime()-started)+" мс");
+     liveTarget=target;
+     legacyTarget=null;
+    }
     Protocol.LiveChannels session=preferredSession(target,c8);
     if(channelWriteCancelled(target))throw new IOException("Команда не отправлена · сеанс завершён");
     if(session==null){
@@ -1171,7 +1235,9 @@ public class MainActivity extends Activity {
     beginDeviceWrite("Запись параметра "+(c8?"C8":"A8"));
     long sentAt=android.os.SystemClock.elapsedRealtime();
     line("Запись параметра: до отправки "+(sentAt-requestedAt)+" мс");
-    byte[] result=session.apply(edits,()->channelWriteCancelled(target));
+    byte[] result;
+    try{result=session.apply(edits,()->channelWriteCancelled(target));}
+    finally{line(session.timing());}
     line("Запись параметра: до подтверждения "+(android.os.SystemClock.elapsedRealtime()-sentAt)+" мс");
     if(verify)result=session.verifySnapshot(this::line);
     finishChannelWrite(panel,result,active,verify);
@@ -2220,6 +2286,7 @@ public class MainActivity extends Activity {
  }
  @Override protected void onStop(){
   foreground=false;
+  if(pa!=null)pa.release();
   if(monitor!=null)monitor.pause();
   super.onStop();
  }
