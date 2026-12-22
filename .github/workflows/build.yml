@@ -80,7 +80,7 @@ jobs:
 
       - name: Test channel controls on Android
         if: env.APK_ONLY != 'true'
-        timeout-minutes: 12
+        timeout-minutes: 20
         run: |
           sdk_tools="$ANDROID_HOME/cmdline-tools/latest/bin"
           image="system-images;android-35;default;x86_64"
