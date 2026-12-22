@@ -83,10 +83,10 @@ final class PlaybackCard extends LinearLayout {
   LinearLayout names=new LinearLayout(context);
   names.setOrientation(VERTICAL);names.setPadding(dp(9),0,0,0);
   title=FriendlyUi.text(context,"Музыка",16,colors.ink);
-  title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);
+  title.setLines(2);title.setEllipsize(TextUtils.TruncateAt.END);
   names.addView(title);
   source=FriendlyUi.text(context,"",12,colors.muted);
-  source.setMaxLines(1);source.setEllipsize(TextUtils.TruncateAt.END);
+  source.setLines(1);source.setEllipsize(TextUtils.TruncateAt.END);
   names.addView(source);
   info.addView(names,new LayoutParams(0,-2,1));
   addView(info,new LayoutParams(-1,-2));
@@ -125,9 +125,11 @@ final class PlaybackCard extends LinearLayout {
  }
 
  void setCompact(boolean compact){
+  title.setLines(compact?1:2);
+  title.setTextSize(compact?14:16);
   for(Button button:new Button[]{previous,toggle,next}){
    LayoutParams size=(LayoutParams)button.getLayoutParams();
-   size.height=dp(compact?36:43);
+   size.height=dp(compact?32:43);
    button.setLayoutParams(size);
   }
  }

@@ -220,7 +220,7 @@ def run(directory):
     tap('A8')
     tap('Пульт')
     find('Общая громкость', 'content-desc')
-    find('Сабвуфер', 'content-desc')
+    find('Выходы сабвуфера', 'content-desc')
     find('Night Drive')
     tap('Следующий трек', 'content-desc')
     find('Blue Hour')
@@ -228,11 +228,29 @@ def run(directory):
     find('Играть', 'content-desc')
     tap('Играть', 'content-desc')
     find('Пауза', 'content-desc')
-    find('Выходы сабвуфера')
-    tap('Глобальный Mute')
-    find('Снять глобальный Mute')
-    tap('Снять глобальный Mute')
-    find('Глобальный Mute')
+    find('Выходы сабвуфера', 'content-desc')
+    # Volume must survive closing/reopening the panel; both controls stay in place.
+    tap('Убавить · Общая громкость', 'content-desc')
+    expected='-1.00 дБ'
+    def assert_volume():
+        end=time.monotonic()+15
+        while time.monotonic()<end:
+            if any(n.get('text','').replace(',', '.')==expected for n in hierarchy().iter('node')):
+                return
+            time.sleep(0.3)
+        raise AssertionError('Master volume reading was not retained')
+    assert_volume()
+    time.sleep(1)
+    tap('Назад', 'content-desc')
+    tap('Пульт')
+    assert_volume()
+    tap('Прибавить · Общая громкость', 'content-desc')
+    time.sleep(1)
+    find('Глобальный Mute', 'content-desc')
+    tap('Глобальный Mute', 'content-desc')
+    find('Снять глобальный Mute', 'content-desc')
+    tap('Снять глобальный Mute', 'content-desc')
+    find('Глобальный Mute', 'content-desc')
     tap('Назад', 'content-desc')
     tap('Настроить каналы  ›')
 

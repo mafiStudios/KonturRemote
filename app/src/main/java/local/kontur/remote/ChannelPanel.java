@@ -54,6 +54,7 @@ final class ChannelPanel extends LinearLayout {
  private final Map<Integer,Double> mixerMemory;
  private final String listTitle;
  private final Button back;
+ private Button volumeMute;
  private final TextView title,subtitle,feedback;
  private final LinearLayout header,groups,body,workspace,graphPane;
  private final View headerSpacer;
@@ -87,6 +88,7 @@ final class ChannelPanel extends LinearLayout {
 
  private static final int NO_VOLUME_REQUEST=Integer.MIN_VALUE;
  private final int[] volumeOffsets=new int[2];
+ private final VolumeControl[] volumeControls=new VolumeControl[2];
  private final int[] requestedVolume={NO_VOLUME_REQUEST,NO_VOLUME_REQUEST};
  private final boolean[] draggingVolume=new boolean[2];
  private String volumeKey,muteFirmware;
@@ -94,6 +96,7 @@ final class ChannelPanel extends LinearLayout {
  private boolean compactVolume,gainWrite,volumeScheduled;
  private final Runnable sendVolume=this::flushVolume;
  private Runnable volumeConfirmed;
+ private final Runnable delayedSending=this::showSendingIfBusy;
  private byte[] snapshot;
  private Snapshot.Channel[] channels;
  private Protocol.MeterReading sample;
@@ -178,6 +181,8 @@ final class ChannelPanel extends LinearLayout {
   header.addView(heading,new LayoutParams(0,-2,1));
   headerSpacer=new View(context);
   header.addView(headerSpacer,new LayoutParams(controlSize(),1));
+  volumeMute=button("🔊",false);volumeMute.setVisibility(GONE);
+  header.addView(volumeMute,new LayoutParams(controlSize(),controlSize()));
   addView(header);
 
   groups=row();groups.setPadding(dp(12),0,dp(12),dp(8));
@@ -224,7 +229,7 @@ final class ChannelPanel extends LinearLayout {
  void setDisconnectAction(Runnable disconnect){
   Button menu=button("⋮",false);
   menu.setContentDescription("Управление соединением");
-  header.addView(menu,new LayoutParams(controlSize(),controlSize()));
+  header.addView(menu,header.indexOfChild(volumeMute),new LayoutParams(controlSize(),controlSize()));
   headerSpacer.setVisibility(GONE);
   menu.setOnClickListener(v->{
    android.widget.PopupMenu options=new android.widget.PopupMenu(getContext(),menu);
@@ -239,6 +244,7 @@ final class ChannelPanel extends LinearLayout {
   keyboardVisible=false;typing=null;trackingSlider=false;
   cancelSubmit();
   cancelVolume();
+  removeCallbacks(delayedSending);
   dirty=false;
   super.onDetachedFromWindow();
  }
@@ -293,6 +299,8 @@ final class ChannelPanel extends LinearLayout {
 
  void openVolume(String key,String firmware){
   volumeKey=key;muteFirmware=firmware;page=Page.VOLUME;
+  restoreVolumeHistory();
+  showFeedback("");
   player=new PlaybackCard(getContext(),demo);
   render(0);
  }
@@ -374,51 +382,82 @@ final class ChannelPanel extends LinearLayout {
   LayoutParams playerSize=new LayoutParams(-1,-2);playerSize.bottomMargin=dp(6);
   primary.addView(player,playerSize);
   LinearLayout controls=card(primary);
-  LinearLayout[] faders=twoColumns(controls);
   int subwoofer=subwooferMask();
-  volumeFader(faders[0],"Общая громкость",0,OUTPUTS_MASK);
-  boolean subwooferConfirmed=subwoofer==0||subwooferSignature(subwoofer).equals(
+  boolean selected=subwoofer!=0&&subwooferSignature(subwoofer).equals(
    linkPreferences.getString(volumeKey+"-subwoofer-signature",""));
-  volumeFader(faders[1],"Сабвуфер",1,subwooferConfirmed?subwoofer:0);
-  Button select=button("Выходы сабвуфера",false);
-  addSpaced(controls,select,-1,controlSize(),8);
-  select.setEnabled(editable());
-  select.setOnClickListener(v->chooseSubwoofer(subwoofer));
+  volumeControls[0]=volumeControls[1]=null;
+  if(wide){
+   LinearLayout master=column();controls.addView(master,new LayoutParams(-1,-2));
+   volumeFader(master,"Общая громкость",0,OUTPUTS_MASK);
+   LinearLayout bass=column();addSpaced(controls,bass,-1,-2,4);
+   if(selected)volumeFader(bass,"Сабвуфер",1,subwoofer);else subwooferChoice(bass,subwoofer);
+  }else if(selected){
+   LinearLayout[] faders=twoColumns(controls);
+   volumeFader(faders[0],"Общая громкость",0,OUTPUTS_MASK);
+   volumeFader(faders[1],"Сабвуфер",1,subwoofer);
+  }else{
+   volumeFader(controls,"Общая громкость",0,OUTPUTS_MASK);
+   subwooferChoice(controls,subwoofer);
+  }
   boolean restore=linkPreferences.contains(globalMuteKey());
   int muted=0;
   for(int channel=inputCount;channel<channels.length;channel++)if(channels[channel].isMuted())muted++;
   String muteText=restore?(muted==channels.length-inputCount?"Снять глобальный Mute":"Восстановить состояния Mute"):"Глобальный Mute";
-  Button mute=button(muteText,restore);
-  if(restore)FriendlyUi.paintButton(mute,colors.rose,colors.rose,colors.red,colors.line);
-  mute.setContentDescription(muteText+(restore?"":" · выключен"));
-  addSpaced(controls,mute,-1,controlSize(),8);
-  mute.setEnabled(editable()&&muteFirmware!=null);
-  mute.setOnClickListener(v->toggleGlobalMute(restore));
+  volumeMute.setText(restore?"🔇":"🔊");style(volumeMute,restore);
+  if(restore)FriendlyUi.paintButton(volumeMute,colors.rose,colors.rose,colors.red,colors.line);
+  volumeMute.setContentDescription(muteText);
+  volumeMute.setEnabled(editable()&&muteFirmware!=null);
+  volumeMute.setOnClickListener(v->toggleGlobalMute(restore));
   LinearLayout levelCard=card(levels);
   levelCard.addView(label("Уровни выходов",16,colors.ink,true));
-  LinearLayout rows=column();
-  if(wide&&getHeight()>0){
-   ScrollView outputScroll=new ScrollView(getContext());
-   outputScroll.setNestedScrollingEnabled(true);
-   outputScroll.addView(rows,new android.widget.FrameLayout.LayoutParams(-1,-2));
-   levelCard.addView(outputScroll,new LayoutParams(-1,Math.min(dp(370),Math.max(dp(112),getHeight()-dp(98)))));
-  }else levelCard.addView(rows,new LayoutParams(-1,-2));
+  LinearLayout rows=column();levelCard.addView(rows,new LayoutParams(-1,-2));
+  LinearLayout[] outputColumns=wide?twoColumns(rows):null;
+  int rowsPerColumn=(channels.length-inputCount+1)/2;
   for(int channel=inputCount;channel<channels.length;channel++){
-   LinearLayout line=row();
+   LinearLayout line=wide?column():row();
    line.setBackground(FriendlyUi.surface(getContext(),(subwoofer&(1<<channel))==0?colors.cardEnd:colors.tint,7,colors.line));
    line.setPadding(dp(6),0,dp(6),0);
-   addSpaced(rows,line,-1,dp(wide?30:37),3);
-   TextView name=label((channel-inputCount+1)+"  "+name(channel),13,colors.ink,true);
+   LinearLayout destination=wide?outputColumns[Math.min(1,(channel-inputCount)/rowsPerColumn)]:rows;
+   addSpaced(destination,line,-1,dp(wide?36:43),2);
+   TextView name=label((channel-inputCount+1)+"  "+name(channel),wide?10:13,colors.ink,true);
    name.setSingleLine(true);name.setEllipsize(android.text.TextUtils.TruncateAt.END);
-   line.addView(name,new LayoutParams(0,-2,1));
+   line.addView(name,wide?new LayoutParams(-1,-2):new LayoutParams(0,-2,0.8f));
    Meter meter=new Meter(getContext(),activeColors());
    meters[channel]=meter;
-   line.addView(meter,new LayoutParams(0,dp(22),1.25f));
+   line.addView(meter,wide?new LayoutParams(-1,dp(18)):new LayoutParams(0,dp(28),1.5f));
    meter.show(sample,channel);
   }
  }
 
+ private void subwooferChoice(LinearLayout host,int mask){
+  Button select=button("Сабвуфер · "+(mask==0?"Нет":"Выбери выходы")+" ▾",false);
+  select.setContentDescription("Выходы сабвуфера");select.setEnabled(editable());
+  addSpaced(host,select,-1,controlSize(),4);select.setOnClickListener(v->chooseSubwoofer(mask));
+ }
+
  private int subwooferMask(){return linkPreferences.getInt(volumeKey+"-subwoofer",0)&OUTPUTS_MASK;}
+
+ private String volumeHistoryKey(){
+  String scope=pa&&!demo?paState.model+"-"+paState.serial:volumeKey;
+  return scope+"-volume-history-"+muteFirmware+"-"+activePreset();
+ }
+
+ private String volumeHistorySignature(){
+  long[] gains=new long[channels.length-inputCount];
+  for(int n=0;n<gains.length;n++)gains[n]=channels[inputCount+n].gainRaw;
+  return VolumeHistory.signature(subwooferMask(),gains);
+ }
+
+ private void restoreVolumeHistory(){
+  if(muteFirmware==null)return;
+  int[] restored=VolumeHistory.restore(linkPreferences.getString(volumeHistoryKey(),null),volumeHistorySignature());
+  System.arraycopy(restored,0,volumeOffsets,0,2);
+ }
+
+ private void saveVolumeHistory(){
+  if(muteFirmware!=null)linkPreferences.edit().putString(volumeHistoryKey(),
+   VolumeHistory.encode(volumeOffsets[0],volumeOffsets[1],volumeHistorySignature())).apply();
+ }
 
  private String subwooferSignature(int mask){
   StringBuilder signature=new StringBuilder();
@@ -431,23 +470,58 @@ final class ChannelPanel extends LinearLayout {
  }
 
  private final class VolumeRange{
-  int floor,ceiling,limiting=-1;
+  int floor,ceiling,limiting=-1,lowerLimiting=-1,invalid=-1;
   boolean adjustable;
+  String reason="Нет доступных выходов";
   VolumeRange(int fader,int mask){
-   floor=volumeOffsets[fader]-220;ceiling=volumeOffsets[fader]+220;
+   floor=-VolumeHistory.MAX_OFFSET;ceiling=VolumeHistory.MAX_OFFSET;
    boolean valid=true;
    for(int channel=inputCount;channel<channels.length;channel++){
     double gain=channels[channel].gainDb;
     if((mask&(1<<channel))==0||!Double.isFinite(gain))continue;
     adjustable=true;
-    valid&=gain>=(pa?-60.0001:-40.0001)&&gain<=(pa?12.0001:15.0001);
-    floor=Math.max(floor,volumeOffsets[fader]+(int)Math.ceil(((pa?-60:-40)-gain)*4-0.0001));
+    boolean inRange=gain>=(pa?-60.0001:-40.0001)&&gain<=(pa?12.0001:15.0001);
+    if(!inRange&&invalid<0)invalid=channel;valid&=inRange;
+    int lower=volumeOffsets[fader]+(int)Math.ceil(((pa?-60:-40)-gain)*4-0.0001);
+    if(lower>floor){floor=lower;lowerLimiting=channel;}
     int upper=volumeOffsets[fader]+(int)Math.floor(((pa?12:15)-gain)*4+0.0001);
     if(upper<ceiling){ceiling=upper;limiting=channel;}
    }
+   if(invalid>=0)reason="Вне диапазона: "+name(invalid);
+   else if(adjustable&&ceiling<=floor)reason="Предел: "+(lowerLimiting<0?"":name(lowerLimiting))+(limiting<0||limiting==lowerLimiting?"":" / "+name(limiting));
    adjustable=adjustable&&valid&&ceiling>floor;
    if(!adjustable)floor=ceiling=volumeOffsets[fader];
   }
+ }
+
+ private final class VolumeControl {
+  final int fader,mask;
+  final TextView value;
+  final Button more,less;
+  final SeekBar slider;
+  VolumeRange range;
+  VolumeControl(int fader,int mask,TextView value,Button more,Button less,SeekBar slider){
+   this.fader=fader;this.mask=mask;this.value=value;this.more=more;this.less=less;this.slider=slider;
+  }
+  int bounded(int next){return Math.max(range.floor,Math.min(range.ceiling,next));}
+  void preview(int next){
+   slider.setProgress(next+VolumeHistory.MAX_OFFSET);value.setText(volumeLabel(next));
+  }
+  void update(){
+   range=new VolumeRange(fader,mask);
+   if(draggingVolume[fader])return;
+   int requested=requestedVolume[fader];
+   int shown=requested==NO_VOLUME_REQUEST?volumeOffsets[fader]:bounded(requested);
+   boolean enabled=editable()&&range.adjustable;
+   preview(shown);slider.setEnabled(enabled);
+   more.setEnabled(enabled&&shown<range.ceiling);less.setEnabled(enabled&&shown>range.floor);
+   if(mask==0)value.setText("Выбери выходы");
+   else if(!range.adjustable)value.setText(volumeLabel(shown)+"\n"+range.reason);
+  }
+ }
+
+ private void refreshVolumeControls(){
+  for(VolumeControl control:volumeControls)if(control!=null)control.update();
  }
 
  private void volumeFader(LinearLayout host,String title,int fader,int mask){
@@ -457,41 +531,63 @@ final class ChannelPanel extends LinearLayout {
   TextView caption=label(title,compactVolume?12:14,colors.ink,true);
   TextView value=label("",compactVolume?15:19,colors.accent,true);
   caption.setGravity(Gravity.CENTER);value.setGravity(Gravity.CENTER);
-  host.addView(caption,new LayoutParams(-1,-2));host.addView(value,new LayoutParams(-1,-2));
-  VolumeRange range=new VolumeRange(fader,mask);
-  int heightDp=Math.round(getHeight()/getResources().getDisplayMetrics().density);
-  int length=dp(compactVolume?Math.max(58,Math.min(87,heightDp-356)):135);
+  if(fader==1){caption.setText(title+" ▾");caption.setContentDescription("Выходы сабвуфера");caption.setOnClickListener(v->chooseSubwoofer(subwooferMask()));}
   Button more=button("+",false),less=button("−",false);
   more.setContentDescription("Прибавить · "+title);less.setContentDescription("Убавить · "+title);
-  addSpaced(host,more,dp(61),dp(compactVolume?32:38),4);
-  android.widget.FrameLayout track=new android.widget.FrameLayout(getContext());
-  track.setClipChildren(false);track.setClipToPadding(false);
-  host.addView(track,new LayoutParams(dp(54),length));
   SeekBar slider=new SeekBar(getContext());
-  slider.setRotation(-90);
   slider.setContentDescription(title);
-  slider.setMax(range.ceiling-range.floor);slider.setProgress(volumeOffsets[fader]-range.floor);
+  slider.setMax(2*VolumeHistory.MAX_OFFSET);
   slider.setKeyProgressIncrement(4);
-  boolean enabled=editable()&&range.adjustable;
-  slider.setEnabled(enabled);more.setEnabled(enabled);less.setEnabled(enabled);
-  track.addView(slider,new android.widget.FrameLayout.LayoutParams(length,dp(45),Gravity.CENTER));
-  addSpaced(host,less,dp(61),dp(compactVolume?32:38),2);
-  value.setText(mask==0?"Выбери выходы":range.adjustable?volumeLabel(volumeOffsets[fader]):"Недоступно");
+  if(wide){
+   LinearLayout top=row();top.setGravity(Gravity.CENTER_VERTICAL);host.addView(top,new LayoutParams(-1,-2));
+   top.addView(caption,new LayoutParams(0,-2,1));top.addView(value,new LayoutParams(-2,-2));
+   LinearLayout line=row();line.setGravity(Gravity.CENTER_VERTICAL);host.addView(line,new LayoutParams(-1,-2));
+   line.addView(less,new LayoutParams(dp(compactVolume?32:42),dp(34)));
+   line.addView(slider,new LayoutParams(0,dp(34),1));
+   line.addView(more,new LayoutParams(dp(compactVolume?32:42),dp(34)));
+  }else{
+   int length=dp(204);
+   LinearLayout line=row();line.setGravity(Gravity.CENTER_VERTICAL);host.addView(line,new LayoutParams(-1,-2));
+   android.widget.FrameLayout track=new android.widget.FrameLayout(getContext());
+   track.setClipChildren(false);track.setClipToPadding(false);
+   line.addView(track,new LayoutParams(dp(42),length));
+   slider.setRotation(-90);track.addView(slider,new android.widget.FrameLayout.LayoutParams(length,dp(42),Gravity.CENTER));
+   LinearLayout right=column();right.setGravity(Gravity.CENTER);line.addView(right,new LayoutParams(0,-2,1));
+   right.addView(caption,new LayoutParams(-1,-2));right.addView(value,new LayoutParams(-1,-2));
+   addSpaced(right,more,dp(58),dp(44),7);addSpaced(right,less,dp(58),dp(44),5);
+  }
+  VolumeControl control=new VolumeControl(fader,mask,value,more,less,slider);
+  volumeControls[fader]=control;
+  control.update();
+  value.setContentDescription("Ввести · "+title);
+  value.setOnClickListener(v->{
+   if(!editable()||busy)return;
+   if(!control.range.adjustable){new AlertDialog.Builder(getContext()).setTitle(title).setMessage(control.range.reason).setPositiveButton("Закрыть",null).show();return;}
+   EditText field=input(title);field.setText(String.format(Locale.getDefault(),"%.2f",volumeOffsets[fader]/4.0));
+   AlertDialog dialog=new AlertDialog.Builder(getContext()).setTitle(title+" · дБ").setView(field)
+    .setNegativeButton("Отмена",null).setPositiveButton("Готово",null).create();
+   dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button->{
+    try{double db=parse(field.getText().toString());double step=db*4;
+     if(!Double.isFinite(step)||step<control.range.floor||step>control.range.ceiling)throw new IllegalArgumentException();
+     int next=control.bounded((int)Math.round(step));control.preview(next);requestVolume(fader,next);dialog.dismiss();
+    }catch(IllegalArgumentException ex){field.setError("Диапазон: "+volumeLabel(control.range.floor)+" … "+volumeLabel(control.range.ceiling));}
+   }));dialog.show();
+  });
   boolean[] cancelled={false};
   slider.setOnTouchListener(new View.OnTouchListener(){
    float shift;
    @Override public boolean onTouch(View view,android.view.MotionEvent event){
     if(!view.isEnabled())return false;
     switch(event.getActionMasked()){
-     case android.view.MotionEvent.ACTION_DOWN:
-      view.getParent().requestDisallowInterceptTouchEvent(true);
-      cancelled[0]=false;
-      // Preserve the starting volume, even if the finger lands off-centre.
-      float thumb=slider.getThumb().getBounds().exactCenterX()+slider.getPaddingLeft()-slider.getThumbOffset();
-      if(slider.getLayoutDirection()==View.LAYOUT_DIRECTION_RTL)thumb=slider.getWidth()-thumb;
-      shift=thumb-event.getX();
-      break;
-     case android.view.MotionEvent.ACTION_CANCEL:cancelled[0]=true;break;
+    case android.view.MotionEvent.ACTION_DOWN:
+     view.getParent().requestDisallowInterceptTouchEvent(true);
+     cancelled[0]=false;
+     // Preserve the starting volume, even if the finger lands off-centre.
+     float thumb=slider.getThumb().getBounds().exactCenterX()+slider.getPaddingLeft()-slider.getThumbOffset();
+     if(slider.getLayoutDirection()==View.LAYOUT_DIRECTION_RTL)thumb=slider.getWidth()-thumb;
+     shift=thumb-event.getX();
+     break;
+    case android.view.MotionEvent.ACTION_CANCEL:cancelled[0]=true;break;
     }
     event.offsetLocation(shift,0);
     return false;
@@ -501,29 +597,24 @@ final class ChannelPanel extends LinearLayout {
    public void onStartTrackingTouch(SeekBar bar){draggingVolume[fader]=true;}
    public void onProgressChanged(SeekBar bar,int progress,boolean user){
     if(!user)return;
-    int next=range.floor+progress;
-    value.setText(volumeLabel(next));
+    int next=control.bounded(progress-VolumeHistory.MAX_OFFSET);
+    control.preview(next);
     if(!draggingVolume[fader])requestVolume(fader,next);
    }
    public void onStopTrackingTouch(SeekBar bar){
     draggingVolume[fader]=false;
     if(cancelled[0]){
-     requestedVolume[fader]=NO_VOLUME_REQUEST;
-     bar.setProgress(volumeOffsets[fader]-range.floor);value.setText(volumeLabel(volumeOffsets[fader]));
-     return;
+     requestedVolume[fader]=NO_VOLUME_REQUEST;control.update();return;
     }
-    requestVolume(fader,range.floor+bar.getProgress());
+    requestVolume(fader,control.bounded(bar.getProgress()-VolumeHistory.MAX_OFFSET));
    }
   });
   View.OnClickListener step=view->{
    int stepSize=view==more?4:-4; // Quarter-dB units.
-   int next=Math.max(0,Math.min(slider.getMax(),slider.getProgress()+stepSize));
-   if(next==slider.getProgress()&&view==more&&range.limiting>=0){
-    showFeedback("Предел усиления · "+name(range.limiting));return;
-   }
-   slider.setProgress(next);
-   value.setText(volumeLabel(range.floor+next));
-   requestVolume(fader,range.floor+next);
+   int next=control.bounded(slider.getProgress()-VolumeHistory.MAX_OFFSET+stepSize);
+   if(next==slider.getProgress()-VolumeHistory.MAX_OFFSET)return;
+   control.preview(next);
+   requestVolume(fader,next);
   };
   more.setOnClickListener(step);less.setOnClickListener(step);
   slider.setOnKeyListener((view,key,event)->{
@@ -586,7 +677,7 @@ final class ChannelPanel extends LinearLayout {
    });
    return;
   }
-  if(!draggingVolume[0]&&!draggingVolume[1])render(scroll.getScrollY());
+  if(!draggingVolume[0]&&!draggingVolume[1])refreshVolumeControls();
  }
 
  private void chooseSubwoofer(int mask){
@@ -599,16 +690,20 @@ final class ChannelPanel extends LinearLayout {
   }
   new AlertDialog.Builder(getContext()).setTitle("Выходы сабвуфера")
    .setMultiChoiceItems(labels,checked,(dialog,i,value)->checked[i]=value)
-   .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",(dialog,which)->{
+   .setNegativeButton("Отмена",null).setNeutralButton("Нет",(dialog,which)->setSubwooferSelection(0)).setPositiveButton("Сохранить",(dialog,which)->{
     if(busy||!editable()||!isAttachedToWindow())return;
     int selected=0;
     for(int i=0;i<checked.length;i++)if(checked[i])selected|=1<<(i+inputCount);
-    requestedVolume[1]=NO_VOLUME_REQUEST;
-    linkPreferences.edit().putInt(volumeKey+"-subwoofer",selected)
-     .putString(volumeKey+"-subwoofer-signature",subwooferSignature(selected)).apply();
-    volumeOffsets[1]=0;
-    render(scroll.getScrollY());
+    setSubwooferSelection(selected);
    }).show();
+ }
+
+ private void setSubwooferSelection(int selected){
+  if(busy||!editable()||!isAttachedToWindow())return;
+  requestedVolume[1]=NO_VOLUME_REQUEST;
+  linkPreferences.edit().putInt(volumeKey+"-subwoofer",selected)
+   .putString(volumeKey+"-subwoofer-signature",subwooferSignature(selected)).apply();
+  volumeOffsets[1]=0;saveVolumeHistory();render(scroll.getScrollY());
  }
 
  private String globalMuteKey(){
@@ -1482,7 +1577,8 @@ final class ChannelPanel extends LinearLayout {
  private void write(Operation operation,FastEdit fast){
   if(!editable()||busy)return;
   busy=true;
-  showFeedback("Отправляется…");
+  showFeedback("");
+  postDelayed(delayedSending,500);
   apply.write(this,snapshot,operation,fast);
  }
 
@@ -1501,12 +1597,15 @@ final class ChannelPanel extends LinearLayout {
   if(page==Page.VOLUME){
    if(volumeConfirmed!=null)volumeConfirmed.run();
    volumeConfirmed=null;
-   boolean keepControls=volumePending()||gainWrite&&(draggingVolume[0]||draggingVolume[1]);
+   saveVolumeHistory();
+   boolean changedGain=gainWrite;
+   boolean keepControls=volumePending()||changedGain&&(draggingVolume[0]||draggingVolume[1]);
    gainWrite=false;
    if(keepControls){
-    showFeedback("");scheduleVolume(0);return;
+    refreshVolumeControls();showFeedback("");scheduleVolume(0);return;
    }
-   render(scroll.getScrollY());showFeedback(feedback);return;
+   if(changedGain)refreshVolumeControls();else render(scroll.getScrollY());
+   showFeedback("");return;
   }
   if(page==Page.CHANNELS){
    updateChannelRows();
@@ -1529,7 +1628,7 @@ final class ChannelPanel extends LinearLayout {
   busy=false;stale=false;dirty=false;leaveAfterWrite=false;
   gainWrite=false;cancelVolume();
   retry=null;retryButton.setVisibility(GONE);
-  if(page==Page.VOLUME&&pending==null){volumeConfirmed=null;java.util.Arrays.fill(volumeOffsets,0);}
+  if(page==Page.VOLUME&&pending==null){volumeConfirmed=null;java.util.Arrays.fill(volumeOffsets,0);restoreVolumeHistory();}
   if(page==Page.CHANNELS)updateChannelRows();
   else render(scroll.getScrollY());
   if(pending!=null){retry=pending;retryButton.setVisibility(VISIBLE);}
@@ -1538,7 +1637,8 @@ final class ChannelPanel extends LinearLayout {
 
  void showReading(Protocol.MeterReading reading){sample=reading;for(int i=0;i<meters.length;i++)if(meters[i]!=null)meters[i].show(reading,i);}
 
- private void showFeedback(String value){feedback.setText(value);feedback.setTextColor(stale?colors.red:colors.accent);feedback.setVisibility(value.isEmpty()?(page==Page.CHANNELS||page==Page.VOLUME?GONE:INVISIBLE):VISIBLE);}
+ private void showSendingIfBusy(){if(busy)showFeedback("Отправляется…");}
+ private void showFeedback(String value){removeCallbacks(delayedSending);feedback.setText(value);feedback.setTextColor(stale?colors.red:colors.accent);feedback.setVisibility(value.isEmpty()?(page==Page.CHANNELS?GONE:INVISIBLE):VISIBLE);}
  private void notice(String notice){card(body).addView(label(notice,14,colors.muted,false));}
  private String channelLabel(int channel){return channel<inputCount?"Вход "+(channel+1):"Выход "+(channel-inputCount+1);}
  private String displayName(int channel){return name(channel)+(editable()&&!wide?"  ✎":"");}
@@ -1572,6 +1672,9 @@ final class ChannelPanel extends LinearLayout {
   groups.setPadding(dp(12),0,dp(12),dp(wide?4:8));
   back.setLayoutParams(new LayoutParams(controlSize(),controlSize()));
   headerSpacer.setLayoutParams(new LayoutParams(controlSize(),1));
+  volumeMute.setLayoutParams(new LayoutParams(controlSize(),controlSize()));
+  volumeMute.setVisibility(page==Page.VOLUME?VISIBLE:GONE);
+  if(page==Page.VOLUME)headerSpacer.setVisibility(GONE);
   inputs.getLayoutParams().height=controlSize();
   outputs.getLayoutParams().height=controlSize();
   title.setTextSize(wide?20:24);
@@ -1726,7 +1829,7 @@ final class ChannelPanel extends LinearLayout {
    if(right<=0)return;
    for(int i=0;i<count;i++){
     paint.setColor(i<lit||i==peak-1?(i>24?0xffef9852:FriendlyUi.SKY):colors.track);
-    canvas.drawRoundRect(i*segment,y-3.5f*scale,(i+1)*segment-gap,y+3.5f*scale,1.5f*scale,1.5f*scale,paint);
+    canvas.drawRoundRect(i*segment,y-4.5f*scale,(i+1)*segment-gap,y+4.5f*scale,1.5f*scale,1.5f*scale,paint);
    }
    paint.setColor(colors.muted);paint.setTextSize(11*scale);paint.setTextAlign(Paint.Align.RIGHT);
    canvas.drawText(reading(),getWidth(),y+4*scale,paint);

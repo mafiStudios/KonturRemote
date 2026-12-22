@@ -10,7 +10,7 @@ on:
   pull_request:
     branches: [main, master]
   push:
-    branches: [main, master, 'experimental/0.131-phone', 'experimental/1.0', 'experimental/1.1-tablet-preview', 'experimental/1.1', 'experimental/1.5.3', 'experimental/1.6.0', 'experimental/1.6.1', 'experimental/1.6.2']
+    branches: [main, master, 'experimental/0.131-phone', 'experimental/1.0', 'experimental/1.1-tablet-preview', 'experimental/1.1', 'experimental/1.5.3', 'experimental/1.6.0', 'experimental/1.6.1', 'experimental/1.6.2', 'experimental/1.6.3']
 
 jobs:
   build:
@@ -45,6 +45,8 @@ jobs:
           java -cp /tmp/kontur-tests local.kontur.remote.DemoProfilesTest
           javac -encoding UTF-8 -cp /tmp/kontur-tests -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/LocalRules.java tests/LocalRulesTest.java
           java -cp /tmp/kontur-tests local.kontur.remote.LocalRulesTest
+          javac -encoding UTF-8 -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/VolumeHistory.java tests/VolumeHistoryTest.java
+          java -cp /tmp/kontur-tests local.kontur.remote.VolumeHistoryTest
           java -cp /tmp/kontur-tests local.kontur.remote.DemoDeviceTest
           java -cp /tmp/kontur-tests local.kontur.remote.Ipv4AddressTest
           java -cp /tmp/kontur-tests local.kontur.remote.WritePreviewTest
