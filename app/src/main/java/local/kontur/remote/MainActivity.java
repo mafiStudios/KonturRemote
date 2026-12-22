@@ -38,11 +38,11 @@ public class MainActivity extends Activity {
  private void chooseRulesFile(){
   String profile=rulesProfile();
   if(profile==null)return;
-  new android.app.AlertDialog.Builder(this).setTitle("Группы, синхронизация и сабвуфер")
+  new android.app.AlertDialog.Builder(this).setTitle("Синхронизация и сабвуфер")
    .setItems(new String[]{"Сохранить в файл","Загрузить из файла"},(dialog,which)->{
     if(!profile.equals(rulesProfile()))return;
     rulesTarget=profile;
-    if(which==0)createFile("text/plain","KonturRemote-"+profile.replace(':','-')+"-groups.txt",SAVE_RULES);
+    if(which==0)createFile("text/plain","KonturRemote-"+profile.replace(':','-')+"-links.txt",SAVE_RULES);
     else startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
      .setType("text/*"),LOAD_RULES);
    }).show();
@@ -55,8 +55,8 @@ public class MainActivity extends Activity {
   SharedPreferences prefs=getSharedPreferences("channel-links",MODE_PRIVATE);
   String volume=rulesVolumeKey();
   if(save){
-   String text="KonturRemote groups 1\n"+target+"\n"+prefs.getString(target,"0,0,0")+"\n"+prefs.getInt(volume+"-subwoofer",0)+"\n";
-   saveBytes(uri,text.getBytes(java.nio.charset.StandardCharsets.UTF_8),()->toast("Группы сохранены"));
+   String text="KonturRemote groups 1\n"+target+"\n"+new ChannelLinks(prefs.getString(target,"0,0,0")).encode()+"\n"+prefs.getInt(volume+"-subwoofer",0)+"\n";
+   saveBytes(uri,text.getBytes(java.nio.charset.StandardCharsets.UTF_8),()->toast("Связи сохранены"));
    return;
   }
   fileJob(()->{
@@ -64,7 +64,7 @@ public class MainActivity extends Activity {
     if(in==null)throw new IOException("Не удалось открыть файл");
     ByteArrayOutputStream bytes=new ByteArrayOutputStream();byte[] buffer=new byte[1024];
     for(int n;(n=in.read(buffer))!=-1;){
-     if(bytes.size()+n>65536)throw new IOException("Файл групп слишком велик");
+     if(bytes.size()+n>65536)throw new IOException("Файл связей слишком велик");
      bytes.write(buffer,0,n);
     }
     return LocalRules.parse(bytes.toString("UTF-8"));
@@ -72,12 +72,12 @@ public class MainActivity extends Activity {
   },rules->{
    if(!target.equals(rulesProfile())){toast("Подключение изменилось");return;}
    new android.app.AlertDialog.Builder(this).setTitle("Заменить локальные настройки?")
-    .setMessage("Из файла "+rules.source+" → "+target+". Будут заменены группы усиления, связи каналов и выбор выходов сабвуфера.")
+    .setMessage("Из файла "+rules.source+" → "+target+". Будут заменены связи каналов и выбор выходов сабвуфера.")
     .setNegativeButton("Отмена",null).setPositiveButton("Загрузить",(dialog,which)->{
      if(!target.equals(rulesProfile())){toast("Подключение изменилось");return;}
      prefs.edit().putString(target,rules.links).putInt(volume+"-subwoofer",rules.subwoofer)
       .remove(volume+"-subwoofer-signature").apply();
-     toast(rules.subwoofer==0?"Группы загружены":"Группы загружены. Подтверди выходы сабвуфера на пульте");
+     toast(rules.subwoofer==0?"Связи загружены":"Связи загружены. Подтверди выходы сабвуфера на пульте");
     }).show();
   },this::fileError);
  }
@@ -537,7 +537,7 @@ public class MainActivity extends Activity {
  private void showTools(android.view.View anchor){
   PopupMenu menu=new PopupMenu(this,anchor);
   String[] labels={"Экспорт логов ZIP","Журнал диагностики","Адрес процессора","Оформление",
-    "Режим планшета","Полная проверка записи","Запускать с плеера","Держать экран включённым на пульте","Перенос групп"};
+    "Режим планшета","Полная проверка записи","Запускать с плеера","Держать экран включённым на пульте","Перенос связей"};
   for(int i=0;i<labels.length;i++)menu.getMenu().add(0,i,i,labels[i]);
   menu.getMenu().findItem(0).setEnabled(exchangeTrace!=null);
   menu.getMenu().findItem(2).setEnabled(demo==null);
@@ -1978,6 +1978,7 @@ public class MainActivity extends Activity {
      settings=result;
      status.setText("Активен пресет "+slot);
      setPresetControls(true);
+     if(reopenRemotePreset==slot){reopenRemotePreset=0;openVolume();}
     });
    }catch(IOException|RuntimeException error){
     line("Пресет: "+error.getMessage());
@@ -2269,8 +2270,8 @@ public class MainActivity extends Activity {
   String old=settingsAddress.getHostAddress(),profile=channelProfile(c8Connected,deviceSerial);
   String oldRules=prefs.getString(old,"");
   if(oldRules.isEmpty()||prefs.contains(profile)||prefs.getBoolean(profile+"-migration-dismissed",false))return;
-  new android.app.AlertDialog.Builder(this).setTitle("Перенести группы на этот Контур?")
-   .setMessage("Для адреса "+old+" сохранены группы усиления и синхронизация. Перенеси их, если они относятся к этому процессору.")
+  new android.app.AlertDialog.Builder(this).setTitle("Перенести связи на этот Контур?")
+   .setMessage("Для адреса "+old+" сохранены правила синхронизации. Перенеси их, если они относятся к этому процессору.")
    .setNegativeButton("Пропустить",(dialog,which)->prefs.edit().putBoolean(profile+"-migration-dismissed",true).apply())
    .setPositiveButton("Перенести",(dialog,which)->prefs.edit().putString(profile,oldRules).remove(old).apply()).show();
  }

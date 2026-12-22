@@ -20,13 +20,19 @@ final class LocalRules {
   if(rows[2].isEmpty()||!rows[2].matches("[0-9,;]+")||rows[2].startsWith(";"))
    throw new IOException("Повреждены группы каналов");
   ChannelLinks decoded=new ChannelLinks(rows[2]);
-  if(!decoded.encode().equals(rows[2]))throw new IOException("Некорректные группы каналов");
+  int firstEnd=rows[2].indexOf(';');
+  String header=firstEnd<0?rows[2]:rows[2].substring(0,firstEnd);
+  if(!header.matches("[0-9]+,[0-9]+,[0-9]+"))throw new IOException("Некорректный архив связей");
+  try{for(String item:header.split(",")){int old=Integer.parseInt(item);if((old&~0x3ff00)!=0||!Integer.toString(old).equals(item))throw new NumberFormatException();}}
+  catch(NumberFormatException e){throw new IOException("Некорректный архив связей",e);}
+  String normalized="0,0,0"+(firstEnd<0?"":rows[2].substring(firstEnd));
+  if(!decoded.encode().equals(normalized))throw new IOException("Некорректные связи каналов");
   for(ChannelLinks.Link link:decoded.sync)
    if(link.enabled&&(Integer.bitCount(link.channels)<2||link.parameters==0))throw new IOException("Некорректная связь каналов");
   int mask;
   try{mask=Integer.parseInt(rows[3]);}
   catch(NumberFormatException e){throw new IOException("Некорректный выбор сабвуфера",e);}
   if((mask&~0x3ff00)!=0)throw new IOException("Неизвестный выход сабвуфера");
-  return new LocalRules(rows[1],rows[2],mask);
+  return new LocalRules(rows[1],decoded.encode(),mask);
  }
 }

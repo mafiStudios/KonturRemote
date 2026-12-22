@@ -269,8 +269,7 @@ def run(directory):
     find('Выходы сабвуфера', 'content-desc')
     # Volume must survive closing/reopening the panel; both controls stay in place.
     tap('Убавить · Общая громкость', 'content-desc')
-    expected='-1.00 дБ'
-    def assert_volume():
+    def assert_volume(expected='-1.00 дБ'):
         end=time.monotonic()+15
         while time.monotonic()<end:
             if any(n.get('text','').replace(',', '.')==expected for n in hierarchy().iter('node')):
@@ -294,6 +293,18 @@ def run(directory):
     assert_volume()
     time.sleep(1)
     assert any(n.get('text','').replace(',', '.')=='+0.00 дБ' for n in hierarchy().iter('node')), 'Master value changed with subwoofer'
+    # The first and last positions must coincide with the actual allowed range.
+    for number, label, disabled in [('-40','-40.00 дБ','Убавить · Сабвуфер'),('15','+15.00 дБ','Прибавить · Сабвуфер'),('0','+0.00 дБ',None)]:
+        tap('Ввести · Сабвуфер', 'content-desc')
+        field=find('Сабвуфер', 'content-desc')
+        assert field.get('class')=='android.widget.EditText', field.attrib
+        tap('Сабвуфер','content-desc')
+        adb('shell','input','keyevent','KEYCODE_MOVE_END',*(['KEYCODE_DEL']*12))
+        adb('shell','input','text',number)
+        tap('Готово')
+        assert_volume(label)
+        time.sleep(1)
+        if disabled: assert find(disabled,'content-desc').get('enabled')=='false', disabled
     tap('Выходы сабвуфера', 'content-desc')
     tap('Нет')
     find('Выходы сабвуфера', 'content-desc')

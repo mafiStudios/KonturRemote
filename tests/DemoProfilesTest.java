@@ -62,7 +62,9 @@ public final class DemoProfilesTest {
    PaEditor.Batch batch=new PaEditor.Batch(p,false);
    int group=(1<<14)|(1<<last);
    ChannelLinks links=new ChannelLinks(group+",0,0",14,last+1);
-   if(links.groupedOutputs(14)!=(1<<last))throw new AssertionError();
+   if(links.synchronizedChannels(14,ChannelLinks.Parameter.GAIN)!=0||!links.encode().equals("0,0,0"))throw new AssertionError("Legacy group influences PA");
+   ChannelLinks linked=new ChannelLinks("0,0,0;"+group+","+(1<<ChannelLinks.Parameter.GAIN.ordinal())+",1",14,last+1);
+   if(linked.synchronizedChannels(14,ChannelLinks.Parameter.GAIN)!=(1<<last))throw new AssertionError("PA gain synchronization missing");
    batch.filter(last,true,true,100,OutputControl.BUTTERWORTH,2);
    batch.gain(last,-4);batch.delay(last,96);batch.mute(last,true);
    batch.equalizer(last,new Protocol.PeqEdit(15,9000,1,3,PeqPreview.Type.PEQ,false));

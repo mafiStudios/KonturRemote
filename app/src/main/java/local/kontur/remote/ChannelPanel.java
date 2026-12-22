@@ -538,11 +538,12 @@ final class ChannelPanel extends LinearLayout {
   }
   int bounded(int next){return Math.max(range.floor,Math.min(range.ceiling,next));}
   void preview(int next){
-   slider.setProgress(next+VolumeHistory.MAX_OFFSET);value.setText(volumeLabel(next));
+   slider.setProgress(VolumeScale.progress(range.floor,range.ceiling,next));value.setText(volumeLabel(next));
   }
   void update(){
-   range=new VolumeRange(fader,mask);
    if(draggingVolume[fader])return;
+   range=new VolumeRange(fader,mask);
+   slider.setMax(VolumeScale.length(range.floor,range.ceiling));
    int requested=volumeSession.requested(fader);
    int shown=requested==NO_VOLUME_REQUEST?volumeSession.offset(fader):bounded(requested);
    boolean enabled=editable()&&range.adjustable;
@@ -569,7 +570,7 @@ final class ChannelPanel extends LinearLayout {
   more.setContentDescription("Прибавить · "+title);less.setContentDescription("Убавить · "+title);
   SeekBar slider=new SeekBar(getContext());
   slider.setContentDescription(title);
-  slider.setMax(2*VolumeHistory.MAX_OFFSET);
+  slider.setMax(0);
   slider.setKeyProgressIncrement(4);
   if(wide){
    LinearLayout top=row();top.setGravity(Gravity.CENTER_VERTICAL);host.addView(top,new LayoutParams(-1,-2));
@@ -630,7 +631,7 @@ final class ChannelPanel extends LinearLayout {
    public void onStartTrackingTouch(SeekBar bar){draggingVolume[fader]=true;}
    public void onProgressChanged(SeekBar bar,int progress,boolean user){
     if(!user)return;
-    int next=control.bounded(progress-VolumeHistory.MAX_OFFSET);
+    int next=VolumeScale.value(control.range.floor,control.range.ceiling,progress);
     control.preview(next);
     if(!draggingVolume[fader])requestVolume(fader,next);
    }
@@ -639,13 +640,14 @@ final class ChannelPanel extends LinearLayout {
     if(cancelled[0]){
      volumeSession.discard(fader);control.update();return;
     }
-    requestVolume(fader,control.bounded(bar.getProgress()-VolumeHistory.MAX_OFFSET));
+    requestVolume(fader,VolumeScale.value(control.range.floor,control.range.ceiling,bar.getProgress()));
    }
   });
   View.OnClickListener step=view->{
    int stepSize=view==more?4:-4; // Quarter-dB units.
-   int next=control.bounded(slider.getProgress()-VolumeHistory.MAX_OFFSET+stepSize);
-   if(next==slider.getProgress()-VolumeHistory.MAX_OFFSET)return;
+   int current=VolumeScale.value(control.range.floor,control.range.ceiling,slider.getProgress());
+   int next=control.bounded(current+stepSize);
+   if(next==current)return;
    control.preview(next);
    requestVolume(fader,next);
   };
@@ -775,7 +777,6 @@ final class ChannelPanel extends LinearLayout {
     body.addView(tools,toolbarSize);
    }
    action(tools,"Синхронизация",false,wide?1.45f:1).setOnClickListener(v->{if(editable())showLinks();});
-   if(group==1)action(tools,"Группы усиления",false,wide?1.45f:1).setOnClickListener(v->{if(editable())showGainGroups();});
   }
   int start=group==0?0:inputCount,end=group==0?inputCount:channels.length;
   LinearLayout[] columns=wide?twoColumns(body):null;
@@ -847,33 +848,45 @@ final class ChannelPanel extends LinearLayout {
  private void saveLinks(){linkPreferences.edit().putString(linkKey,links.encode()).apply();}
 
  private void showLinks(){
-  String[] entries=new String[links.sync.size()+1];
+  LinearLayout list=column();list.setPadding(dp(12),dp(4),dp(12),dp(8));
+  ScrollView container=new ScrollView(getContext());container.addView(list,new android.widget.FrameLayout.LayoutParams(-1,-2));
+  AlertDialog dialog=new AlertDialog.Builder(getContext()).setTitle("Синхронизация каналов").setView(container).setNegativeButton("Закрыть",null).create();
+  if(links.sync.isEmpty())list.addView(label("Нет активных связей",14,colors.muted,false));
   for(int i=0;i<links.sync.size();i++){
-   ChannelLinks.Link link=links.sync.get(i);
-   entries[i]="Связь "+(i+1)+(link.enabled?" · включена":" · выключена")
-    +" · "+Integer.bitCount(link.channels)+" кан.";
+   final int index=i;
+   ChannelLinks.Link link=links.sync.get(i);LinearLayout item=card(list);
+   LinearLayout top=row();item.addView(top,new LayoutParams(-1,-2));
+   top.addView(label("Связь "+(i+1),16,colors.ink,true),new LayoutParams(0,-2,1));
+   TextView state=label(link.enabled?"Включена":"Выключена",12,link.enabled?colors.accent:colors.muted,true);top.addView(state);
+   java.util.List<String> members=new java.util.ArrayList<>(),parameters=new java.util.ArrayList<>();
+   for(int c=0;c<channels.length;c++)if((link.channels&(1<<c))!=0)members.add(channelLabel(c)+" · "+name(c));
+   for(Parameter parameter:Parameter.values())if((link.parameters&(1<<parameter.ordinal()))!=0)parameters.add(parameter.label);
+   addSpaced(item,label(members.isEmpty()?"Каналы не выбраны":String.join("  /  ",members),13,colors.ink,false),-1,-2,5);
+   addSpaced(item,label(parameters.isEmpty()?"Параметры не выбраны":String.join(", ",parameters),12,colors.muted,false),-1,-2,4);
+   Button edit=button("Настроить связь",false);addSpaced(item,edit,-1,controlSize(),6);
+   edit.setOnClickListener(v->{dialog.dismiss();editLink(index);});
   }
-  entries[entries.length-1]="Добавить связь";
-  new AlertDialog.Builder(getContext()).setTitle("Синхронизация каналов")
-   .setItems(entries,(dialog,item)->editLink(item)).setNegativeButton("Закрыть",null).show();
+  Button add=button("Добавить связь",true);addSpaced(list,add,-1,controlSize(),6);
+  add.setOnClickListener(v->{dialog.dismiss();editLink(links.sync.size());});dialog.show();
  }
 
  private void editLink(int index){
   boolean exists=index<links.sync.size();
   ChannelLinks.Link draft=new ChannelLinks.Link(exists?links.sync.get(index).encode():"0,0,1",(1<<channels.length)-1);
   LinearLayout fields=column();fields.setPadding(dp(18),0,dp(18),dp(10));
-  check(fields,"Связь включена",draft.enabled,checked->draft.enabled=checked);
-  fields.addView(label("Каналы",16,colors.ink,true));
+  LinearLayout state=card(fields);check(state,"Связь включена",draft.enabled,checked->draft.enabled=checked);
+  LinearLayout members=card(fields);members.addView(label("Каналы",16,colors.ink,true));
   for(int c=0;c<channels.length;c++){
    int bit=1<<c;
-   check(fields,channelLabel(c)+" · "+name(c),(draft.channels&bit)!=0,
+   if(c==0||c==inputCount)members.addView(label(c==0?"Входы":"Выходы",13,colors.accent,true));
+   check(members,channelLabel(c)+" · "+name(c),(draft.channels&bit)!=0,
     checked->draft.channels=checked?draft.channels|bit:draft.channels&~bit);
   }
-  fields.addView(label("Копировать при изменении",16,colors.ink,true));
-  fields.addView(label("Сохранение связи не меняет текущие настройки каналов.",13,colors.muted,false));
+  LinearLayout parameters=card(fields);parameters.addView(label("Копировать при изменении",16,colors.ink,true));
+  parameters.addView(label("Сохранение связи не меняет текущие настройки каналов.",13,colors.muted,false));
   for(Parameter parameter:Parameter.values()){
    int bit=1<<parameter.ordinal();
-   check(fields,parameter.label,(draft.parameters&bit)!=0,
+   check(parameters,parameter.label,(draft.parameters&bit)!=0,
     checked->draft.parameters=checked?draft.parameters|bit:draft.parameters&~bit);
   }
   ScrollView form=new ScrollView(getContext());form.addView(fields);
@@ -895,29 +908,8 @@ final class ChannelPanel extends LinearLayout {
  private interface Toggle {void changed(boolean checked);}
  private void check(LinearLayout parent,String text,boolean checked,Toggle action){
   android.widget.CheckBox box=new android.widget.CheckBox(getContext());
-  box.setText(text);box.setMinHeight(dp(44));box.setChecked(checked);
+  box.setText(text);box.setTextColor(colors.ink);box.setButtonTintList(ColorStateList.valueOf(colors.accent));box.setMinHeight(dp(44));box.setChecked(checked);
   box.setOnCheckedChangeListener((v,next)->action.changed(next));parent.addView(box);
- }
-
- private void showGainGroups(){
-  new AlertDialog.Builder(getContext()).setTitle("Группы усиления выходов")
-   .setItems(new String[]{"Группа 1","Группа 2","Группа 3"},(d,g)->editGainGroup(g))
-   .setNegativeButton("Закрыть",null).show();
- }
-
- private void editGainGroup(int selected){
-  String[] outputs=new String[channels.length-inputCount];
-  boolean[] checked=new boolean[outputs.length];
-  for(int i=0;i<outputs.length;i++){
-   outputs[i]=channelLabel(i+inputCount)+" · "+name(i+inputCount);
-   checked[i]=(links.gainGroups[selected]&(1<<(i+inputCount)))!=0;
-  }
-  new AlertDialog.Builder(getContext()).setTitle("Группа "+(selected+1))
-   .setMultiChoiceItems(outputs,checked,(d,i,on)->checked[i]=on)
-   .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",(d,w)->{
-    int mask=0;for(int i=0;i<checked.length;i++)if(checked[i])mask|=1<<(i+inputCount);
-    links.gainGroups[selected]=mask;saveLinks();
-   }).show();
  }
 
  private static void forChannels(Protocol.EditSet changes,int mask,LinkedEdit edit)throws IOException{
@@ -1080,7 +1072,7 @@ final class ChannelPanel extends LinearLayout {
   LinearLayout gainDelay=card(body);channelControls=gainDelay;
   channelControlsPosition=body.indexOfChild(gainDelay);
   Numeric gain=new Numeric(gainDelay,"Усиление, дБ",round(selected.gainDb,0.01),pa?-60:-40,pa?12:15,1,2,false,editable,refresh);
-  int affected=(links.synchronizedChannels(channel,Parameter.GAIN)|links.groupedOutputs(channel))&~(1<<channel);
+  int affected=links.synchronizedChannels(channel,Parameter.GAIN)&~(1<<channel);
   if(affected!=0){
    java.util.List<String> targets=new java.util.ArrayList<>();
    for(int i=0;i<channels.length;i++)if((affected&(1<<i))!=0)targets.add(channelLabel(i));
@@ -1255,21 +1247,8 @@ final class ChannelPanel extends LinearLayout {
     double db=gain.value();
     changes.add((conn,base,log)->Protocol.setChannelGain(conn,base,channel,db,log));
     int synced=links.synchronizedChannels(channel,Parameter.GAIN);
-    int grouped=links.groupedOutputs(channel)&~synced;
-    double oldGain=channels[channel].gainDb;
-    double delta=db-(Double.isFinite(oldGain)?round(oldGain,0.01):-40);
-    double[] targetGains=new double[channels.length];
-    for(int c=0;c<channels.length;c++){
-     double current=channels[c].gainDb;
-     targetGains[c]=!Double.isFinite(current)?Double.NaN:pa?Math.round(Math.max(-60,Math.min(12,current+delta))*100)/100.0:ChannelLinks.shiftedGain(current,delta);
-    }
-    multi|=(synced|grouped)!=0;
-    fast.add(batch->{
-     forChannels(batch,synced|(1<<channel),(items,target)->items.gain(target,db));
-     forChannels(batch,grouped,(items,target)->{
-      if(Double.isFinite(targetGains[target]))items.gain(target,targetGains[target]);
-     });
-    });
+    multi|=synced!=0;
+    fast.add(batch->forChannels(batch,synced|(1<<channel),(items,target)->items.gain(target,db)));
    }
    if(delay!=null&&delay.wasEdited()&&Math.round(delay.value()*96)!=channels[channel].delayRaw){
     int samples=(int)Math.round(delay.value()*96);
@@ -1739,7 +1718,8 @@ final class ChannelPanel extends LinearLayout {
    ((Graph)graphCard.getChildAt(0)).colors=activeColors();
    styleCard(graphCard);
    ((LinearLayout)graphCard.getParent()).removeView(graphCard);
-   (wide?graphPane:body).addView(graphCard,0,new LayoutParams(-1,-2));
+   LayoutParams graphSpacing=new LayoutParams(-1,-2);graphSpacing.bottomMargin=dp(10);
+   (wide?graphPane:body).addView(graphCard,0,graphSpacing);
    graphCard.getChildAt(0).getLayoutParams().height=dp(wide?Math.max(150,Math.min(page==Page.SETTINGS?230:260,(int)(getHeight()/getResources().getDisplayMetrics().density/2))):page==Page.COMPRESSOR?220:190);
   }
   if(channelControls!=null){

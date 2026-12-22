@@ -30,22 +30,17 @@ final class ChannelLinks {
  }
 
  final List<Link> sync=new ArrayList<>();
- final int[] gainGroups=new int[3];
 
  ChannelLinks(String stored){this(stored,8,18);}
  ChannelLinks(String stored,int inputs,int count){
   int mask=(1<<count)-1;
   String[] rows=stored.split(";");
-  String[] groups=rows[0].split(",");
-  for(int i=0;i<Math.min(groups.length,gainGroups.length);i++){
-   try{gainGroups[i]=Integer.parseInt(groups[i])&mask&(-1<<inputs);}
-   catch(NumberFormatException ignored){}
-  }
+  // First field is the legacy group record. Keep the file format, ignore old gain groups.
   for(int i=1;i<rows.length;i++)sync.add(new Link(rows[i],mask));
  }
 
  String encode(){
-  StringBuilder out=new StringBuilder(gainGroups[0]+","+gainGroups[1]+","+gainGroups[2]);
+  StringBuilder out=new StringBuilder("0,0,0");
   for(Link link:sync)out.append(';').append(link.encode());
   return out.toString();
  }
@@ -60,13 +55,4 @@ final class ChannelLinks {
   return result&~(1<<source);
  }
 
- int groupedOutputs(int source){
-  int bit=1<<source,targets=0;
-  for(int members:gainGroups)if((members&bit)!=0)targets|=members;
-  return targets&~bit;
- }
-
- static double shiftedGain(double gain,double change){
-  return Math.round(Math.max(-40,Math.min(15,gain+change))*100)/100.0;
- }
 }
