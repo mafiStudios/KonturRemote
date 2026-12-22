@@ -47,6 +47,8 @@ jobs:
           java -cp /tmp/kontur-tests local.kontur.remote.LocalRulesTest
           javac -encoding UTF-8 -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/VolumeHistory.java tests/VolumeHistoryTest.java
           java -cp /tmp/kontur-tests local.kontur.remote.VolumeHistoryTest
+          javac -encoding UTF-8 -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/VolumeLayout.java tests/VolumeLayoutTest.java
+          java -cp /tmp/kontur-tests local.kontur.remote.VolumeLayoutTest
           java -cp /tmp/kontur-tests local.kontur.remote.DemoDeviceTest
           java -cp /tmp/kontur-tests local.kontur.remote.Ipv4AddressTest
           java -cp /tmp/kontur-tests local.kontur.remote.WritePreviewTest

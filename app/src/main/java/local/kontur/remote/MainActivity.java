@@ -827,7 +827,8 @@ public class MainActivity extends Activity {
   PaProtocol.State state=session.state;
   LinearLayout layout=new LinearLayout(this);
   android.app.Dialog screen=fullScreen(layout);
-  String key=(session.demo()?"demo-":"session-"+System.identityHashCode(session))+state.model;
+  String key=session.demo()?"demo-"+state.model:
+   state.serial>0&&state.serial!=0xffffffffL?state.model+"-"+state.serial:"session-"+System.identityHashCode(session)+state.model;
   ChannelPanel panel=new ChannelPanel(this,state.settings,Snapshot.paChannels(state.settings,14+state.outputs),
     session.writable()?session::write:null,screen::dismiss,session.demo(),"Настройка звука",mixerMemory,key,tabletMode(),false,state);
   if(volume){volumeDialog=screen;panel.openVolume(key+"-volume",state.firmware);}
@@ -921,7 +922,8 @@ public class MainActivity extends Activity {
    ChannelPanel panel=new ChannelPanel(this,snapshot,channels,apply,screen::dismiss,demo!=null&&target!=null,
     c8?"Каналы C8":title,mixerMemory,
     demo!=null?(c8?"demo-c8":"demo"):deviceSerial==0?"session-"+System.identityHashCode(target):channelProfile(c8,deviceSerial),tabletMode(),c8);
-   if(volume)panel.openVolume(demo!=null?(c8?"demo-c8-volume":"demo-volume"):(c8?"c8":"a8")+"-volume-"+deviceSerial,
+   if(volume)panel.openVolume(demo!=null?(c8?"demo-c8-volume":"demo-volume"):
+    deviceSerial==0?"session-volume-"+System.identityHashCode(target):(c8?"c8":"a8")+"-volume-"+deviceSerial,
     demo!=null?"demo":deviceSerial==0?null:firmware);
    else panel.restoreLocation(place);
    if(levelsPosition>=0)panel.setReturnToLevels(()->{
@@ -1822,8 +1824,13 @@ public class MainActivity extends Activity {
  }
 
  private void setPresetControls(boolean enabled){
-  firmwareLabel.setText("Контур "+(c8Connected?"C8":"A8")+" · ПО "+firmware);
-  firmwareLabel.setVisibility(firmware.isEmpty()||demo!=null?View.GONE:View.VISIBLE);
+  if(demo!=null){
+   firmwareLabel.setText(c8Connected?"Демо C8 · целевая ПО 20020301_17 (имитация)":"Демо A8 · версия ПО профиля не задана");
+   firmwareLabel.setVisibility(View.VISIBLE);
+  }else{
+   firmwareLabel.setText("Контур "+(c8Connected?"C8":"A8")+" · ПО "+firmware);
+   firmwareLabel.setVisibility(firmware.isEmpty()?View.GONE:View.VISIBLE);
+  }
   read.setEnabled(enabled);demoMode.setEnabled(enabled);showSettings.setEnabled(enabled);showLevels.setEnabled(enabled);showVolume.setEnabled(enabled);
   showPresets.setEnabled(enabled&&canWrite()&&presetNames!=null);save.setEnabled(enabled);compareFile.setEnabled(enabled&&!c8Connected);
   retryPresets.setVisibility(settings!=null&&presetNames==null&&viewTarget()!=null&&demo==null?View.VISIBLE:View.GONE);
@@ -1893,7 +1900,7 @@ public class MainActivity extends Activity {
   Network best=null,onlyWifi=null;int wifiCount=0,bestPrefix=-1;boolean ambiguous=false;
   for(Network n:cm.getAllNetworks()){
    NetworkCapabilities caps=cm.getNetworkCapabilities(n);
-   if(caps==null||!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))continue;
+   if(caps==null||!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)||caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))continue;
    wifiCount++;onlyWifi=n;
    LinkProperties lp=cm.getLinkProperties(n);
    if(lp==null){if(!quiet)line("Wi-Fi "+n+": параметры маршрутизации недоступны");continue;}
@@ -1921,14 +1928,23 @@ public class MainActivity extends Activity {
     if(!meters)line(network==null?"Локальное подключение":"Для соединений с DSP выбрана сеть "+network);
     return ()->{
      if(!meters)line("TCP: подключение к "+target.getHostAddress()+":7001");
-     Socket s=network==null?new Socket():network.getSocketFactory().createSocket();
+     Socket s=null;
      try{
+      s=network==null?new Socket():network.getSocketFactory().createSocket();
       if(attempt!=null)attempt.track(s);
       s.setTcpNoDelay(true);s.connect(new InetSocketAddress(target,7001),meters?700:Protocol.TCP_CONNECT_TIMEOUT_MS);
       if(!meters)line("TCP: соединение с "+target.getHostAddress()+":7001 установлено");
       return exchangeTrace==null?s:exchangeTrace.attach(s);
+     }catch(IOException|SecurityException e){
+      if(!meters)line("TCP: соединение не установлено: "+e.getClass().getSimpleName()+": "+e.getMessage());
+      if(s!=null)try{s.close();}catch(IOException ignored){}
+      Network active=cm.getActiveNetwork();NetworkCapabilities activeCaps=active==null?null:cm.getNetworkCapabilities(active);
+      if(network!=null&&activeCaps!=null&&activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)){
+       throw new IOException("Не удалось подключиться по Wi-Fi при включённом VPN. Проверь разрешение локальной сети в VPN и подключение к Контуру.",e);
+      }
+      if(e instanceof IOException)throw (IOException)e;
+      throw new IOException("Android не разрешил соединение с Wi-Fi процессора",e);
      }
-     catch(IOException e){if(!meters)line("TCP: соединение не установлено: "+e.getClass().getSimpleName()+": "+e.getMessage());try{s.close();}catch(IOException ignored){}throw e;}
     };
  }
 

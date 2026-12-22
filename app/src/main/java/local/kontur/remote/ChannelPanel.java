@@ -54,7 +54,7 @@ final class ChannelPanel extends LinearLayout {
  private final Map<Integer,Double> mixerMemory;
  private final String listTitle;
  private final Button back;
- private Button volumeMute;
+ private Button volumeMute,volumeOptions;
  private final TextView title,subtitle,feedback;
  private final LinearLayout header,groups,body,workspace,graphPane;
  private final View headerSpacer;
@@ -181,6 +181,8 @@ final class ChannelPanel extends LinearLayout {
   header.addView(heading,new LayoutParams(0,-2,1));
   headerSpacer=new View(context);
   header.addView(headerSpacer,new LayoutParams(controlSize(),1));
+  volumeOptions=button("⚙",false);volumeOptions.setContentDescription("Настроить пульт");volumeOptions.setVisibility(GONE);
+  header.addView(volumeOptions,new LayoutParams(controlSize(),controlSize()));volumeOptions.setOnClickListener(v->showVolumeOptions());
   volumeMute=button("🔊",false);volumeMute.setVisibility(GONE);
   header.addView(volumeMute,new LayoutParams(controlSize(),controlSize()));
   addView(header);
@@ -412,12 +414,15 @@ final class ChannelPanel extends LinearLayout {
   levelCard.addView(label("Уровни выходов",16,colors.ink,true));
   LinearLayout rows=column();levelCard.addView(rows,new LayoutParams(-1,-2));
   LinearLayout[] outputColumns=wide?twoColumns(rows):null;
-  int rowsPerColumn=(channels.length-inputCount+1)/2;
-  for(int channel=inputCount;channel<channels.length;channel++){
+  java.util.List<Integer> shown=volumeLayout().shown();
+  int rowsPerColumn=Math.max(1,(shown.size()+1)/2);
+  if(shown.isEmpty())rows.addView(label("Индикаторы скрыты · настрой пульт",12,colors.muted,false));
+  for(int position=0;position<shown.size();position++){
+   int channel=inputCount+shown.get(position);
    LinearLayout line=wide?column():row();
    line.setBackground(FriendlyUi.surface(getContext(),(subwoofer&(1<<channel))==0?colors.cardEnd:colors.tint,7,colors.line));
    line.setPadding(dp(6),0,dp(6),0);
-   LinearLayout destination=wide?outputColumns[Math.min(1,(channel-inputCount)/rowsPerColumn)]:rows;
+   LinearLayout destination=wide?outputColumns[Math.min(1,position/rowsPerColumn)]:rows;
    addSpaced(destination,line,-1,dp(wide?36:43),2);
    TextView name=label((channel-inputCount+1)+"  "+name(channel),wide?10:13,colors.ink,true);
    name.setSingleLine(true);name.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -427,6 +432,30 @@ final class ChannelPanel extends LinearLayout {
    line.addView(meter,wide?new LayoutParams(-1,dp(18)):new LayoutParams(0,dp(28),1.5f));
    meter.show(sample,channel);
   }
+ }
+
+ private String volumeLayoutKey(){return volumeKey+"-meter-layout";}
+ private VolumeLayout volumeLayout(){return new VolumeLayout(channels.length-inputCount,linkPreferences.getString(volumeLayoutKey(),""));}
+ private void showVolumeOptions(){
+  VolumeLayout draft=volumeLayout();
+  ScrollView optionScroll=new ScrollView(getContext());LinearLayout list=column();list.setPadding(dp(12),0,dp(12),0);optionScroll.addView(list);
+  Runnable[] redraw=new Runnable[1];redraw[0]=()->{
+   list.removeAllViews();
+   for(int position=0;position<draft.order.size();position++){
+    int n=draft.order.get(position),at=position;
+    LinearLayout line=row();line.setGravity(Gravity.CENTER_VERTICAL);list.addView(line,new LayoutParams(-1,-2));
+    android.widget.CheckBox checked=new android.widget.CheckBox(getContext());
+    checked.setText((n+1)+" · "+name(inputCount+n));checked.setTextColor(colors.ink);checked.setChecked(draft.visible[n]);
+    checked.setOnCheckedChangeListener((button,visible)->draft.visible[n]=visible);line.addView(checked,new LayoutParams(0,-2,1));
+    Button up=button("↑",false),down=button("↓",false);up.setContentDescription("Выше · "+name(inputCount+n));down.setContentDescription("Ниже · "+name(inputCount+n));
+    up.setEnabled(position>0);down.setEnabled(position+1<draft.order.size());line.addView(up,new LayoutParams(dp(42),controlSize()));line.addView(down,new LayoutParams(dp(42),controlSize()));
+    up.setOnClickListener(v->{draft.move(at,-1);redraw[0].run();});down.setOnClickListener(v->{draft.move(at,1);redraw[0].run();});
+   }
+  };redraw[0].run();
+  new AlertDialog.Builder(getContext()).setTitle("Индикаторы пульта").setView(optionScroll)
+   .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",(d,w)->{
+    linkPreferences.edit().putString(volumeLayoutKey(),draft.encode()).apply();render(scroll.getScrollY());
+   }).show();
  }
 
  private void subwooferChoice(LinearLayout host,int mask){
@@ -1034,19 +1063,14 @@ final class ChannelPanel extends LinearLayout {
     previewPending=false;if(plot.refresh!=null)plot.refresh.run();plot.invalidate();
    });}
   };
+  LinearLayout crossover=null;
   if(pa?channel>=inputCount:OutputControl.supported(channel)){
-   LinearLayout crossover=card(body);
+   crossover=card(body);
    crossover.addView(label("Кроссовер",16,colors.ink,true));
-   boolean stacked=narrow(385);
-   LinearLayout pair=stacked?column():row();crossover.addView(pair);
+   LinearLayout pair=column();crossover.addView(pair);
    for(int i=0;i<2;i++){
-    boolean hp=i==0;
-    LinearLayout cell=column();
-    if(stacked)addSpaced(pair,cell,-1,-2,i==0?4:12);
-    else{
-     LayoutParams size=new LayoutParams(0,-2,1);size.setMarginEnd(dp(i==0?8:0));pair.addView(cell,size);
-    }
-    filters[i]=new Filter(cell,channel,hp,refresh);
+    LinearLayout cell=column();addSpaced(pair,cell,-1,-2,4);
+    filters[i]=new Filter(cell,channel,i==0,refresh);
    }
   }
   LinearLayout gainDelay=card(body);channelControls=gainDelay;
@@ -1070,6 +1094,7 @@ final class ChannelPanel extends LinearLayout {
    });
    polarity=toggle;
   }
+  if(crossover!=null){int before=body.indexOfChild(crossover);body.removeView(gainDelay);body.addView(gainDelay,before);channelControlsPosition=body.indexOfChild(gainDelay);}
   buildEqualizer(selected,plot,filters,refresh,gain,delay,polarity);
  }
 
@@ -1082,7 +1107,9 @@ final class ChannelPanel extends LinearLayout {
   if(bands.length>0){
    LinearLayout eq=card(body);
    TextView bandHeading=label("",16,colors.ink,true);
-   eq.addView(bandHeading);
+   LinearLayout heading=row();heading.setGravity(Gravity.CENTER_VERTICAL);eq.addView(heading);
+   heading.addView(bandHeading,new LayoutParams(0,-2,1));
+   Button bypass=button("",true);heading.addView(bypass,new LayoutParams(dp(60),controlSize()));
    HorizontalScrollView strip=new HorizontalScrollView(getContext());
    strip.setHorizontalScrollBarEnabled(true);strip.setContentDescription("Полосы эквалайзера. Листай вправо");
    LinearLayout keys=row();strip.addView(keys);addSpaced(eq,strip,-1,-2,8);
@@ -1094,7 +1121,7 @@ final class ChannelPanel extends LinearLayout {
    });
    int remembered=bandScrollX;strip.post(()->strip.scrollTo(remembered,0));
    LinearLayout bandActions=row();addSpaced(eq,bandActions,-1,-2,8);
-   Button type=action(bandActions,"",false,1),bypass=action(bandActions,"",true,1.35f);
+   Button type=action(bandActions,"",false,1);
    TextView phase=label("All-Pass меняет фазу, сохраняя уровень сигнала.",12,colors.muted,false);
    eq.addView(phase);
    String[] names={"Частота, Гц","Добротность Q","Усиление, дБ"};
@@ -1134,7 +1161,8 @@ final class ChannelPanel extends LinearLayout {
     }
     type.setText(draft.type==null?"Тип неизвестен":"Тип: "+draft.type.label+" ▾");type.setEnabled(allowed);
     phase.setVisibility(draft.type!=null&&!draft.type.usesGain()?VISIBLE:GONE);
-    bypass.setText(draft.bypassed?"Полоса выключена":"Полоса включена");
+    bypass.setText(draft.bypassed?"Выкл":"Вкл");
+    bypass.setContentDescription(draft.bypassed?"Полоса выключена":"Полоса включена");
     style(bypass,!draft.bypassed);bypass.setEnabled(allowed);
     plot.selected=bandIndex;plot.invalidate();
    };
@@ -1153,8 +1181,8 @@ final class ChannelPanel extends LinearLayout {
    for(int b=0;b<bands.length;b++){
     final int number=b;
     Button key=button(Integer.toString(b+1),false);key.setContentDescription("Полоса "+(b+1)+" из "+bands.length);
-    LayoutParams lp=new LayoutParams(wide?dp(30):controlSize(),controlSize());
-    lp.setMarginEnd(dp(wide?3:8));keys.addView(key,lp);selectors.add(key);
+    LayoutParams lp=new LayoutParams(dp(wide?28:32),dp(wide?30:34));
+    lp.setMarginEnd(dp(3));keys.addView(key,lp);selectors.add(key);
     key.setOnClickListener(v->{requestFocus();bandIndex=number;selectedBands.put(index,number);bindBand.run();});
    }
    if(bandIndex>=bands.length)bandIndex=0;
@@ -1320,13 +1348,13 @@ final class ChannelPanel extends LinearLayout {
   private final Numeric hz;
   private final boolean hp,available;
   private final Button toggle,kind;
-  private final android.widget.Switch cutoffSwitch;
   private final String filterLabel;
   private boolean edited;
   private int type;
   private boolean on;
   private final String[] types={"Баттерворт 6","Баттерворт 12","Баттерворт 18","Баттерворт 24",
    "Линквиц 12","Линквиц 24","Линквиц 36","Линквиц 48","Бессель 12","Бессель 18","Бессель 24"};
+  private final String[] shortTypes={"БВ6","БВ12","БВ18","БВ24","ЛР12","ЛР24","ЛР36","ЛР48","БС12","БС18","БС24"};
 
   Filter(LinearLayout cell,int channel,boolean hp,Runnable refresh){
    this.hp=hp;
@@ -1338,42 +1366,36 @@ final class ChannelPanel extends LinearLayout {
    on=available&&Snapshot.u(snapshot,pa?pos:OutputControl.offset(channel,hp)+82)==0;
    filterLabel=hp?"ФВЧ":"ФНЧ";
    cell.addView(label(filterLabel,14,colors.ink,true));
-   kind=button(available?types[type]+" ▾":"Другой тип",false);
-   kind.setTextSize(12);kind.setEnabled(editable);addSpaced(cell,kind,-1,controlSize(),4);
+   kind=button(available?shortTypes[type]+" ▾":"Другой тип",false);
+   kind.setContentDescription(filterLabel+" · тип фильтра");
+   kind.setTextSize(12);kind.setEnabled(editable);
    kind.setOnClickListener(v->{
     if(!ChannelPanel.this.editable())return;
     new AlertDialog.Builder(getContext()).setTitle(hp?"Тип ФВЧ":"Тип ФНЧ")
-     .setSingleChoiceItems(types,type,(d,w)->{type=w;edited=true;kind.setText(types[type]+" ▾");d.dismiss();refresh.run();})
+     .setSingleChoiceItems(types,type,(d,w)->{type=w;edited=true;kind.setText(shortTypes[type]+" ▾");d.dismiss();refresh.run();})
      .setNegativeButton("Отмена",null).show();
    });
    double original=hp?channels[channel].filterFrequencyAHz:channels[channel].filterFrequencyBHz;
-   addSpaced(cell,label("Частота, Гц",12,colors.muted,false),-1,-2,8);
    hz=new Numeric(cell,"",original,PeqPreview.MIN_HZ,PeqPreview.MAX_HZ,1,1,false,editable,refresh);
    hz.field.setContentDescription((hp?"ФВЧ":"ФНЧ")+" · частота, Гц");
    View.OnClickListener changeEnabled=v->{
     if(ChannelPanel.this.editable()){on=!on;edited=true;refreshToggle();refresh.run();}
    };
-   if(wide&&!narrow(385)){
-    toggle=null;
-    cutoffSwitch=new android.widget.Switch(getContext());
-    cutoffSwitch.setShowText(false);cutoffSwitch.setEnabled(editable);
-    LayoutParams size=new LayoutParams(-2,controlSize());size.setMarginStart(dp(5));
-    hz.line.addView(cutoffSwitch,size);
-    cutoffSwitch.setOnClickListener(changeEnabled);
-   }else{
-    cutoffSwitch=null;
-    toggle=button("",on);toggle.setEnabled(editable);addSpaced(cell,toggle,-1,controlSize(),8);
-    toggle.setOnClickListener(changeEnabled);
-   }
+   toggle=button("",on);toggle.setEnabled(editable);
+   toggle.setOnClickListener(changeEnabled);
+   hz.line.removeView(hz.minus);hz.line.removeView(hz.plus);
+   hz.line.addView(toggle,0,new LayoutParams(dp(48),controlSize()));
+   TextView unit=label("Гц",12,colors.muted,false);
+   hz.line.addView(unit,new LayoutParams(-2,-2));
+   LayoutParams typeSize=new LayoutParams(dp(72),controlSize());typeSize.setMarginStart(dp(5));
+   hz.line.addView(kind,typeSize);
    refreshToggle();
   }
 
   private void refreshToggle(){
    String state=on?"Срез включён":"Срез выключен";
-   if(cutoffSwitch!=null){
-    cutoffSwitch.setChecked(on);
-    cutoffSwitch.setContentDescription(filterLabel+" · "+state);
-   }else{toggle.setText(state);style(toggle,on);}
+   toggle.setText(on?"Вкл":"Выкл");toggle.setContentDescription(filterLabel+" · "+state);
+   toggle.setSelected(on);style(toggle,on);
   }
   boolean changed(){return available&&(edited||hz.wasEdited());}
   int family(){return type>=8?OutputControl.BESSEL:type>=4?OutputControl.LINKWITZ:OutputControl.BUTTERWORTH;}
@@ -1653,7 +1675,7 @@ final class ChannelPanel extends LinearLayout {
     boolean nextCompact=getHeight()<dp(510)&&nextWide;
     if(wide!=nextWide||compactVolume!=nextCompact){
      wide=nextWide;compactVolume=nextCompact;
-     cancelVolume();render(scroll.getScrollY());
+     java.util.Arrays.fill(draggingVolume,false);render(scroll.getScrollY());scheduleVolume(0);
     }
     return;
    }
@@ -1674,6 +1696,8 @@ final class ChannelPanel extends LinearLayout {
   headerSpacer.setLayoutParams(new LayoutParams(controlSize(),1));
   volumeMute.setLayoutParams(new LayoutParams(controlSize(),controlSize()));
   volumeMute.setVisibility(page==Page.VOLUME?VISIBLE:GONE);
+  volumeOptions.setLayoutParams(new LayoutParams(controlSize(),controlSize()));
+  volumeOptions.setVisibility(page==Page.VOLUME?VISIBLE:GONE);
   if(page==Page.VOLUME)headerSpacer.setVisibility(GONE);
   inputs.getLayoutParams().height=controlSize();
   outputs.getLayoutParams().height=controlSize();
