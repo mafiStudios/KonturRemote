@@ -507,23 +507,12 @@ final class ChannelPanel extends LinearLayout {
   boolean adjustable;
   String reason="Нет доступных выходов";
   VolumeRange(int fader,int mask){
-   floor=-VolumeHistory.MAX_OFFSET;ceiling=VolumeHistory.MAX_OFFSET;
-   boolean valid=true;
-   for(int channel=inputCount;channel<channels.length;channel++){
-    double gain=channels[channel].gainDb;
-    if((mask&(1<<channel))==0||!Double.isFinite(gain))continue;
-    adjustable=true;
-    boolean inRange=gain>=(pa?-60.0001:-40.0001)&&gain<=(pa?12.0001:15.0001);
-    if(!inRange&&invalid<0)invalid=channel;valid&=inRange;
-    int lower=volumeSession.offset(fader)+(int)Math.ceil(((pa?-60:-40)-gain)*4-0.0001);
-    if(lower>floor){floor=lower;lowerLimiting=channel;}
-    int upper=volumeSession.offset(fader)+(int)Math.floor(((pa?12:15)-gain)*4+0.0001);
-    if(upper<ceiling){ceiling=upper;limiting=channel;}
-   }
+   double[] gains=new double[channels.length];
+   for(int c=0;c<channels.length;c++)gains[c]=channels[c].gainDb;
+   VolumeLimits result=VolumeLimits.calculate(volumeSession.offset(fader),gains,mask,inputCount,pa?-60:-40,pa?12:15);
+   floor=result.floor;ceiling=result.ceiling;limiting=result.upperLimiting;lowerLimiting=result.lowerLimiting;invalid=result.invalidChannel;adjustable=result.adjustable;
    if(invalid>=0)reason="Вне диапазона: "+name(invalid);
-   else if(adjustable&&ceiling<=floor)reason="Предел: "+(lowerLimiting<0?"":name(lowerLimiting))+(limiting<0||limiting==lowerLimiting?"":" / "+name(limiting));
-   adjustable=adjustable&&valid&&ceiling>floor;
-   if(!adjustable)floor=ceiling=volumeSession.offset(fader);
+   else if(result.hasChannels&&!adjustable)reason="Предел: "+(lowerLimiting<0?"":name(lowerLimiting))+(limiting<0||limiting==lowerLimiting?"":" / "+name(limiting));
   }
  }
 
@@ -1547,7 +1536,7 @@ final class ChannelPanel extends LinearLayout {
   }
   double value(){
    double value=parse(field.getText().toString());
-   if(value<min||value>max)throw new IllegalArgumentException(label+" · диапазон "+min+"…"+max);
+   if(!ControlNumber.inRange(value,min,max))throw new IllegalArgumentException(label+" · диапазон "+min+"…"+max);
    return value;
   }
  }
@@ -1775,11 +1764,8 @@ final class ChannelPanel extends LinearLayout {
   FriendlyUi.paintButton(button,primary?0xff167fd9:palette.surface,primary?0xff085d9c:palette.cardEnd,
    primary?FriendlyUi.WHITE:palette.ink,primary?0xff2589d6:palette.line);
  }
- private static double parse(String text){
-  try{double value=Double.parseDouble(text.trim().replace(',','.'));if(Double.isFinite(value))return value;}
-  catch(NumberFormatException ignored){}
-  throw new IllegalArgumentException("Введи число");
- }
+ private static double parse(String text){return ControlNumber.parse(text);}
+
  private static String format(double value,int decimals){return String.format(Locale.getDefault(),"%."+decimals+"f",value);}
  private static double round(double value,double step){return Double.isFinite(value)?Math.round(value/step)*step:value;}
 

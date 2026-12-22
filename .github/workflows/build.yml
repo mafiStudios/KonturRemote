@@ -10,7 +10,7 @@ on:
   pull_request:
     branches: [main, master]
   push:
-    branches: [main, master, 'experimental/0.131-phone', 'experimental/1.0', 'experimental/1.1-tablet-preview', 'experimental/1.1', 'experimental/1.5.3', 'experimental/1.6.0', 'experimental/1.6.1', 'experimental/1.6.2', 'experimental/1.6.3', 'experimental/1.6.4']
+    branches: [main, master, 'experimental/0.131-phone', 'experimental/1.0', 'experimental/1.1-tablet-preview', 'experimental/1.1', 'experimental/1.5.3', 'experimental/1.6.0', 'experimental/1.6.1', 'experimental/1.6.2', 'experimental/1.6.3', 'experimental/1.6.4', 'experimental/1.6.5']
 
 jobs:
   build:
@@ -51,6 +51,9 @@ jobs:
           java -cp /tmp/kontur-tests local.kontur.remote.VolumeSessionTest
           javac -encoding UTF-8 -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/VolumeScale.java tests/VolumeScaleTest.java
           java -cp /tmp/kontur-tests local.kontur.remote.VolumeScaleTest
+          javac -encoding UTF-8 -cp /tmp/kontur-tests -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/VolumeLimits.java tests/VolumeLimitsTest.java app/src/main/java/local/kontur/remote/ControlNumber.java tests/ControlNumberTest.java
+          java -cp /tmp/kontur-tests local.kontur.remote.VolumeLimitsTest
+          java -cp /tmp/kontur-tests local.kontur.remote.ControlNumberTest
           javac -encoding UTF-8 -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/FavoritePresets.java tests/FavoritePresetsTest.java
           java -cp /tmp/kontur-tests local.kontur.remote.FavoritePresetsTest
           javac -encoding UTF-8 -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/VolumeLayout.java tests/VolumeLayoutTest.java
