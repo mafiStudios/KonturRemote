@@ -264,6 +264,13 @@ final class PaChannelPanel {
             }).setNegativeButton("Отмена",null).show();
     }
 
+    boolean canSwitchRemotePreset(){return writable()&&(direct||bench)&&!busy;}
+    void switchRemotePreset(int slot){
+        if(!canSwitchRemotePreset()||slot<1||slot>10||state.settings[0]==slot)return;
+        if(direct){PaProtocol.State before=state;execute(()->{live.close();return PaProtocol.switchSlot(link,before,slot,()->detached);},false,"Пресет DSP проверен");}
+        else load(slot);
+    }
+
     private void load(int slot){
         if(!bench)return;
         PaProtocol.State before=state;

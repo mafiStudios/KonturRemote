@@ -86,16 +86,18 @@ final class ChannelPanel extends LinearLayout {
  private boolean supportsBand(int channel,Snapshot.EqBand b){return pa||Snapshot.supportsLivePeq(channel,b);}
  void paResult(PaProtocol.State s)throws IOException{paState=s;showResult(s.settings,demo);}
 
- private static final int NO_VOLUME_REQUEST=Integer.MIN_VALUE;
- private final int[] volumeOffsets=new int[2];
+ private static final int NO_VOLUME_REQUEST=VolumeSession.NO_REQUEST;
+ private final VolumeSession volumeSession=new VolumeSession();
  private final VolumeControl[] volumeControls=new VolumeControl[2];
- private final int[] requestedVolume={NO_VOLUME_REQUEST,NO_VOLUME_REQUEST};
  private final boolean[] draggingVolume=new boolean[2];
  private String volumeKey,muteFirmware;
  private PlaybackCard player;
+ private Runnable volumePresets;
+ void setVolumePresets(Runnable action){volumePresets=action;if(page==Page.VOLUME)render(scroll.getScrollY());}
  private boolean compactVolume,gainWrite,volumeScheduled;
  private final Runnable sendVolume=this::flushVolume;
  private Runnable volumeConfirmed;
+ private VolumeSession.Ticket volumeTicket;
  private final Runnable delayedSending=this::showSendingIfBusy;
  private byte[] snapshot;
  private Snapshot.Channel[] channels;
@@ -383,6 +385,8 @@ final class ChannelPanel extends LinearLayout {
   player.setCompact(compactVolume);
   LayoutParams playerSize=new LayoutParams(-1,-2);playerSize.bottomMargin=dp(6);
   primary.addView(player,playerSize);
+  if(volumePresets!=null){Button presets=button("Пресеты ▾",false);presets.setContentDescription("Быстрые пресеты");
+   addSpaced(primary,presets,-1,dp(wide?30:37),2);presets.setOnClickListener(v->{if(!busy&&!volumePending())volumePresets.run();});}
   LinearLayout controls=card(primary);
   int subwoofer=subwooferMask();
   boolean selected=subwoofer!=0&&subwooferSignature(subwoofer).equals(
@@ -480,12 +484,12 @@ final class ChannelPanel extends LinearLayout {
  private void restoreVolumeHistory(){
   if(muteFirmware==null)return;
   int[] restored=VolumeHistory.restore(linkPreferences.getString(volumeHistoryKey(),null),volumeHistorySignature());
-  System.arraycopy(restored,0,volumeOffsets,0,2);
+  volumeSession.restore(restored);
  }
 
  private void saveVolumeHistory(){
   if(muteFirmware!=null)linkPreferences.edit().putString(volumeHistoryKey(),
-   VolumeHistory.encode(volumeOffsets[0],volumeOffsets[1],volumeHistorySignature())).apply();
+   VolumeHistory.encode(volumeSession.offset(0),volumeSession.offset(1),volumeHistorySignature())).apply();
  }
 
  private String subwooferSignature(int mask){
@@ -511,15 +515,15 @@ final class ChannelPanel extends LinearLayout {
     adjustable=true;
     boolean inRange=gain>=(pa?-60.0001:-40.0001)&&gain<=(pa?12.0001:15.0001);
     if(!inRange&&invalid<0)invalid=channel;valid&=inRange;
-    int lower=volumeOffsets[fader]+(int)Math.ceil(((pa?-60:-40)-gain)*4-0.0001);
+    int lower=volumeSession.offset(fader)+(int)Math.ceil(((pa?-60:-40)-gain)*4-0.0001);
     if(lower>floor){floor=lower;lowerLimiting=channel;}
-    int upper=volumeOffsets[fader]+(int)Math.floor(((pa?12:15)-gain)*4+0.0001);
+    int upper=volumeSession.offset(fader)+(int)Math.floor(((pa?12:15)-gain)*4+0.0001);
     if(upper<ceiling){ceiling=upper;limiting=channel;}
    }
    if(invalid>=0)reason="Вне диапазона: "+name(invalid);
    else if(adjustable&&ceiling<=floor)reason="Предел: "+(lowerLimiting<0?"":name(lowerLimiting))+(limiting<0||limiting==lowerLimiting?"":" / "+name(limiting));
    adjustable=adjustable&&valid&&ceiling>floor;
-   if(!adjustable)floor=ceiling=volumeOffsets[fader];
+   if(!adjustable)floor=ceiling=volumeSession.offset(fader);
   }
  }
 
@@ -539,8 +543,8 @@ final class ChannelPanel extends LinearLayout {
   void update(){
    range=new VolumeRange(fader,mask);
    if(draggingVolume[fader])return;
-   int requested=requestedVolume[fader];
-   int shown=requested==NO_VOLUME_REQUEST?volumeOffsets[fader]:bounded(requested);
+   int requested=volumeSession.requested(fader);
+   int shown=requested==NO_VOLUME_REQUEST?volumeSession.offset(fader):bounded(requested);
    boolean enabled=editable()&&range.adjustable;
    preview(shown);slider.setEnabled(enabled);
    more.setEnabled(enabled&&shown<range.ceiling);less.setEnabled(enabled&&shown>range.floor);
@@ -592,7 +596,7 @@ final class ChannelPanel extends LinearLayout {
   value.setOnClickListener(v->{
    if(!editable()||busy)return;
    if(!control.range.adjustable){new AlertDialog.Builder(getContext()).setTitle(title).setMessage(control.range.reason).setPositiveButton("Закрыть",null).show();return;}
-   EditText field=input(title);field.setText(String.format(Locale.getDefault(),"%.2f",volumeOffsets[fader]/4.0));
+   EditText field=input(title);field.setText(String.format(Locale.getDefault(),"%.2f",volumeSession.offset(fader)/4.0));
    AlertDialog dialog=new AlertDialog.Builder(getContext()).setTitle(title+" · дБ").setView(field)
     .setNegativeButton("Отмена",null).setPositiveButton("Готово",null).create();
    dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button->{
@@ -633,7 +637,7 @@ final class ChannelPanel extends LinearLayout {
    public void onStopTrackingTouch(SeekBar bar){
     draggingVolume[fader]=false;
     if(cancelled[0]){
-     requestedVolume[fader]=NO_VOLUME_REQUEST;control.update();return;
+     volumeSession.discard(fader);control.update();return;
     }
     requestVolume(fader,control.bounded(bar.getProgress()-VolumeHistory.MAX_OFFSET));
    }
@@ -660,12 +664,12 @@ final class ChannelPanel extends LinearLayout {
 
  private void requestVolume(int fader,int value){
   if(!editable()||!isAttachedToWindow())return;
-  requestedVolume[fader]=value;
+  volumeSession.request(fader,value);
   removeCallbacks(sendVolume);volumeScheduled=false;
   scheduleVolume(0);
  }
 
- private boolean volumePending(){return requestedVolume[0]!=NO_VOLUME_REQUEST||requestedVolume[1]!=NO_VOLUME_REQUEST;}
+ private boolean volumePending(){return volumeSession.pending();}
 
  private void scheduleVolume(int delay){
   if(!volumeScheduled&&volumePending()&&!busy&&isAttachedToWindow()){
@@ -676,26 +680,25 @@ final class ChannelPanel extends LinearLayout {
 
  private void cancelVolume(){
   removeCallbacks(sendVolume);volumeScheduled=false;
-  java.util.Arrays.fill(requestedVolume,NO_VOLUME_REQUEST);
+  volumeSession.cancel();
   java.util.Arrays.fill(draggingVolume,false);
  }
 
  private void flushVolume(){
   volumeScheduled=false;
   if(busy||!editable()||!isAttachedToWindow())return;
-  for(int fader=0;fader<requestedVolume.length;fader++){
-   int requested=requestedVolume[fader];
+  for(int fader=0;fader<2;fader++){
+   int requested=volumeSession.consume(fader);
    if(requested==NO_VOLUME_REQUEST)continue;
-   requestedVolume[fader]=NO_VOLUME_REQUEST;
    int mask=fader==0?OUTPUTS_MASK:subwooferMask();
    if(fader==1&&(mask==0||!subwooferSignature(mask).equals(linkPreferences.getString(volumeKey+"-subwoofer-signature",""))))continue;
    VolumeRange range=new VolumeRange(fader,mask);
    int next=Math.max(range.floor,Math.min(range.ceiling,requested));
-   int delta=next-volumeOffsets[fader];
+   int delta=next-volumeSession.offset(fader);
    if(delta==0)continue;
    Snapshot.Channel[] initial=channels;
-   int selected=fader;
-   volumeConfirmed=()->volumeOffsets[selected]=next;
+   volumeTicket=volumeSession.begin(fader,next);
+   volumeConfirmed=null;
    gainWrite=true;
    write(null,edits->{
     for(int channel=inputCount;channel<initial.length;channel++){
@@ -729,10 +732,11 @@ final class ChannelPanel extends LinearLayout {
 
  private void setSubwooferSelection(int selected){
   if(busy||!editable()||!isAttachedToWindow())return;
-  requestedVolume[1]=NO_VOLUME_REQUEST;
+  volumeSession.discard(1);
   linkPreferences.edit().putInt(volumeKey+"-subwoofer",selected)
    .putString(volumeKey+"-subwoofer-signature",subwooferSignature(selected)).apply();
-  volumeOffsets[1]=0;saveVolumeHistory();render(scroll.getScrollY());
+  volumeSession.resetBass();saveVolumeHistory();render(scroll.getScrollY());
+  if(getContext() instanceof MainActivity)((MainActivity)getContext()).refreshWidget();
  }
 
  private String globalMuteKey(){
@@ -1607,20 +1611,27 @@ final class ChannelPanel extends LinearLayout {
  void showReconnecting(){showFeedback("Восстанавливаю связь…");}
 
  void showWriteRejected(){
-  busy=false;volumeConfirmed=null;gainWrite=false;cancelVolume();
+  busy=false;volumeConfirmed=null;volumeTicket=null;gainWrite=false;cancelVolume();
   if(page==Page.CHANNELS)updateChannelRows();else render(scroll.getScrollY());
   showFeedback("Команда не отправлена · обнови соединение");
  }
 
  void showResult(byte[] actual,boolean verified)throws IOException{
+  String previousVolume=page==Page.VOLUME?volumeHistorySignature():null;
   channels=pa?Snapshot.paChannels(actual,channels.length):Snapshot.channels(actual);snapshot=actual;
   busy=false;stale=false;
   String feedback=verified||demo?"Изменения применены":"Процессор принял команду";
   if(page==Page.VOLUME){
+   boolean changedGain=gainWrite;
+   boolean acceptedGain=changedGain&&volumeSession.confirm(volumeTicket);
+   volumeTicket=null;
    if(volumeConfirmed!=null)volumeConfirmed.run();
    volumeConfirmed=null;
+   if(!acceptedGain&&!java.util.Objects.equals(previousVolume,volumeHistorySignature())){
+    // A changed snapshot without a current ticket must not inherit stale relative gain.
+    volumeSession.restore(new int[2]);restoreVolumeHistory();
+   }
    saveVolumeHistory();
-   boolean changedGain=gainWrite;
    boolean keepControls=volumePending()||changedGain&&(draggingVolume[0]||draggingVolume[1]);
    gainWrite=false;
    if(keepControls){
@@ -1639,7 +1650,7 @@ final class ChannelPanel extends LinearLayout {
 
  void showFailure(String message){
   stale=true;busy=false;leaveAfterWrite=false;dirty=false;
-  gainWrite=false;volumeConfirmed=null;cancelVolume();
+  gainWrite=false;volumeConfirmed=null;volumeTicket=null;cancelVolume();
   if(page==Page.CHANNELS)updateChannelRows();else render(scroll.getScrollY());
   showFeedback((message==null?"Запись не подтверждена":message)+". Обнови настройки на главном экране.");
  }
@@ -1648,9 +1659,9 @@ final class ChannelPanel extends LinearLayout {
   boolean unsent=dirty||volumePending();
   channels=pa?Snapshot.paChannels(actual,channels.length):Snapshot.channels(actual);snapshot=actual;
   busy=false;stale=false;dirty=false;leaveAfterWrite=false;
-  gainWrite=false;cancelVolume();
+  gainWrite=false;volumeTicket=null;cancelVolume();
   retry=null;retryButton.setVisibility(GONE);
-  if(page==Page.VOLUME&&pending==null){volumeConfirmed=null;java.util.Arrays.fill(volumeOffsets,0);restoreVolumeHistory();}
+  if(page==Page.VOLUME&&pending==null){volumeConfirmed=null;volumeSession.restore(new int[2]);restoreVolumeHistory();}
   if(page==Page.CHANNELS)updateChannelRows();
   else render(scroll.getScrollY());
   if(pending!=null){retry=pending;retryButton.setVisibility(VISIBLE);}

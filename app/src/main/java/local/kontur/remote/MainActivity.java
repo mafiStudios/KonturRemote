@@ -128,6 +128,7 @@ public class MainActivity extends Activity {
  private Button read,demoMode,disconnectButton,save,original,compareFile,showSettings,showPresets,retryPresets;
  private volatile boolean disconnecting;
  private boolean writeUnconfirmed;
+ private int reopenRemotePreset;
  private volatile boolean writesBlocked;
  private static final String WRITE_BLOCKED="writeBlocked-1.3.1", FAILURE_LOG="lastWriteFailure";
  private static final String PENDING_WRITE="pendingDeviceWrite";
@@ -346,8 +347,16 @@ public class MainActivity extends Activity {
   }
   boolean restorePlayer=retained instanceof LastSession&&state!=null
    ?state.getBoolean("volumeOpen"):startWithPlayer();
-  if(interruptedWrite.isEmpty()&&restorePlayer)
+  if(interruptedWrite.isEmpty()&&(restorePlayer||RemoteWidget.OPEN_REMOTE.equals(getIntent().getAction())))
    root.post(()->{if(!closing)openVolume();});
+ }
+
+ @Override protected void onNewIntent(Intent intent){
+  super.onNewIntent(intent);setIntent(intent);
+  if(RemoteWidget.OPEN_REMOTE.equals(intent.getAction())&&!closing&&!channelWrite&&!disconnecting){
+   if(volumeDialog==null&&(monitor!=null||paScreen!=null))toast("Закрой открытые настройки для перехода к пульту");
+   else openVolume();
+  }
  }
 
  private TextView homeLabel(String value,int sp,int color){return FriendlyUi.text(this,value,sp,color);}
@@ -384,6 +393,36 @@ public class MainActivity extends Activity {
    activePreset.setText(slot<=0?"Активные настройки":
     "Пресет "+slot+(name==null||name.isEmpty()?"":" · "+name));
   }
+  refreshWidget();
+ }
+
+ void refreshWidget(){
+  if(!RemoteWidget.hasWidgets(this))return;
+  if(settings==null&&pa==null){RemoteWidget.publish(this,"Kontur Remote","Нет актуального снимка","Громкость — · Саб —");return;}
+  try{
+   boolean isPa=pa!=null,isDemo=demo!=null||isPa&&pa.demo();
+   Snapshot.Channel[] parsed=isPa?Snapshot.paChannels(pa.state.settings,14+pa.state.outputs):Snapshot.channels(settings);
+   String model=isPa?pa.state.model:"Контур "+(c8Connected?"C8":"A8");
+   String version=isPa?pa.state.firmware:firmware;
+   int slot=isPa?pa.state.settings[0]&255:Protocol.activeSlot(settings);
+   int inputs=isPa?14:8;
+   String scope,volumeKey;
+   if(isPa){
+    String key=pa.demo()?"demo-"+pa.state.model:pa.state.model+"-"+pa.state.serial;
+    volumeKey=key+"-volume";scope=isDemo?volumeKey:pa.state.model+"-"+pa.state.serial;
+   }else{
+    volumeKey=isDemo?(c8Connected?"demo-c8-volume":"demo-volume"):(c8Connected?"c8":"a8")+"-volume-"+deviceSerial;
+    scope=volumeKey;
+   }
+   SharedPreferences prefs=getSharedPreferences("channel-links",MODE_PRIVATE);
+   int mask=prefs.getInt(volumeKey+"-subwoofer",0)&(((1<<parsed.length)-1)^((1<<inputs)-1));
+   long[] gains=new long[parsed.length-inputs];for(int i=0;i<gains.length;i++)gains[i]=parsed[i+inputs].gainRaw;
+   String key=scope+"-volume-history-"+(isDemo&&!isPa?"demo":version)+"-"+slot;
+   int[] offsets=(!isDemo&&!isPa&&deviceSerial==0)?null:
+    VolumeHistory.confirmed(prefs.getString(key,null),VolumeHistory.signature(mask,gains));
+   String values=offsets==null?"Громкость — · Саб —":String.format(java.util.Locale.getDefault(),"Общая %+.2f дБ · Саб %s",offsets[0]/4.0,mask==0?"нет":String.format(java.util.Locale.getDefault(),"%+.2f дБ",offsets[1]/4.0));
+   RemoteWidget.publish(this,model+(isDemo?" · Демо":" · Последние данные"),activePreset.getText().toString(),values);
+  }catch(IOException|RuntimeException invalid){RemoteWidget.publish(this,"Kontur Remote","Нет подтверждённых данных","Громкость — · Саб —");}
  }
 
  private android.content.SharedPreferences recentDevices(){
@@ -680,8 +719,9 @@ public class MainActivity extends Activity {
  }
 
  private void openVolume(){
-  if(pa!=null){sharedPa(true,null,-1);return;}
+  refreshWidget();
   if(volumeDialog!=null&&volumeDialog.isShowing())return;
+  if(pa!=null){sharedPa(true,null,-1);return;}
   if(settings!=null&&viewTarget()!=null){
    showSnapshot(settings,"Пульт",viewTarget(),true);
    return;
@@ -809,11 +849,14 @@ public class MainActivity extends Activity {
  private void refreshPa(){
   boolean enabled=!pa.busy;
   for(Button b:new Button[]{read,demoMode,showSettings,showVolume,showLevels,showPresets})b.setEnabled(enabled);
-  showPresets.setEnabled(enabled&&pa.writable());
+  showPresets.setEnabled(enabled&&pa.state.names!=null);
   save.setEnabled(false);compareFile.setEnabled(false);original.setEnabled(false);
   firmwareLabel.setVisibility(View.GONE);retryPresets.setVisibility(View.GONE);
   status.setText(pa.label()+" · "+pa.state.firmware);
   refreshHome();
+  if(reopenRemotePreset!=0&&!pa.busy){int expected=reopenRemotePreset;reopenRemotePreset=0;
+   if(pa.writable()&&(pa.state.settings[0]&255)==expected)openVolume();
+  }
  }
  private void leavePa(Runnable after){
   if(pa.busy)return;
@@ -831,7 +874,7 @@ public class MainActivity extends Activity {
    state.serial>0&&state.serial!=0xffffffffL?state.model+"-"+state.serial:"session-"+System.identityHashCode(session)+state.model;
   ChannelPanel panel=new ChannelPanel(this,state.settings,Snapshot.paChannels(state.settings,14+state.outputs),
     session.writable()?session::write:null,screen::dismiss,session.demo(),"Настройка звука",mixerMemory,key,tabletMode(),false,state);
-  if(volume){volumeDialog=screen;panel.openVolume(key+"-volume",state.firmware);}
+  if(volume){volumeDialog=screen;panel.setVolumePresets(()->showQuickPresets(screen));panel.openVolume(key+"-volume",state.firmware);}
   else panel.restoreLocation(place);
   if(offset>=0)panel.setReturnToLevels(()->{screen.dismiss();if(pa==session)showLevels(offset);});
   if(!session.demo())panel.setDisconnectAction(()->leavePa(screen::dismiss));
@@ -922,9 +965,9 @@ public class MainActivity extends Activity {
    ChannelPanel panel=new ChannelPanel(this,snapshot,channels,apply,screen::dismiss,demo!=null&&target!=null,
     c8?"Каналы C8":title,mixerMemory,
     demo!=null?(c8?"demo-c8":"demo"):deviceSerial==0?"session-"+System.identityHashCode(target):channelProfile(c8,deviceSerial),tabletMode(),c8);
-   if(volume)panel.openVolume(demo!=null?(c8?"demo-c8-volume":"demo-volume"):
+   if(volume){panel.setVolumePresets(()->showQuickPresets(screen));panel.openVolume(demo!=null?(c8?"demo-c8-volume":"demo-volume"):
     deviceSerial==0?"session-volume-"+System.identityHashCode(target):(c8?"c8":"a8")+"-volume-"+deviceSerial,
-    demo!=null?"demo":deviceSerial==0?null:firmware);
+    demo!=null?"demo":deviceSerial==0?null:firmware);}
    else panel.restoreLocation(place);
    if(levelsPosition>=0)panel.setReturnToLevels(()->{
     screen.dismiss();if(viewTarget()==target)showLevels(levelsPosition);
@@ -1510,9 +1553,51 @@ public class MainActivity extends Activity {
   line("Запись восстановлена после ручного подключения: текущие настройки считаны, карта адресов подтверждена");
  }
 
+ private void showQuickPresets(android.app.Dialog screen){
+  if(!screen.isShowing()||channelWrite||disconnecting)return;
+  final PaChannelPanel currentPA=pa;
+  final PaProtocol.State paBefore=currentPA==null?null:currentPA.state;
+  final byte[] before=settings;
+  final DeviceTarget target=viewTarget();
+  String[] names=currentPA==null?presetNames:currentPA.state.names;
+  if(names==null){toast("Список пресетов ещё не загружен");return;}
+  int active=currentPA==null?Protocol.activeSlot(before):paBefore.settings[0]&255;
+  String scope=currentPA!=null?(currentPA.demo()?"demo-":"")+paBefore.model+"-"+paBefore.serial:
+   demo!=null?(c8Connected?"demo-c8":"demo-a8"):(c8Connected?"C8-":"A8-")+(deviceSerial==0?"session-"+System.identityHashCode(target):Long.toString(deviceSerial));
+  SharedPreferences prefs=getSharedPreferences("favorite-presets",MODE_PRIVATE);
+  int mask=FavoritePresets.valid(prefs.getInt(scope,0),names.length);
+  java.util.List<Integer> choices=FavoritePresets.slots(mask,names.length);
+  String[] labels=new String[choices.size()+2];
+  for(int n=0;n<choices.size();n++){int slot=choices.get(n);labels[n]=slot+" · "+names[slot-1]+(slot==active?" ✓":"");}
+  labels[choices.size()]="Настроить избранное…";labels[choices.size()+1]="Все пресеты…";
+  new android.app.AlertDialog.Builder(this).setTitle(mask==0?"Быстрые пресеты":"Избранные пресеты").setItems(labels,(d,n)->{
+   if(n==choices.size()){
+    String[] titles=new String[names.length];boolean[] checked=new boolean[names.length];
+    for(int i=0;i<names.length;i++){titles[i]=(i+1)+" · "+names[i];checked[i]=(mask&(1<<i))!=0;}
+    new android.app.AlertDialog.Builder(this).setTitle("Избранное на этом телефоне").setMultiChoiceItems(titles,checked,(dialog,i,value)->checked[i]=value)
+     .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",(dialog,i)->{int selected=0;for(int j=0;j<checked.length;j++)if(checked[j])selected|=1<<j;prefs.edit().putInt(scope,selected).apply();if(screen.isShowing())showQuickPresets(screen);}).show();return;
+   }
+   if(n==choices.size()+1){screen.dismiss();showPresets();return;}
+   int slot=choices.get(n);if(slot==active)return;
+   if(currentPA!=null?!currentPA.canSwitchRemotePreset():!canWrite()){toast("Для этого профиля доступен только просмотр пресетов");return;}
+   new android.app.AlertDialog.Builder(this).setTitle("Активировать пресет "+slot+"?")
+    .setMessage("Несохранённые изменения могут быть потеряны.")
+    .setNegativeButton("Отмена",null).setPositiveButton("Активировать",(dialog,i)->{
+     if(!screen.isShowing()||channelWrite||disconnecting||pa!=currentPA||(currentPA==null?(settings!=before||target!=viewTarget()||!canWrite()):(currentPA.state!=paBefore||!currentPA.canSwitchRemotePreset()))){toast("Состояние изменилось. Выбери пресет снова.");return;}
+     screen.dismiss();reopenRemotePreset=slot;
+     if(currentPA!=null)currentPA.switchRemotePreset(slot);else switchPreset(slot);
+    }).show();
+  }).setNegativeButton("Закрыть",null).show();
+ }
+
  private void showPresets(){
-  if(pa!=null){pa.menu();return;}
+  if(pa!=null){
+   if(pa.writable())pa.menu();
+   else showPresetNamesOnly(pa.state.names,pa.state.settings[0]&255);
+   return;
+  }
   if(presetNames==null||settings==null||viewTarget()==null)return;
+  if(!canWrite()){showPresetNamesOnly(presetNames,Protocol.activeSlot(settings));return;}
   String[] slots=new String[presetNames.length];
   int active=Protocol.activeSlot(settings);
   for(int i=0;i<slots.length;i++){
@@ -1542,6 +1627,13 @@ public class MainActivity extends Activity {
    }).setNeutralButton("Экспорт KAPA",(dialog,which)->exportPresets())
    .setPositiveButton("Импорт KAPA",(dialog,which)->pickArchive())
    .setNegativeButton("Закрыть",null).show();
+ }
+
+ private void showPresetNamesOnly(String[] names,int active){
+  String[] slots=new String[names.length];
+  for(int n=0;n<slots.length;n++)slots[n]=(n+1)+" · "+(names[n]==null||names[n].isEmpty()?"Без имени":names[n])+(active==n+1?" · Активен":"");
+  new android.app.AlertDialog.Builder(this).setTitle("Пресеты · только просмотр").setItems(slots,null)
+   .setPositiveButton("Закрыть",null).show();
  }
 
  private void pickArchive(){
@@ -1832,7 +1924,7 @@ public class MainActivity extends Activity {
    firmwareLabel.setVisibility(firmware.isEmpty()?View.GONE:View.VISIBLE);
   }
   read.setEnabled(enabled);demoMode.setEnabled(enabled);showSettings.setEnabled(enabled);showLevels.setEnabled(enabled);showVolume.setEnabled(enabled);
-  showPresets.setEnabled(enabled&&canWrite()&&presetNames!=null);save.setEnabled(enabled);compareFile.setEnabled(enabled&&!c8Connected);
+  showPresets.setEnabled(enabled&&presetNames!=null);save.setEnabled(enabled);compareFile.setEnabled(enabled&&!c8Connected);
   retryPresets.setVisibility(settings!=null&&presetNames==null&&viewTarget()!=null&&demo==null?View.VISIBLE:View.GONE);
   retryPresets.setEnabled(enabled);
    if(enabled&&!canWrite())status.setText(writesBlocked?"Запись остановлена · подключись снова"
@@ -1891,7 +1983,7 @@ public class MainActivity extends Activity {
     line("Пресет: "+error.getMessage());
     runOnUiThread(()->{
      if(closing||disconnecting||target!=viewTarget())return;
-     stopWrites("Переключение пресета не подтверждено",error);
+     reopenRemotePreset=0;stopWrites("Переключение пресета не подтверждено",error);
     });
    }
   });

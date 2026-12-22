@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:padding="10dp" android:background="@drawable/remote_widget_bg">
+    <TextView android:id="@+id/widget_model" android:layout_width="match_parent" android:layout_height="wrap_content" android:singleLine="true" android:ellipsize="end" android:textColor="#F0F6FF" android:textStyle="bold" android:textSize="15sp" android:text="Kontur Remote"/>
+    <TextView android:id="@+id/widget_preset" android:layout_width="match_parent" android:layout_height="wrap_content" android:singleLine="true" android:ellipsize="end" android:textColor="#B9C9DF" android:textSize="12sp" android:text="Нет данных"/>
+    <TextView android:id="@+id/widget_volume" android:layout_width="match_parent" android:layout_height="wrap_content" android:singleLine="true" android:ellipsize="end" android:textColor="#8CCFFF" android:textSize="14sp" android:text="Громкость — · Саб —"/>
+    <Button android:id="@+id/widget_open" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:minHeight="32dp" android:text="Открыть пульт" android:textColor="#FFFFFF" android:textAllCaps="false" android:background="@drawable/remote_widget_button" android:padding="4dp" />
+</LinearLayout>
