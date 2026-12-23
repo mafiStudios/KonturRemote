@@ -900,6 +900,7 @@ public class MainActivity extends Activity {
    public void run(){
     if(!screen.isShowing()||session!=pa||closing)return;
     PaProtocol.State s=session.state;
+    if(s.meters.length==0){updates.update(null);return;}
     if(session.live!=null){
      if(!foreground||session.busy||session.uncertain){view.postDelayed(this,120);return;}
      deviceWorker.execute(()->{
@@ -2164,7 +2165,11 @@ public class MainActivity extends Activity {
      detectedPaFirmware=Protocol.firmwareVersion(pa.identity);
      line(detectedPa+(detectedPaFirmware.isEmpty()?"":" · ПО "+detectedPaFirmware)+" · чтение настроек PA");
      Protocol.Connect paLink=device.connect(false);
+     line(detectedPa+" · ПО "+detectedPaFirmware+" · ревизия "+(pa.identity[95]&255));
      PaProtocol.State state=PaProtocol.download(paLink,pa.identity);
+     line("PA: настройки "+state.settings.length+" байт, уровни "+state.meters.length+
+       " байт, карта адресов "+(PaProtocol.canControl(state)?"подтверждена":"не подтверждена"));
+     if(state.meters.length==0)line("Неизвестный формат индикаторов PA, показания недоступны");
      runOnUiThread(()->{
       if(!finishConnection(attempt))return;
       if(reconnectDialog!=null)reconnectDialog.dismiss();

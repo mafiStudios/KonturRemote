@@ -40,6 +40,14 @@ final class PaProtocol {
         }
     }
 
+    // 0x24 carries an active-slot byte after the channel levels. The trailer
+    // varies by model. The distinct 0x25 format is not used by the controls.
+    static boolean knownLevels(int outputs,long size){
+        return outputs==10 ? size==123 || size==125 : outputs==12 && size==133;
+    }
+
+    private static final class UnknownLevels extends IOException {}
+
     byte[] readData(int op, int expected) throws IOException {
         if (op != 0x41 && op != 0x43 && op != 0x24 && op != 0x25) {
             throw new IOException("Неизвестная команда чтения PA");
@@ -51,8 +59,13 @@ final class PaProtocol {
         Protocol.send(output, request);
         expect(5, 0);
         byte[] length = read(5);
-        if (Protocol.le(length, 0) != expected ||
-                length[4] != (byte) (length[0] + length[1] + length[2] + length[3])) {
+        if (length[4] != (byte) (length[0] + length[1] + length[2] + length[3]))
+            throw new IOException("Повреждён заголовок PA");
+        long announced=Protocol.le(length,0);
+        if(request[1]==0x24){
+            if(!knownLevels(expected==133?12:10,announced))throw new UnknownLevels();
+            expected=(int)announced;
+        }else if(announced!=expected){
             throw new IOException("Неверный размер ответа PA");
         }
         byte[] result = new byte[expected];
@@ -99,11 +112,11 @@ final class PaProtocol {
             serial = Protocol.le(identity, 4);
             outputs = model.equals("Kontur Audio PA8") ? 12 : 10;
             if (settings.length != (outputs == 12 ? 17123 : 15031) || slots.length != 320 ||
-                    meters.length != 4 * (14 + outputs) + 29) throw new IOException("Размер данных PA");
+                    (meters.length!=0 && !knownLevels(outputs,meters.length))) throw new IOException("Размер данных PA");
             this.settings = settings;
             this.meters = meters;
             if (settings[0] < 1 || settings[0] > 10 || settings[1] != 0 ||
-                    meters[4 * (14 + outputs)] != settings[0]) {
+                    (meters.length!=0 && meters[4 * (14 + outputs)] != settings[0])) {
                 throw new IOException("Активный пресет PA изменился");
             }
             for (int i = 0; i < names.length; i++) names[i] = name(slots, i * 32);
@@ -342,6 +355,7 @@ final class PaProtocol {
                     Protocol.log(log,"PA: соединение и идентификация "+(System.nanoTime()-start)/1000000+" мс");
                 }
                 pa.deadline=System.nanoTime()+550000000L;
+                if(state.meters.length==0)return meters=state.meters;
                 meters=pa.readData(0x24,state.meters.length);
                 if(meters[4*(14+state.outputs)]!=state.settings[0])throw new IOException("Сменился пресет PA");
                 return meters;
@@ -389,8 +403,8 @@ final class PaProtocol {
             same(before.identity,id);
             int n=before.settings.length;
             socket.setTcpNoDelay(true);
-            byte[] meters=pa.readData(0x24,before.meters.length);
-            if(meters[4*(14+before.outputs)]!=before.settings[0])throw new IOException("Сменился пресет PA");
+            byte[] meters=before.meters.length==0?before.meters:pa.readData(0x24,before.meters.length);
+            if(meters.length!=0 && meters[4*(14+before.outputs)]!=before.settings[0])throw new IOException("Сменился пресет PA");
             if(direct && (cancelled.requested()||Thread.currentThread().isInterrupted())) throw new IOException("Запись отменена");
             if(change!=null){
                 pa.sendEdit(change,cancelled);
@@ -401,7 +415,7 @@ final class PaProtocol {
                 // Slot selection itself returns the entire new snapshot.
                 byte[] selected=pa.transfer(pa.request(0x45,slot),n);
                 if(selected[0]!=slot)throw new IOException("Смена пресета PA не подтверждена");
-                State result=new State(id,selected,pa.readData(0x43,320),pa.readData(0x24,meters.length));
+                State result=new State(id,selected,pa.readData(0x43,320),meters.length==0?meters:pa.readData(0x24,meters.length));
                 if(direct)requireMap(result);
                 return result;
             }
@@ -425,10 +439,10 @@ final class PaProtocol {
     }
 
     private static void validateIdentity(byte[] identity) throws IOException {
+        if(identity==null||identity.length!=128)throw new IOException("Неполная идентификация PA");
         String model = Protocol.identificationModel(identity);
         boolean pa8 = model.equals("Kontur Audio PA8");
         if ((!pa8 && !model.equals("Kontur Audio PA6")) || identity[95] != 2 ||
-                !Protocol.firmwareVersion(identity).equals(pa8 ? "40010101_37" : "40020101_37") ||
                 Protocol.le(identity, 66) != (pa8 ? 104 : 96)) {
             throw new IOException("Неизвестная конфигурация PA");
         }
@@ -452,7 +466,9 @@ final class PaProtocol {
         boolean pa8 = Protocol.identificationModel(identity).equals("Kontur Audio PA8");
         byte[] settings = fetch(connect, identity, 0x41, pa8 ? 17123 : 15031);
         byte[] names = fetch(connect, identity, 0x43, 320);
-        byte[] meters = fetch(connect, identity, 0x24, pa8 ? 133 : 125);
+        byte[] meters;
+        try{meters=fetch(connect,identity,0x24,pa8?133:123);}
+        catch(UnknownLevels unavailable){meters=new byte[0];}
         return new State(identity, settings, names, meters);
     }
 }

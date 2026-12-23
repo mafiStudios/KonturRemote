@@ -10,7 +10,7 @@ on:
   pull_request:
     branches: [main, master]
   push:
-    branches: [main, master, 'experimental/0.131-phone', 'experimental/1.0', 'experimental/1.1-tablet-preview', 'experimental/1.1', 'experimental/1.5.3', 'experimental/1.6.0', 'experimental/1.6.1', 'experimental/1.6.2', 'experimental/1.6.3', 'experimental/1.6.4', 'experimental/1.6.5', 'experimental/1.6.6', 'experimental/pa-stability-dev']
+    branches: [main, master, 'experimental/0.131-phone', 'experimental/1.0', 'experimental/1.1-tablet-preview', 'experimental/1.1', 'experimental/1.5.3', 'experimental/1.6.0', 'experimental/1.6.1', 'experimental/1.6.2', 'experimental/1.6.3', 'experimental/1.6.4', 'experimental/1.6.5', 'experimental/1.6.6', 'experimental/pa-stability-dev', 'experimental/1.6.6-pa']
 
 jobs:
   build:

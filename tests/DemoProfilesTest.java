@@ -46,6 +46,17 @@ public final class DemoProfilesTest {
    PaProtocol.State p=demo.state();
    if(!p.muted(14)||!p.names[1].equals("Test"))throw new AssertionError();
    if(!PaProtocol.canControl(p))throw new AssertionError("Verified PA must allow controls immediately");
+   for(int version:new int[]{1,11,37,99}){
+    byte[] id=p.identity.clone();
+    id[8]=(byte)version;
+    byte[] meters=Arrays.copyOf(p.meters,m==6?123:133);
+    PaProtocol.requireMap(new PaProtocol.State(id,p.settings,p.slots,meters));
+    PaProtocol.requireMap(new PaProtocol.State(id,p.settings,p.slots,new byte[0]));
+    id[95]=0;
+    try{new PaProtocol.State(id,p.settings,p.slots,meters);throw new AssertionError("Wrong revision");}
+    catch(IOException expected){}
+   }
+   if(PaProtocol.knownLevels(p.outputs,m==6?133:123))throw new AssertionError("Wrong levels");
    byte[] changed=p.settings.clone();
    changed[p.gainTag(14)+4]^=1;
    PaProtocol.State other=new PaProtocol.State(p.identity,changed,p.slots,p.meters);
