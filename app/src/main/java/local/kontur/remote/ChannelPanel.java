@@ -331,11 +331,17 @@ final class ChannelPanel extends LinearLayout {
  }
 
  void showConnectionLost(Runnable connect,String message,boolean inProgress){
-  reconnect=connect;reconnectInProgress=inProgress;stale=true;busy=false;dirty=false;leaveAfterWrite=false;cancelVolume();
-  showReading(null);
-  if(page==Page.CHANNELS)updateChannelRows();else render(scroll.getScrollY());
-  retryButton.setText(inProgress?"Отменить подключение":"Подключиться");
-  retryButton.setVisibility(VISIBLE);
+  boolean firstLoss=reconnect==null;
+  reconnect=connect;reconnectInProgress=inProgress;
+  if(firstLoss){
+   stale=true;busy=false;dirty=false;leaveAfterWrite=false;cancelVolume();
+   showReading(null);
+   if(page==Page.CHANNELS)updateChannelRows();else render(scroll.getScrollY());
+  }
+  // Subsequent status changes are text/button updates, not a reconstruction of the channel controls.
+  String action=inProgress?"Отменить подключение":"Подключиться";
+  if(!action.contentEquals(retryButton.getText()))retryButton.setText(action);
+  if(retryButton.getVisibility()!=VISIBLE)retryButton.setVisibility(VISIBLE);
   showFeedback(message);
  }
 
@@ -1705,7 +1711,14 @@ final class ChannelPanel extends LinearLayout {
  void showReading(Protocol.MeterReading reading){sample=reading;for(int i=0;i<meters.length;i++)if(meters[i]!=null)meters[i].show(reading,i);}
 
  private void showSendingIfBusy(){if(busy)showFeedback("Отправляется…");}
- private void showFeedback(String value){removeCallbacks(delayedSending);feedback.setText(value);feedback.setTextColor(stale?colors.red:colors.accent);feedback.setVisibility(value.isEmpty()?(page==Page.CHANNELS?GONE:INVISIBLE):VISIBLE);}
+ private void showFeedback(String value){
+  removeCallbacks(delayedSending);
+  int color=stale?colors.red:colors.accent;
+  int visibility=value.isEmpty()?(page==Page.CHANNELS?GONE:INVISIBLE):VISIBLE;
+  if(!value.contentEquals(feedback.getText()))feedback.setText(value);
+  if(feedback.getCurrentTextColor()!=color)feedback.setTextColor(color);
+  if(feedback.getVisibility()!=visibility)feedback.setVisibility(visibility);
+ }
  private void notice(String notice){card(body).addView(label(notice,14,colors.muted,false));}
  private String channelLabel(int channel){return channel<inputCount?"Вход "+(channel+1):"Выход "+(channel-inputCount+1);}
  private String displayName(int channel){return name(channel)+(editable()&&!wide?"  ✎":"");}
