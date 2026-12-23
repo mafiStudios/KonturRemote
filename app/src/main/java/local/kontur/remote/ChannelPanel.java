@@ -1886,15 +1886,18 @@ final class ChannelPanel extends LinearLayout {
   private final FriendlyUi.Colors colors;
   private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
   private final float scale;
-  private double db=Double.NaN;
+  private long valueKey=MeterPresentation.MISSING;
+  private String caption="Нет данных";
   Meter(Context context,FriendlyUi.Colors colors){super(context);this.colors=colors;scale=context.getResources().getDisplayMetrics().density;setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);}
   void show(Protocol.MeterReading sample,int index){
-   db=sample==null?Double.NaN:sample.levels[index];
-   lit=Double.isFinite(db)?(int)Math.round(count*Math.max(0,Math.min(1,(db+60)/84))):0;
-   peak=hold.update(lit,Double.isNaN(db),android.os.SystemClock.elapsedRealtime());
-   invalidate();
+   double db=sample==null||index<0||index>=sample.levels.length?Double.NaN:sample.levels[index];
+   int nextLit=Double.isFinite(db)?(int)Math.round(count*Math.max(0,Math.min(1,(db+60)/84))):0;
+   int nextPeak=hold.update(nextLit,MeterPresentation.missing(db),android.os.SystemClock.elapsedRealtime());
+   long nextKey=MeterPresentation.key(db,false);
+   if(nextLit==lit&&nextPeak==peak&&nextKey==valueKey)return;
+   if(nextKey!=valueKey){valueKey=nextKey;caption=MeterPresentation.label(nextKey,false,Locale.getDefault());}
+   lit=nextLit;peak=nextPeak;invalidate();
   }
-  private String reading(){return Double.isNaN(db)?"—":Double.isFinite(db)?format(db,1)+" dBu":"−∞ dBu";}
   @Override protected void onDraw(Canvas canvas){
    super.onDraw(canvas);
    float right=getWidth()-Math.min(72*scale,0.53f*getWidth()),segment=right/count,gap=Math.min(2*scale,segment/3),y=getHeight()/2f;
@@ -1904,7 +1907,7 @@ final class ChannelPanel extends LinearLayout {
     canvas.drawRoundRect(i*segment,y-4.5f*scale,(i+1)*segment-gap,y+4.5f*scale,1.5f*scale,1.5f*scale,paint);
    }
    paint.setColor(colors.muted);paint.setTextSize(11*scale);paint.setTextAlign(Paint.Align.RIGHT);
-   canvas.drawText(reading(),getWidth(),y+4*scale,paint);
+   canvas.drawText(caption,getWidth(),y+4*scale,paint);
   }
  }
 

@@ -13,6 +13,7 @@ import static local.kontur.remote.FriendlyUi.*;
 final class SignalMeter extends LinearLayout {
  private final TextView value, reduction;
  private final Bar bar;
+ private long valueKey=MeterPresentation.MISSING;
 
  SignalMeter(Context context,String name,boolean hasCompression){
   super(context);
@@ -25,7 +26,7 @@ final class SignalMeter extends LinearLayout {
   label.setSingleLine(true);
   label.setEllipsize(android.text.TextUtils.TruncateAt.END);
   title.addView(label,new LayoutParams(0,-2,1));
-  value=text("—",13,colors.accent);
+  value=text("Нет данных",13,colors.accent);
   value.setGravity(Gravity.END);
   title.addView(value,new LayoutParams(dp(93),-2));
   addView(title);
@@ -41,16 +42,18 @@ final class SignalMeter extends LinearLayout {
  }
 
  void update(Protocol.MeterReading sample,int channel){
-  double level=sample==null?Double.NaN:sample.levels[channel];
-  value.setText(Double.isNaN(level)?"—":level<-60?"< −60 dBu":String.format(Locale.getDefault(),"%+.1f dBu",level));
+  double level=sample==null||channel<0||channel>=sample.levels.length?Double.NaN:sample.levels[channel];
+  long nextKey=MeterPresentation.key(level,true);
+  if(nextKey!=valueKey){valueKey=nextKey;value.setText(MeterPresentation.label(nextKey,true,Locale.getDefault()));}
   bar.setLevel(level);
   if(reduction!=null)setCompressionText(sample,channel-8);
  }
 
  private void setCompressionText(Protocol.MeterReading sample,int output){
-  String amount=sample==null?"—":sample.compression[output]>30?"> 30 дБ":
-   String.format(Locale.getDefault(),"%.1f дБ",sample.compression[output]);
-  reduction.setText("Компрессия · "+amount);
+  double db=sample==null||output<0||output>=sample.compression.length?Double.NaN:sample.compression[output];
+  String amount=!Double.isFinite(db)?"Нет данных":db>30?"> 30 дБ":String.format(Locale.getDefault(),"%.1f дБ",db);
+  String next="Компрессия · "+amount;
+  if(!next.contentEquals(reduction.getText()))reduction.setText(next);
  }
 
  private TextView text(String content,int size,int color){
@@ -70,8 +73,8 @@ final class SignalMeter extends LinearLayout {
 
   Bar(Context context){super(context);empty=FriendlyUi.colors(context).track;}
   void setLevel(double level){
-   int next=Double.isNaN(level)?0:(int)Math.ceil(SEGMENTS*Math.max(0,Math.min(1,(level+45)/63)));
-   int marker=hold.update(next,Double.isNaN(level),android.os.SystemClock.elapsedRealtime());
+   int next=MeterPresentation.missing(level)?0:(int)Math.ceil(SEGMENTS*Math.max(0,Math.min(1,(level+45)/63)));
+   int marker=hold.update(next,MeterPresentation.missing(level),android.os.SystemClock.elapsedRealtime());
    if(filled!=next||peak!=marker){filled=next;peak=marker;invalidate();}
   }
   @Override protected void onDraw(Canvas canvas){

@@ -2146,6 +2146,7 @@ public class MainActivity extends Activity {
   deviceWorker.execute(()->{
    boolean presetsAvailable=false;
    String[] names=null;
+   String detectedPa=null;
    try{
     if(connectingDevice!=attempt||closing)return;
     line("========== НОВОЕ ЧТЕНИЕ КОНТУР ==========");
@@ -2159,7 +2160,8 @@ public class MainActivity extends Activity {
     try{session=preferredSession(device,true);}
     catch(Protocol.PaDetected pa){
      if(connectingDevice!=attempt||closing)return;
-     line(pa.getMessage()+" · чтение настроек PA");
+     detectedPa=pa.getMessage();
+     line(detectedPa+" · чтение настроек PA");
      Protocol.Connect paLink=device.connect(false);
      PaProtocol.State state=PaProtocol.download(paLink,pa.identity);
      runOnUiThread(()->{
@@ -2244,10 +2246,12 @@ public class MainActivity extends Activity {
     String message=e.getClass().getSimpleName()+": "+(e.getMessage()==null?"без дополнительной информации":e.getMessage());
     line("========== ИТОГ: НАСТРОЙКИ НЕДОСТУПНЫ ==========");
     line(message);
+    String compatibilityNotice=PaCompatibilityNotice.forError(detectedPa,e.getMessage());
+    if(compatibilityNotice!=null)line(compatibilityNotice);
      runOnUiThread(()->{if(finishConnection(attempt)){
-      String detail=e.getMessage();
+      String detail=compatibilityNotice==null?e.getMessage():compatibilityNotice;
       if(detail!=null&&detail.contains(" Ответ:"))detail=detail.substring(0,detail.indexOf(" Ответ:"));
-      status.setText("Настройки недоступны: "+(detail==null?e.getClass().getSimpleName():detail));allowSessionChoice();updateReconnect();
+      status.setText(compatibilityNotice!=null?compatibilityNotice:"Настройки недоступны: "+(detail==null?e.getClass().getSimpleName():detail));allowSessionChoice();updateReconnect();
      }});
    }
   });
