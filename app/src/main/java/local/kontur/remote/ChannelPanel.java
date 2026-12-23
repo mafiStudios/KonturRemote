@@ -1524,7 +1524,7 @@ final class ChannelPanel extends LinearLayout {
     this.slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
      @Override public void onProgressChanged(SeekBar bar,int progress,boolean user){
       if(!user||!editable())return;
-      String next=format(min+(max-min)*progress/bar.getMax(),decimals);
+      String next=format(ControlNumber.sliderValue(min,max,bar.getMax(),progress),decimals);
       if(dragging)setText(next);else field.setText(next);
      }
      @Override public void onStartTrackingTouch(SeekBar bar){
@@ -1591,14 +1591,14 @@ final class ChannelPanel extends LinearLayout {
   boolean wasEdited(){return edited;}
   private void syncSlider(double value){
    if(slider==null||!Double.isFinite(value))return;
-   slider.setProgress((int)Math.round((value-min)*slider.getMax()/(max-min)));
+   slider.setProgress(ControlNumber.sliderProgress(min,max,slider.getMax(),value));
   }
   private void bump(double delta){
    if(!editable())return;
    requestFocus();hideKeyboard();
    double current;
    try{current=parse(field.getText().toString());}catch(IllegalArgumentException e){current=page==Page.MIXER?min:min-delta;}
-   field.setText(format(Math.max(min,Math.min(max,current+delta)),decimals));
+   field.setText(format(ControlNumber.clamp(current+delta,min,max),decimals));
   }
   double value(){
    double value=parse(field.getText().toString());
