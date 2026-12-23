@@ -7,6 +7,9 @@ public final class VolumeLimitsTest {
   if(a8.lowerLimiting!=1||a8.upperLimiting!=2)throw new AssertionError("Limit attribution");
   check(VolumeLimits.calculate(10,new double[]{0,-26.25,6.25},6,1,-40,15),-45,45,true);
   check(VolumeLimits.calculate(0,new double[]{0,-40,15},6,1,-40,15),0,0,false);
+  double[] bassAtMinimum={0,-40,0};
+  check(VolumeLimits.calculate(0,bassAtMinimum,VolumeSession.masterTargets(6,2,2,true),1,-40,15),0,60,true);
+  check(VolumeLimits.calculate(0,bassAtMinimum,VolumeSession.masterTargets(6,2,2,false),1,-40,15),-160,60,true);
   check(VolumeLimits.calculate(0,new double[]{0,-30,20},6,1,-40,15),0,0,false);
   check(VolumeLimits.calculate(0,new double[]{0,Double.NEGATIVE_INFINITY,0},2,1,-40,15),0,0,false);
   check(VolumeLimits.calculate(0,new double[]{0,-60,0},6,1,-60,12),0,48,true);

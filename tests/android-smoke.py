@@ -333,6 +333,26 @@ def run(directory):
         assert_volume(label)
         time.sleep(1)
         if disabled: assert find(disabled,'content-desc').get('enabled')=='false', disabled
+        if number=='-40':
+            mode='Режим общей громкости'
+            master='Убавить · Общая громкость'
+            assert find(mode,'content-desc').get('text')=='Общая + саб'
+            assert find(master,'content-desc').get('enabled')=='false'
+            tap(mode,'content-desc')
+            assert find(mode,'content-desc').get('text')=='Общая без саба'
+            assert find(master,'content-desc').get('enabled')=='true'
+            tap(master,'content-desc')
+            assert_volume('-1.00 дБ')
+            time.sleep(1)
+            assert find('Ввести · Сабвуфер','content-desc').get('text','').replace(',','.')=='-40.00 дБ'
+            tap('Назад','content-desc')
+            tap('Пульт')
+            assert find(mode,'content-desc').get('text')=='Общая без саба'
+            tap('Прибавить · Общая громкость','content-desc')
+            time.sleep(1)
+            tap(mode,'content-desc')
+            assert find(mode,'content-desc').get('text')=='Общая + саб'
+            assert find(master,'content-desc').get('enabled')=='false'
     tap('Выходы сабвуфера', 'content-desc')
     tap('Нет')
     find('Выходы сабвуфера', 'content-desc')

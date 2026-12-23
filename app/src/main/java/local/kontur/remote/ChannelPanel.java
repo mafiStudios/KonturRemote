@@ -54,7 +54,7 @@ final class ChannelPanel extends LinearLayout {
  private final Map<Integer,Double> mixerMemory;
  private final String listTitle;
  private final Button back;
- private Button volumeMute,volumeOptions;
+ private Button volumeMute,volumeOptions,masterMode;
  private final TextView title,subtitle,feedback;
  private final LinearLayout header,groups,body,workspace,graphPane;
  private final View headerSpacer;
@@ -358,7 +358,7 @@ final class ChannelPanel extends LinearLayout {
   if(canChoose)subtitle.append("  ▾");
   groups.setVisibility(list?VISIBLE:GONE);
   sizeHeader();
-  body.removeAllViews();graphPane.removeAllViews();graphCard=null;channelControls=null;
+  body.removeAllViews();graphPane.removeAllViews();graphCard=null;channelControls=null;masterMode=null;
   java.util.Arrays.fill(meters,null);java.util.Arrays.fill(mutes,null);java.util.Arrays.fill(channelNames,null);digitalSource=null;
   commit=null;
   switch(page){
@@ -389,20 +389,33 @@ final class ChannelPanel extends LinearLayout {
    addSpaced(primary,presets,-1,dp(wide?30:37),2);presets.setOnClickListener(v->{if(!busy&&!volumePending())volumePresets.run();});}
   LinearLayout controls=card(primary);
   int subwoofer=subwooferMask();
-  boolean selected=subwoofer!=0&&subwooferSignature(subwoofer).equals(
-   linkPreferences.getString(volumeKey+"-subwoofer-signature",""));
-  volumeControls[0]=volumeControls[1]=null;
+  boolean selected=confirmedSubwooferMask()!=0;
+  int masterMask=masterOutputMask();
+  volumeControls[0]=volumeControls[1]=null;masterMode=null;
+  if(selected){
+   masterMode=button(masterIncludesSubwoofer()?"Общая + саб":"Общая без саба",masterIncludesSubwoofer());
+   masterMode.setSelected(masterIncludesSubwoofer());
+   masterMode.setContentDescription("Режим общей громкости");
+   addSpaced(controls,masterMode,-1,dp(wide?30:37),4);
+   refreshMasterMode();
+   masterMode.setOnClickListener(v->{
+    if(!canRetargetVolume())return;
+    linkPreferences.edit().putBoolean(masterModeKey(),!masterIncludesSubwoofer()).apply();
+    // Only the scope of future adjustments changes; never send a volume write here.
+    render(scroll.getScrollY());
+   });
+  }
   if(wide){
    LinearLayout master=column();controls.addView(master,new LayoutParams(-1,-2));
-   volumeFader(master,"Общая громкость",0,OUTPUTS_MASK);
+   volumeFader(master,"Общая громкость",0,masterMask);
    LinearLayout bass=column();addSpaced(controls,bass,-1,-2,4);
    if(selected)volumeFader(bass,"Сабвуфер",1,subwoofer);else subwooferChoice(bass,subwoofer);
   }else if(selected){
    LinearLayout[] faders=twoColumns(controls);
-   volumeFader(faders[0],"Общая громкость",0,OUTPUTS_MASK);
+   volumeFader(faders[0],"Общая громкость",0,masterMask);
    volumeFader(faders[1],"Сабвуфер",1,subwoofer);
   }else{
-   volumeFader(controls,"Общая громкость",0,OUTPUTS_MASK);
+   volumeFader(controls,"Общая громкость",0,masterMask);
    subwooferChoice(controls,subwoofer);
   }
   boolean restore=linkPreferences.contains(globalMuteKey());
@@ -469,6 +482,15 @@ final class ChannelPanel extends LinearLayout {
  }
 
  private int subwooferMask(){return linkPreferences.getInt(volumeKey+"-subwoofer",0)&OUTPUTS_MASK;}
+ private int confirmedSubwooferMask(){
+  int mask=subwooferMask();
+  return mask!=0&&subwooferSignature(mask).equals(linkPreferences.getString(volumeKey+"-subwoofer-signature",""))?mask:0;
+ }
+ private String masterModeKey(){return volumeKey+"-master-includes-subwoofer";}
+ private boolean masterIncludesSubwoofer(){return linkPreferences.getBoolean(masterModeKey(),true);}
+ private int masterOutputMask(){return VolumeSession.masterTargets(OUTPUTS_MASK,subwooferMask(),confirmedSubwooferMask(),masterIncludesSubwoofer());}
+ private boolean canRetargetVolume(){return editable()&&!busy&&volumeSession.canRetarget()&&!draggingVolume[0]&&!draggingVolume[1];}
+ private void refreshMasterMode(){if(masterMode!=null)masterMode.setEnabled(canRetargetVolume());}
 
  private String volumeHistoryKey(){
   String scope=pa&&!demo?paState.model+"-"+paState.serial:volumeKey;
@@ -538,13 +560,14 @@ final class ChannelPanel extends LinearLayout {
    boolean enabled=editable()&&range.adjustable;
    preview(shown);slider.setEnabled(enabled);
    more.setEnabled(enabled&&shown<range.ceiling);less.setEnabled(enabled&&shown>range.floor);
-   if(mask==0)value.setText("Выбери выходы");
+   if(mask==0)value.setText(fader==0&&confirmedSubwooferMask()==OUTPUTS_MASK?"Нет выходов без саба":"Выбери выходы");
    else if(!range.adjustable)value.setText(volumeLabel(shown)+"\n"+range.reason);
   }
  }
 
  private void refreshVolumeControls(){
   for(VolumeControl control:volumeControls)if(control!=null)control.update();
+  refreshMasterMode();
  }
 
  private void volumeFader(LinearLayout host,String title,int fader,int mask){
@@ -617,7 +640,7 @@ final class ChannelPanel extends LinearLayout {
    }
   });
   slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-   public void onStartTrackingTouch(SeekBar bar){draggingVolume[fader]=true;}
+   public void onStartTrackingTouch(SeekBar bar){draggingVolume[fader]=true;refreshMasterMode();}
    public void onProgressChanged(SeekBar bar,int progress,boolean user){
     if(!user)return;
     int next=VolumeScale.value(control.range.floor,control.range.ceiling,progress);
@@ -627,7 +650,7 @@ final class ChannelPanel extends LinearLayout {
    public void onStopTrackingTouch(SeekBar bar){
     draggingVolume[fader]=false;
     if(cancelled[0]){
-     volumeSession.discard(fader);control.update();return;
+     volumeSession.discard(fader);control.update();refreshMasterMode();return;
     }
     requestVolume(fader,VolumeScale.value(control.range.floor,control.range.ceiling,bar.getProgress()));
    }
@@ -655,7 +678,7 @@ final class ChannelPanel extends LinearLayout {
 
  private void requestVolume(int fader,int value){
   if(!editable()||!isAttachedToWindow())return;
-  volumeSession.request(fader,value);
+  volumeSession.request(fader,value);refreshMasterMode();
   removeCallbacks(sendVolume);volumeScheduled=false;
   scheduleVolume(0);
  }
@@ -681,8 +704,8 @@ final class ChannelPanel extends LinearLayout {
   for(int fader=0;fader<2;fader++){
    int requested=volumeSession.consume(fader);
    if(requested==NO_VOLUME_REQUEST)continue;
-   int mask=fader==0?OUTPUTS_MASK:subwooferMask();
-   if(fader==1&&(mask==0||!subwooferSignature(mask).equals(linkPreferences.getString(volumeKey+"-subwoofer-signature",""))))continue;
+   int mask=fader==0?masterOutputMask():confirmedSubwooferMask();
+   if(mask==0)continue;
    VolumeRange range=new VolumeRange(fader,mask);
    int next=Math.max(range.floor,Math.min(range.ceiling,requested));
    int delta=next-volumeSession.offset(fader);
@@ -704,7 +727,7 @@ final class ChannelPanel extends LinearLayout {
  }
 
  private void chooseSubwoofer(int mask){
-  if(busy||!editable())return;
+  if(!canRetargetVolume())return;
   CharSequence[] labels=new CharSequence[channels.length-inputCount];
   boolean[] checked=new boolean[labels.length];
   for(int i=0;i<labels.length;i++){
@@ -722,10 +745,11 @@ final class ChannelPanel extends LinearLayout {
  }
 
  private void setSubwooferSelection(int selected){
-  if(busy||!editable()||!isAttachedToWindow())return;
+  if(!canRetargetVolume()||!isAttachedToWindow())return;
   volumeSession.discard(1);
   linkPreferences.edit().putInt(volumeKey+"-subwoofer",selected)
    .putString(volumeKey+"-subwoofer-signature",subwooferSignature(selected)).apply();
+  if(selected==0)linkPreferences.edit().putBoolean(masterModeKey(),true).apply();
   volumeSession.resetBass();saveVolumeHistory();render(scroll.getScrollY());
   if(getContext() instanceof MainActivity)((MainActivity)getContext()).refreshWidget();
  }
