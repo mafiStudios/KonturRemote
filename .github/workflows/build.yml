@@ -54,6 +54,8 @@ jobs:
           javac -encoding UTF-8 -cp /tmp/kontur-tests -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/VolumeLimits.java tests/VolumeLimitsTest.java app/src/main/java/local/kontur/remote/ControlNumber.java tests/ControlNumberTest.java
           java -cp /tmp/kontur-tests local.kontur.remote.VolumeLimitsTest
           java -cp /tmp/kontur-tests local.kontur.remote.ControlNumberTest
+          javac -encoding UTF-8 -cp /tmp/kontur-tests -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/ControlBounds.java tests/ControlBoundsTest.java
+          java -cp /tmp/kontur-tests local.kontur.remote.ControlBoundsTest
           javac -encoding UTF-8 -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/FavoritePresets.java tests/FavoritePresetsTest.java
           java -cp /tmp/kontur-tests local.kontur.remote.FavoritePresetsTest
           javac -encoding UTF-8 -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/VolumeLayout.java tests/VolumeLayoutTest.java
@@ -89,7 +91,7 @@ jobs:
 
       - name: Test channel controls on Android
         if: env.APK_ONLY != 'true'
-        timeout-minutes: 20
+        timeout-minutes: 25
         run: |
           sdk_tools="$ANDROID_HOME/cmdline-tools/latest/bin"
           image="system-images;android-35;default;x86_64"

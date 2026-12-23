@@ -210,6 +210,10 @@ def pa_screens(directory, size):
         tap('Назад', 'content-desc')
         tap('Назад', 'content-desc')
         tap('Выйти из демо')
+        if size=='phone':
+            find('Закрыть без сохранения изменений?')
+            tap('ДА')
+        find('Попробовать демо · без процессора')
 
 
 def run(directory):
@@ -564,12 +568,9 @@ def run(directory):
         tap('Настроить каналы  ›')
         find('Вход 1. Звук включён. Отключить звук', 'content-desc')
         tap('Выходы')
-        tap('Настройка')
-        subtitle=next(n.get('text') for n in hierarchy().iter('node') if n.get('text','').startswith('Выход 1 ·') and 'Демо' in n.get('text',''))
-        tap(subtitle)
-        # TOSLINK has no crossover or PEQ on A8. Do not retain an empty right pane.
-        tos=next(n.get('text') for n in hierarchy().iter('node') if n.get('text','').startswith('Выход 10 ·'))
-        tap(tos)
+        # TOSLINK has no crossover or PEQ on A8. Select its exact card,
+        # rather than relying on an off-screen row in the channel picker.
+        tap('Настройка · Выход 10','content-desc',scroll=True)
         graph=find('Амплитудно-частотная характеристика','content-desc')
         gain=find('Усиление, дБ')
         assert rectangle(graph)[2]<=rectangle(gain)[0]

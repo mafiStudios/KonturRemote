@@ -531,7 +531,7 @@ final class ChannelPanel extends LinearLayout {
   VolumeRange(int fader,int mask){
    double[] gains=new double[channels.length];
    for(int c=0;c<channels.length;c++)gains[c]=channels[c].gainDb;
-   VolumeLimits result=VolumeLimits.calculate(volumeSession.offset(fader),gains,mask,inputCount,pa?-60:-40,pa?12:15);
+   VolumeLimits result=VolumeLimits.calculate(volumeSession.offset(fader),gains,mask,inputCount,ControlBounds.minGain(pa),ControlBounds.maxGain(pa));
    floor=result.floor;ceiling=result.ceiling;limiting=result.upperLimiting;lowerLimiting=result.lowerLimiting;invalid=result.invalidChannel;adjustable=result.adjustable;
    if(invalid>=0)reason="Вне диапазона: "+name(invalid);
    else if(result.hasChannels&&!adjustable)reason="Предел: "+(lowerLimiting<0?"":name(lowerLimiting))+(limiting<0||limiting==lowerLimiting?"":" / "+name(limiting));
@@ -718,7 +718,7 @@ final class ChannelPanel extends LinearLayout {
     for(int channel=inputCount;channel<initial.length;channel++){
      double gain=initial[channel].gainDb;
      if((mask&(1<<channel))!=0&&Double.isFinite(gain))
-      edits.gain(channel,Math.max(pa?-60:-40,Math.min(pa?12:15,gain+delta/4.0)));
+      edits.gain(channel,Math.max(ControlBounds.minGain(pa),Math.min(ControlBounds.maxGain(pa),gain+delta/4.0)));
     }
    });
    return;
@@ -839,7 +839,9 @@ final class ChannelPanel extends LinearLayout {
    meter.show(sample,c);
    LinearLayout links=row();addSpaced(card,links,-1,-2,4);
    if(c>=inputCount)action(links,"Микшер",true,1).setOnClickListener(v->open(c,Page.MIXER));
-   action(links,c<inputCount?"Настроить":"Настройка",true,1.08f).setOnClickListener(v->open(c,Page.SETTINGS));
+   Button configure=action(links,c<inputCount?"Настроить":"Настройка",true,1.08f);
+   configure.setContentDescription("Настройка · "+channelLabel(c));
+   configure.setOnClickListener(v->open(c,Page.SETTINGS));
    if(!pa&&OutputControl.supported(c)){
     if(!wide&&narrow(345)){links=row();addSpaced(card,links,-1,-2,8);}
     action(links,"Компрессор",true,1.24f).setOnClickListener(v->open(c,Page.COMPRESSOR));
@@ -1108,14 +1110,14 @@ final class ChannelPanel extends LinearLayout {
   }
   LinearLayout gainDelay=card(body);channelControls=gainDelay;
   channelControlsPosition=body.indexOfChild(gainDelay);
-  Numeric gain=new Numeric(gainDelay,"Усиление, дБ",round(selected.gainDb,0.01),pa?-60:-40,pa?12:15,1,2,false,editable,refresh);
+  Numeric gain=new Numeric(gainDelay,"Усиление, дБ",round(selected.gainDb,0.01),ControlBounds.minGain(pa),ControlBounds.maxGain(pa),1,2,false,editable,refresh);
   int affected=links.synchronizedChannels(channel,Parameter.GAIN)&~(1<<channel);
   if(affected!=0){
    java.util.List<String> targets=new java.util.ArrayList<>();
    for(int i=0;i<channels.length;i++)if((affected&(1<<i))!=0)targets.add(channelLabel(i));
    gainDelay.addView(label("Усиление также изменится на каналах: "+String.join(", ",targets),12,colors.muted,false));
   }
-  Numeric delay=selected.hasDelay?new Numeric(gainDelay,"Задержка, мс",round(selected.delayRaw/96.0,0.001),0,pa?100:10.208,1/96.0,3,false,editable,refresh):null;
+  Numeric delay=selected.hasDelay?new Numeric(gainDelay,"Задержка, мс",round(selected.delayRaw/96.0,0.001),0,ControlBounds.delayMax(pa,channel>=inputCount),1/96.0,3,false,editable,refresh):null;
   Button polarity=null;
   if(pa||channel<16){
    Button toggle=button(selected.inverted?"Полярность −":"Полярность +",!selected.inverted);
@@ -1346,7 +1348,7 @@ final class ChannelPanel extends LinearLayout {
   double[] times=Protocol.compressorTimes(snapshot,channel);
   String[] names={"Время атаки, мс","Время удержания, мс","Время отпускания, мс"};
   Numeric[] timing=new Numeric[times.length];
-  for(int i=0;i<times.length;i++)timing[i]=new Numeric(sliders,names[i],times[i],0.1,1000,10,1,true,editable(),this::changed);
+  for(int i=0;i<times.length;i++)timing[i]=new Numeric(sliders,names[i],times[i],ControlBounds.timingMin(i),ControlBounds.timingMax(i),10,1,true,editable(),this::changed);
   if(wide&&!narrow(365)){
    for(Numeric control:controls)control.inlineSlider(3,false);
    for(Numeric control:timing)control.inlineSlider(3,false);
