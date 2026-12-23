@@ -19,6 +19,7 @@ public final class VolumeSessionTest {
   if(VolumeSession.masterTargets(outputs,bassMask,bassMask,true)!=outputs)throw new AssertionError("Inclusive master scope");
   if(VolumeSession.masterTargets(outputs,bassMask,bassMask,false)!=(outputs&~bassMask))throw new AssertionError("Exclusive master scope");
   if(VolumeSession.masterTargets(outputs,bassMask,0,false)!=0)throw new AssertionError("Unconfirmed subwoofer selection");
+  if(VolumeSession.masterTargets(outputs,bassMask,0x1000,false)!=0)throw new AssertionError("Partially confirmed subwoofer selection");
   if(VolumeSession.masterTargets(outputs,0,0,false)!=outputs)throw new AssertionError("No bass selection");
   if(VolumeSession.masterTargets(outputs,outputs,outputs,false)!=0)throw new AssertionError("All outputs are bass");
   if(!s.canRetarget())throw new AssertionError("Settled scope must be changeable");

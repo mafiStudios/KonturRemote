@@ -23,9 +23,11 @@ final class VolumeSession {
  /** Scope of the next master adjustment; changing the mode never modifies gain. */
  static int masterTargets(int outputs,int configuredSubwoofer,int confirmedSubwoofer,boolean includeSubwoofer){
   if(includeSubwoofer||(configuredSubwoofer&outputs)==0)return outputs;
-  int confirmed=confirmedSubwoofer&configuredSubwoofer&outputs;
-  // Old channel selection is unconfirmed: do not accidentally adjust the sub.
-  return confirmed==0?0:outputs&~confirmed;
+  int selected=configuredSubwoofer&outputs;
+  int confirmed=confirmedSubwoofer&selected;
+  // Old or partially confirmed channel selection is unsafe for the
+  // exclude-subwoofer control. Do not silently include uncertain outputs.
+  return confirmed!=selected?0:outputs&~confirmed;
  }
  int consume(int fader){int value=desired[fader];desired[fader]=NO_REQUEST;return value;}
  void discard(int fader){desired[fader]=NO_REQUEST;}

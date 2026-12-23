@@ -11,8 +11,12 @@ final class VolumeLimits {
   int low=-VolumeHistory.MAX_OFFSET,high=VolumeHistory.MAX_OFFSET,lower=-1,upper=-1,invalid=-1;
   boolean selected=false;
   for(int channel=firstOutput;channel<gains.length;channel++){
-   double gain=gains[channel];if((mask&(1<<channel))==0||!Double.isFinite(gain))continue;
+   if((mask&(1<<channel))==0)continue;
    selected=true;
+   double gain=gains[channel];
+   // A selected output without a valid measured gain must not disappear
+   // from the common range calculation. Keep the fader non-adjustable.
+   if(!Double.isFinite(gain)){if(invalid<0)invalid=channel;continue;}
    if((gain<minGain-.0001||gain>maxGain+.0001)&&invalid<0)invalid=channel;
    int min=current+(int)Math.ceil((minGain-gain)*4-.0001);
    int max=current+(int)Math.floor((maxGain-gain)*4+.0001);
