@@ -204,9 +204,9 @@ final class ChannelPanel extends LinearLayout {
   workspace=row();workspace.setGravity(Gravity.TOP);
   graphPane=column();graphPane.setPadding(dp(12),0,0,dp(8));
   graphPane.setVisibility(GONE);
-  workspace.addView(graphPane,new LayoutParams(0,-2,1));
+  workspace.addView(graphPane,new LayoutParams(0,-1,1));
   scroll=new ScrollView(context);
-  scroll.setFillViewport(false);
+  scroll.setFillViewport(false);scroll.setContentDescription("Настройки канала");
   body=column();body.setPadding(dp(12),0,dp(12),dp(12));
   scroll.addView(body);
   workspace.addView(scroll,new LayoutParams(0,-1,1.45f));
@@ -960,6 +960,8 @@ final class ChannelPanel extends LinearLayout {
   catch(IOException ex){levels=new long[0];}
   if(levels.length!=inputCount){notice("Матрица этого выхода не распознана");return;}
   Numeric[] faders=new Numeric[inputCount];
+  Button[] toggles=new Button[inputCount];
+  boolean a8Endpoint=!pa&&!c8;
   boolean[] enabled=new boolean[inputCount];
   String[] remembered=new String[inputCount];
   LinearLayout[] columns=wide?twoColumns(body):null;
@@ -974,7 +976,8 @@ final class ChannelPanel extends LinearLayout {
    top.addView(number,new LayoutParams(dp(36),dp(33)));
    TextView name=label(name(i),14,colors.ink,true);name.setPadding(dp(8),0,dp(4),0);
    top.addView(name,new LayoutParams(0,-2,1));
-   Button toggle=button(enabled[i]?"Вкл":"Выкл",enabled[i]);
+   Button toggle=button(enabled[i]?"Вкл":"Выкл",enabled[i]);toggles[i]=toggle;
+   toggle.setContentDescription(channelLabel(i)+" · включение маршрута");
    toggle.setEnabled(editable());
    Double savedLevel=mixerMemory.get(route);
    double db=enabled[i]?round(Snapshot.db(levels[i]),0.01):savedLevel==null?(pa?0:Protocol.MIXER_MIN_DB):savedLevel;
@@ -1001,10 +1004,21 @@ final class ChannelPanel extends LinearLayout {
    }
    LinearLayout scale=row();scale.setPadding(dp(13),0,dp(13),0);card.addView(scale);
    for(int tick=(int)Protocol.MIXER_MIN_DB;tick<=0;tick+=10){
-    TextView mark=label(Integer.toString(tick),10,colors.muted,false);
+    TextView mark=label(tick==Protocol.MIXER_MIN_DB&&a8Endpoint?"Выкл":Integer.toString(tick),10,colors.muted,false);
     mark.setGravity(tick==Protocol.MIXER_MIN_DB?Gravity.START:tick==0?Gravity.END:Gravity.CENTER);
-    scale.addView(mark,new LayoutParams(0,-2,1));
+    scale.addView(mark,new LayoutParams(0,-2,tick==Protocol.MIXER_MIN_DB||tick==0?1:2));
    }
+   // Align labels with the measured slider track, not with the entire row of buttons.
+   Runnable alignScale=()->{
+    SeekBar bar=faders[i].slider;
+    if(bar.getWidth()<=0||scale.getWidth()<=0)return;
+    int start=bar.getLeft()+(wide?faders[i].line.getLeft():0)-scale.getLeft()+bar.getPaddingLeft();
+    int end=scale.getWidth()-(bar.getRight()+(wide?faders[i].line.getLeft():0)-scale.getLeft()-bar.getPaddingRight());
+    start=Math.max(0,start);end=Math.max(0,end);
+    if(start+end<scale.getWidth()&&(scale.getPaddingLeft()!=start||scale.getPaddingRight()!=end))scale.setPadding(start,0,end,0);
+   };
+   faders[i].slider.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->scale.post(alignScale));
+   scale.post(alignScale);
    if(stacked)addSpaced(card,toggle,-1,controlSize(),8);
    toggle.setOnClickListener(v->{
     if(!editable())return;
@@ -1013,6 +1027,7 @@ final class ChannelPanel extends LinearLayout {
      catch(IllegalArgumentException ignored){}
     }
     enabled[i]=!enabled[i];toggle.setText(enabled[i]?"Вкл":"Выкл");style(toggle,enabled[i]);
+    if(a8Endpoint&&enabled[i]&&parse(remembered[i])<=Protocol.MIXER_MIN_DB)remembered[i]=format(0,2);
     faders[i].setText(enabled[i]?remembered[i]:"—");
     changed();
    });
@@ -1021,13 +1036,22 @@ final class ChannelPanel extends LinearLayout {
   int output=index;
   commit=()->validated(()->{
    long[] desired=new long[inputCount];
+   boolean[] offAtMin=new boolean[inputCount];
    long[] actual;
    try{actual=levelsFor(output);}
    catch(IOException error){throw new IllegalArgumentException(error.getMessage());}
    for(int i=0;i<desired.length;i++){
     if(!enabled[i])continue;
     double db=faders[i].value();
+    // A8 KADSP treats the bottom position as off. Use the existing off state
+    // only after an explicit edit; never reinterpret an untouched route.
+    if(a8Endpoint&&faders[i].wasEdited()&&db<=Protocol.MIXER_MIN_DB){
+     offAtMin[i]=true;continue;
+    }
     desired[i]=actual[i]!=0&&db==round(Snapshot.db(actual[i]),0.01)?actual[i]:Snapshot.encode(round(db,0.01));
+   }
+   for(int i=0;i<offAtMin.length;i++)if(offAtMin[i]){
+    enabled[i]=false;toggles[i].setText("Выкл");style(toggles[i],false);faders[i].setText("—");
    }
    if(java.util.Arrays.equals(actual,desired))return;
    byte[] before=snapshot;
@@ -1094,7 +1118,11 @@ final class ChannelPanel extends LinearLayout {
    TextView bandHeading=label("",16,colors.ink,true);
    LinearLayout heading=row();heading.setGravity(Gravity.CENTER_VERTICAL);eq.addView(heading);
    heading.addView(bandHeading,new LayoutParams(0,-2,1));
-   Button bypass=button("",true);heading.addView(bypass,new LayoutParams(dp(60),controlSize()));
+   Button bypass=button("",true);
+   Button allBands=button("Все полосы",false);
+   // The aggregate control intentionally uses only the known per-band model in demo.
+   // It is not a hardware-wide EQ bypass and is not exposed for live devices.
+   if(demo)addSpaced(eq,allBands,-1,controlSize(),6);
    HorizontalScrollView strip=new HorizontalScrollView(getContext());
    strip.setHorizontalScrollBarEnabled(true);strip.setContentDescription("Полосы эквалайзера. Листай вправо");
    LinearLayout keys=row();strip.addView(keys);addSpaced(eq,strip,-1,-2,8);
@@ -1107,12 +1135,14 @@ final class ChannelPanel extends LinearLayout {
    int remembered=bandScrollX;strip.post(()->strip.scrollTo(remembered,0));
    LinearLayout bandActions=row();addSpaced(eq,bandActions,-1,-2,8);
    Button type=action(bandActions,"",false,1);
+   LayoutParams bandSwitchSize=new LayoutParams(dp(wide?102:112),controlSize());bandSwitchSize.setMarginStart(dp(6));
+   bandActions.addView(bypass,bandSwitchSize);
    TextView phase=label("All-Pass меняет фазу, сохраняя уровень сигнала.",12,colors.muted,false);
    eq.addView(phase);
    String[] names={"Частота, Гц","Добротность Q","Усиление, дБ"};
    double[] lows={PeqPreview.MIN_HZ,PeqPreview.MIN_Q,PeqPreview.MIN_GAIN};
    double[] highs={PeqPreview.MAX_HZ,PeqPreview.MAX_Q,PeqPreview.MAX_GAIN},steps={1,0.1,1};
-   boolean inline=wide&&!narrow(400);
+   boolean inline=wide&&!narrow(500);
    LinearLayout parameters=inline?row():eq;
    if(inline){parameters.setGravity(Gravity.TOP);addSpaced(eq,parameters,-1,-2,4);}
    for(int f=0;f<values.length;f++){
@@ -1146,12 +1176,22 @@ final class ChannelPanel extends LinearLayout {
     }
     type.setText(draft.type==null?"Тип неизвестен":"Тип: "+draft.type.label+" ▾");type.setEnabled(allowed);
     phase.setVisibility(draft.type!=null&&!draft.type.usesGain()?VISIBLE:GONE);
-    bypass.setText(draft.bypassed?"Выкл":"Вкл");
+    bypass.setText(draft.bypassed?"Полоса выкл":"Полоса вкл");
     bypass.setContentDescription(draft.bypassed?"Полоса выключена":"Полоса включена");
     style(bypass,!draft.bypassed);bypass.setEnabled(allowed);
+    boolean any=false,allSupported=true;
+    for(int b=0;b<drafts.length;b++){any|=!drafts[b].bypassed;allSupported&=drafts[b].type!=null&&supportsBand(channel,bands[b]);}
+    allBands.setText(any?"Выключить все полосы EQ":"Включить все полосы EQ");
+    allBands.setEnabled(demo&&editable()&&allSupported);
     plot.selected=bandIndex;plot.invalidate();
    };
    bypass.setOnClickListener(v->{if(editable()){drafts[bandIndex].bypassed=!drafts[bandIndex].bypassed;drafts[bandIndex].edited=true;bindBand.run();refresh.run();}});
+   allBands.setOnClickListener(v->{
+    if(!demo||!allBands.isEnabled()||!editable())return;
+    boolean any=false;for(BandDraft draft:drafts)any|=!draft.bypassed;
+    for(BandDraft draft:drafts)if(draft.bypassed!=any){draft.bypassed=any;draft.edited=true;}
+    bindBand.run();refresh.run();
+   });
    PeqPreview.Type[] types=PeqPreview.Type.values();
    String[] labels=new String[types.length];
    for(int t=0;t<types.length;t++)labels[t]=types[t].label;
@@ -1326,7 +1366,7 @@ final class ChannelPanel extends LinearLayout {
   private boolean on;
   private final String[] types={"Баттерворт 6","Баттерворт 12","Баттерворт 18","Баттерворт 24",
    "Линквиц 12","Линквиц 24","Линквиц 36","Линквиц 48","Бессель 12","Бессель 18","Бессель 24"};
-  private final String[] shortTypes={"БВ6","БВ12","БВ18","БВ24","ЛР12","ЛР24","ЛР36","ЛР48","БС12","БС18","БС24"};
+  private final String[] shortTypes={"БВ 6","БВ 12","БВ 18","БВ 24","ЛР 12","ЛР 24","ЛР 36","ЛР 48","БС 12","БС 18","БС 24"};
 
   Filter(LinearLayout cell,int channel,boolean hp,Runnable refresh){
    this.hp=hp;
@@ -1499,7 +1539,7 @@ final class ChannelPanel extends LinearLayout {
     if(!enter||event.getAction()==android.view.KeyEvent.ACTION_UP)finishInput();
     return true;
    });
-   double buttonStep=page==Page.MIXER?1:step;
+   double buttonStep=step;
    minus.setOnClickListener(v->bump(-buttonStep));plus.setOnClickListener(v->bump(buttonStep));allow(allowed);
   }
   void inlineSlider(int position,boolean compactField){
@@ -1531,7 +1571,7 @@ final class ChannelPanel extends LinearLayout {
    if(!editable())return;
    requestFocus();hideKeyboard();
    double current;
-   try{current=parse(field.getText().toString());}catch(IllegalArgumentException e){current=min-delta;}
+   try{current=parse(field.getText().toString());}catch(IllegalArgumentException e){current=page==Page.MIXER&&!pa&&!c8?min:min-delta;}
    field.setText(format(Math.max(min,Math.min(max,current+delta)),decimals));
   }
   double value(){
@@ -1660,9 +1700,9 @@ final class ChannelPanel extends LinearLayout {
    }
    boolean next=tabletMode&&getWidth()>getHeight()&&getWidth()>=dp(600)
     &&getResources().getConfiguration().fontScale<1.2f;
-   if(wide==next)return;
+   if(wide==next){if(graphCard!=null&&wide)positionGraph();return;}
    wide=next;
-   if(page==Page.CHANNELS)render(scroll.getScrollY());else{sizeHeader();positionGraph();}
+   if(page==Page.CHANNELS||(!dirty&&!busy&&typing==null&&!trackingSlider))render(scroll.getScrollY());else{sizeHeader();positionGraph();}
   });
  }
  private int controlSize(){return dp(wide?36:48);}
@@ -1709,12 +1749,17 @@ final class ChannelPanel extends LinearLayout {
    ((LinearLayout)graphCard.getParent()).removeView(graphCard);
    LayoutParams graphSpacing=new LayoutParams(-1,-2);graphSpacing.bottomMargin=dp(10);
    (wide?graphPane:body).addView(graphCard,0,graphSpacing);
-   graphCard.getChildAt(0).getLayoutParams().height=dp(wide?Math.max(150,Math.min(page==Page.SETTINGS?230:260,(int)(getHeight()/getResources().getDisplayMetrics().density/2))):page==Page.COMPRESSOR?220:190);
+   int panelHeight=(int)(getHeight()/getResources().getDisplayMetrics().density);
+   int visibleHeight=workspace.getHeight()>0?(int)(workspace.getHeight()/getResources().getDisplayMetrics().density):panelHeight-80;
+   int availableHeight=Math.min(panelHeight/2,visibleHeight-65);
+   graphCard.getChildAt(0).getLayoutParams().height=dp(wide?Math.max(100,Math.min(page==Page.SETTINGS?230:260,availableHeight)):page==Page.COMPRESSOR?220:190);
   }
   if(channelControls!=null){
    ((LinearLayout)channelControls.getParent()).removeView(channelControls);
-   int position=wide?graphPane.getChildCount():Math.min(channelControlsPosition,body.getChildCount());
-   LinearLayout parent=wide?graphPane:body;
+   // Keep the left pane stationary: all editable controls belong in the
+   // same right-hand scrolling column as the crossover and equalizer.
+   LinearLayout parent=body;
+   int position=wide?0:Math.min(channelControlsPosition,body.getChildCount());
    LayoutParams size=new LayoutParams(-1,-2);size.bottomMargin=dp(wide?4:7);
    parent.addView(channelControls,position,size);
   }

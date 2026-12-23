@@ -377,6 +377,12 @@ def run(directory):
     assert first_band.get('selected') == 'true'
     assert_blue(first_band)
     screenshot(directory, '02-equalizer-light')
+    tap('Выключить все полосы EQ', scroll=False)
+    scroll_to('Полоса выключена', 'content-desc')
+    find('Изменения применены')
+    tap('Включить все полосы EQ', scroll=False)
+    scroll_to('Полоса включена', 'content-desc')
+    find('Изменения применены')
 
     tap('Назад', 'content-desc')
     tap('Выходы')
@@ -386,16 +392,26 @@ def run(directory):
     increase = find('Вход 1 · увеличить уровень маршрута', 'content-desc')
     on = find('Вкл')
     assert bounds(level)[0] < bounds(unit)[0] < bounds(increase)[0] < bounds(on)[0]
-    find('-40')
+    find('Выкл')
     tap('Вход 1 · уменьшить уровень маршрута', 'content-desc')
     find('Изменения применены')
-    assert find('Вход 1 · уровень маршрута, дБ', 'content-desc').get('text') == '-1.00'
-    tap('Вкл')
+    assert find('Вход 1 · уровень маршрута, дБ', 'content-desc').get('text') == '-0.25'
+    tap('Вход 1 · включение маршрута', 'content-desc')
     find('Изменения применены')
-    tap('Выкл')
-    assert find('Вход 1 · уровень маршрута, дБ', 'content-desc').get('text') == '-1.00'
+    tap('Вход 1 · включение маршрута', 'content-desc')
+    assert find('Вход 1 · уровень маршрута, дБ', 'content-desc').get('text') == '-0.25'
     find('Изменения применены')
     screenshot(directory, '03-mixer-light')
+    tap('Вход 1 · уровень маршрута, дБ', 'content-desc')
+    adb('shell','input','keyevent','KEYCODE_MOVE_END',*(['KEYCODE_DEL']*8))
+    adb('shell','input','text','-40')
+    adb('shell','input','keyevent','KEYCODE_ENTER')
+    find('Изменения применены')
+    assert find('Вход 1 · включение маршрута','content-desc').get('text') == 'Выкл'
+    assert find('Вход 1 · уровень маршрута, дБ','content-desc').get('text') == '—'
+    tap('Вход 1 · увеличить уровень маршрута','content-desc')
+    find('Изменения применены')
+    assert find('Вход 1 · уровень маршрута, дБ','content-desc').get('text') == '-39.75'
     check_mixer_input()
 
     tap('Назад', 'content-desc')
@@ -480,13 +496,15 @@ def run(directory):
         tap('Назад', 'content-desc')
         tap('Настройка')
         graph = find('Амплитудно-частотная характеристика', 'content-desc')
-        filters = find('Кроссовер')
-        assert rectangle(graph)[2] <= rectangle(filters)[0]
-        for label in ('Уровень сигнала', 'Усиление, дБ', 'Задержка, мс',
-                      'Полярность +', 'Добротность Q', 'Сбросить фильтры канала'):
-            find(label)
-        find('Полоса 15 из 15', 'content-desc')
-        filter_switch = find('ФВЧ · Срез включён', 'content-desc')
+        initial_graph=rectangle(graph)
+        gain=find('Усиление, дБ')
+        assert initial_graph[2] <= rectangle(gain)[0], (initial_graph,rectangle(gain))
+        find('Уровень сигнала')
+        for label in ('Задержка, мс', 'Полярность +', 'Кроссовер', 'Добротность Q', 'Сбросить фильтры канала'):
+            scroll_to(label)
+        assert rectangle(find('Амплитудно-частотная характеристика','content-desc'))==initial_graph
+        scroll_to('Полоса 15 из 15', 'content-desc', down=False)
+        filter_switch = scroll_to('ФВЧ · Срез включён', 'content-desc', down=False)
         assert filter_switch.get('selected') == 'true'
         screenshot(directory, '10-tablet-settings')
         tap('Назад', 'content-desc')
@@ -506,6 +524,25 @@ def run(directory):
         find('Можно пробовать настройки и следить за уровнем тестового сигнала.')
         tap('Настроить каналы  ›')
         find('Вход 1. Звук включён. Отключить звук', 'content-desc')
+        tap('Выходы')
+        tap('Настройка')
+        subtitle=next(n.get('text') for n in hierarchy().iter('node') if n.get('text','').startswith('Выход 1 ·') and 'Демо' in n.get('text',''))
+        tap(subtitle)
+        # TOSLINK has no crossover or PEQ on A8. Do not retain an empty right pane.
+        tos=next(n.get('text') for n in hierarchy().iter('node') if n.get('text','').startswith('Выход 10 ·'))
+        tap(tos)
+        graph=find('Амплитудно-частотная характеристика','content-desc')
+        gain=find('Усиление, дБ')
+        assert rectangle(graph)[2]<=rectangle(gain)[0]
+        assert not any(n.get('text')=='Кроссовер' for n in hierarchy().iter('node'))
+        screenshot(directory,'12-tablet-toslink')
+        adb('shell','wm','size','720x1600')
+        time.sleep(2)
+        graph=find('Амплитудно-частотная характеристика','content-desc')
+        gain=find('Усиление, дБ')
+        assert rectangle(graph)[2]<=rectangle(gain)[0], (rectangle(graph),rectangle(gain))
+        assert rectangle(find('Усиление, дБ','content-desc'))[3]-rectangle(find('Усиление, дБ','content-desc'))[1]>=70
+        screenshot(directory,'13-short-wide-toslink')
     except Exception:
         screenshot(directory, 'landscape-failure')
         (directory / 'landscape-failure.xml').write_bytes(ET.tostring(hierarchy(), encoding='utf-8'))
