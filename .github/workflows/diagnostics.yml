@@ -2,14 +2,14 @@ name: Build Kontur Diagnostics APK
 
 on:
   push:
-    branches: ['experimental/diagnostics-2.1']
+    branches: ['experimental/diagnostics-2.2']
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      DIAGNOSTICS_APK: Kontur-Diagnostics-2.1
+      DIAGNOSTICS_APK: Kontur-Diagnostics-2.2
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v5
@@ -21,8 +21,9 @@ jobs:
           gradle-version: '8.9'
       - run: |
           mkdir -p "$RUNNER_TEMP/diagnostics-tests"
-          javac -encoding UTF-8 -d "$RUNNER_TEMP/diagnostics-tests" diagnostics/src/main/java/local/kontur/diagnostics/Capture.java diagnostics/src/main/java/local/kontur/diagnostics/DiagnosticPresentation.java diagnostics/tests/DiagnosticPresentationTest.java
+          javac -encoding UTF-8 -d "$RUNNER_TEMP/diagnostics-tests" diagnostics/src/main/java/local/kontur/diagnostics/Capture.java diagnostics/src/main/java/local/kontur/diagnostics/DiagnosticPresentation.java diagnostics/tests/DiagnosticPresentationTest.java diagnostics/src/main/java/local/kontur/diagnostics/ReportPages.java diagnostics/tests/ReportPagesTest.java
           java -cp "$RUNNER_TEMP/diagnostics-tests" local.kontur.diagnostics.DiagnosticPresentationTest
+          java -cp "$RUNNER_TEMP/diagnostics-tests" local.kontur.diagnostics.ReportPagesTest
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
           gradle :diagnostics:assembleDebug --stacktrace
           cp diagnostics/build/outputs/apk/debug/diagnostics-debug.apk "$DIAGNOSTICS_APK.apk"
