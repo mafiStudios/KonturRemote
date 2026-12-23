@@ -586,8 +586,11 @@ def run(directory):
         assert rectangle(graph)[2]<=rectangle(gain)[0]
         assert not any(n.get('text')=='Кроссовер' for n in hierarchy().iter('node'))
         screenshot(directory,'12-tablet-toslink')
+        # Changing smallest width must not close the active settings dialog.
+        title=next(n.get('text') for n in hierarchy().iter('node') if n.get('text','').startswith('Выход 10 ·'))
         adb('shell','wm','size','720x1600')
         time.sleep(2)
+        find(title)
         graph=find('Амплитудно-частотная характеристика','content-desc')
         gain=find('Усиление, дБ')
         assert rectangle(graph)[2]<=rectangle(gain)[0], (rectangle(graph),rectangle(gain))
@@ -596,6 +599,7 @@ def run(directory):
     except Exception:
         screenshot(directory, 'landscape-failure')
         (directory / 'landscape-failure.xml').write_bytes(ET.tostring(hierarchy(), encoding='utf-8'))
+        (directory / 'landscape-crash.txt').write_bytes(adb('logcat','-d','-b','crash',check=False))
         raise
     finally:
         adb('shell', 'wm', 'user-rotation', 'free')
