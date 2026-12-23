@@ -22,7 +22,7 @@ final class Capture {
  private static final int BLOCK = 506, MAX_BYTES = 65536;
 
  void collect(Connection connection) {
-  note("Kontur Diagnostics 2.1");
+  note("Kontur Diagnostics 2.2");
   byte[] model = attempt(connection,"30 · Идентификация", link -> {
    link.command(0x30);
    byte[] info = link.read(128);
