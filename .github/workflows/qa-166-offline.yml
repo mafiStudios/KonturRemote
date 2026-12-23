@@ -1,0 +1,109 @@
+name: 1.6.6 offline APK QA
+on:
+  push:
+    branches: ['experimental/1.6.6-qa']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  offline-android:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 33]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e72a6ac3f1ab2d7df325ed0a34b82ddc81b1da46
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: KonturRemote-1.6.6-APK
+          run-id: 51389868139
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Test four offline demo models
+        timeout-minutes: 20
+        env:
+          ANDROID_API: ${{ matrix.api }}
+        run: |
+          sdk_tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          image="system-images;android-$ANDROID_API;default;x86_64"
+          "$sdk_tools/sdkmanager" "platform-tools" "emulator" "build-tools;35.0.0" "$image"
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/kontur-android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          sudo chmod a+rw /dev/kvm
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs candidate/KonturRemote-1.6.6.apk
+          printf 'no\n' | "$sdk_tools/avdmanager" create avd --force --name kontur-compat --package "$image" --device pixel_2 --path "$ANDROID_AVD_HOME/kontur-compat.avd"
+          "$ANDROID_HOME/emulator/emulator" -avd kontur-compat -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 2048 > "$RUNNER_TEMP/kontur-emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'adb emu kill || true' EXIT
+          timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do kill -0 "$1" || exit 1; sleep 2; done' _ "$emulator_pid" || { tail -100 "$RUNNER_TEMP/kontur-emulator.log"; exit 1; }
+          adb install candidate/KonturRemote-1.6.6.apk
+          python3 tests/android-compat-smoke.py "$RUNNER_TEMP/kontur-compat-ui"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: QA-1.6.6-API-${{ matrix.api }}-screens
+          path: ${{ runner.temp }}/kontur-compat-ui
+          if-no-files-found: ignore
+  upgrade-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: KonturRemote-1.6.6-APK
+          run-id: 51389868139
+          github-token: ${{ github.token }}
+          path: candidate
+      - uses: actions/download-artifact@v4
+        with:
+          name: KonturRemote-1.6.5-TEST-APK
+          run-id: 51386896795
+          github-token: ${{ github.token }}
+          path: previous-test
+      - uses: actions/download-artifact@v4
+        with:
+          name: KonturRemote-1.6.5-APK
+          run-id: 51156567798
+          github-token: ${{ github.token }}
+          path: previous
+      - name: Verify public APK identity and assess ordinary update eligibility
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          aapt="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          new="candidate/KonturRemote-1.6.6.apk"
+          "$signer" verify --print-certs "$new" > "$RUNNER_TEMP/new-cert"
+          "$aapt" dump badging "$new" | head -1
+          grep 'certificate SHA-256 digest:' "$RUNNER_TEMP/new-cert" | sort > "$RUNNER_TEMP/new-digest"
+          new_code="$("$aapt" dump badging "$new" | sed -n "s/^package:.*versionCode '\([^']*\)'.*/\1/p")"
+          failed=0
+          for old in previous/KonturRemote-1.6.5.apk previous-test/KonturRemote-1.6.5-TEST.apk; do
+            echo "Comparison: $old"
+            "$signer" verify --print-certs "$old" > "$RUNNER_TEMP/old-cert"
+            "$aapt" dump badging "$old" | head -1
+            grep 'certificate SHA-256 digest:' "$RUNNER_TEMP/old-cert" | sort > "$RUNNER_TEMP/old-digest"
+            cat "$RUNNER_TEMP/old-digest" "$RUNNER_TEMP/new-digest"
+            old_code="$("$aapt" dump badging "$old" | sed -n "s/^package:.*versionCode '\([^']*\)'.*/\1/p")"
+            if ! cmp -s "$RUNNER_TEMP/old-digest" "$RUNNER_TEMP/new-digest"; then
+              echo "::error::Upgrade not eligible: signing certificates differ"
+              failed=1
+            fi
+            if ! test "$new_code" -gt "$old_code"; then
+              echo "::error::Upgrade not eligible: versionCode is not increasing"
+              failed=1
+            fi
+          done
+          exit "$failed"
