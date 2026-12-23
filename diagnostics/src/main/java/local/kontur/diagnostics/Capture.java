@@ -22,6 +22,7 @@ final class Capture {
  private static final int BLOCK = 506, MAX_BYTES = 65536;
 
  void collect(Connection connection) {
+  note("Kontur Diagnostics 2.1");
   byte[] model = attempt(connection,"30 · Идентификация", link -> {
    link.command(0x30);
    byte[] info = link.read(128);
@@ -31,6 +32,7 @@ final class Capture {
   });
   String identity=model==null?"":name(model,30).replace(" ","");
   boolean pa=identity.equalsIgnoreCase("KonturAudioPA8")||identity.equalsIgnoreCase("KonturAudioPA6");
+  boolean settingsComplete=false;
   if(pa){
    for(int op:new int[]{0x41,0x43,0x24,0x25}){
     String tag=String.format(java.util.Locale.ROOT,"%02x",op);
@@ -43,8 +45,9 @@ final class Capture {
      return payload;
     });
    }
+   settingsComplete=files.containsKey("settings.bin");
   }else{
-  attempt(connection,"41 · Активные настройки",link -> {
+  byte[] settingsResult=attempt(connection,"41 · Активные настройки",link -> {
    link.command(0x41);
    byte[] header = link.read(4);
    if(model!=null && Arrays.equals(header,Arrays.copyOf(model,4))){
@@ -79,6 +82,7 @@ final class Capture {
    note("Настройки: "+size+" байт, все блоки прошли CRC");
    return data.toByteArray();
   });
+  settingsComplete=settingsResult!=null;
   attempt(connection,"43 · Список пресетов",link -> {
    link.command(0x30);
    link.read(128);
@@ -102,6 +106,7 @@ final class Capture {
    return packet;
   });
   }
+  note(DiagnosticPresentation.settingsStatus(settingsComplete, files.containsKey("partial-41.bin")));
   files.put("exchange.bin",trace.toByteArray());
   files.put("exchange-index.tsv",index.toString().getBytes(StandardCharsets.UTF_8));
  }
@@ -197,9 +202,11 @@ final class Capture {
    send(new byte[]{(byte)0xae,(byte)status,(byte)sequence,(byte)id,(byte)(0xae+status+sequence+id)});
   }
   void requireService(byte[] b,int status,int sequence,int id)throws IOException{
-   if((b[0]&255)!=0xae||(b[1]&255)!=status||(b[2]&255)!=sequence||(b[3]&255)!=id
-    ||(b[4]&255)!=((0xae+status+sequence+id)&255))
-    throw new IOException("Неожиданный служебный ответ PA");
+   if((b[0]&255)!=0xae)throw DiagnosticPresentation.serviceError(DiagnosticPresentation.ServiceFailure.FORMAT);
+   if((b[1]&255)!=status)throw DiagnosticPresentation.serviceError(DiagnosticPresentation.ServiceFailure.STATE);
+   if((b[2]&255)!=sequence)throw DiagnosticPresentation.serviceError(DiagnosticPresentation.ServiceFailure.ORDER);
+   if((b[3]&255)!=id)throw DiagnosticPresentation.serviceError(DiagnosticPresentation.ServiceFailure.ASSOCIATION);
+   if((b[4]&255)!=((0xae+status+sequence+id)&255))throw DiagnosticPresentation.serviceError(DiagnosticPresentation.ServiceFailure.INTEGRITY);
   }
   byte[] read(int count)throws IOException{
    return read(count,8000);
