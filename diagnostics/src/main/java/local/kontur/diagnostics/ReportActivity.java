@@ -46,6 +46,7 @@ public final class ReportActivity extends Activity {
  private final ExecutorService worker=Executors.newSingleThreadExecutor();
  private final List<String> lines=new ArrayList<>();
  private final List<String> packedLines=new ArrayList<>();
+ private List<String> visibleLines,visiblePackedLines;
  private TextView heading, pageText, position;
  private static final int SAVE_REPORT=1, SAVE_ARCHIVE=2;
  private Button previous, next, save, format;
@@ -85,7 +86,7 @@ public final class ReportActivity extends Activity {
  private void showSetup(){
   LinearLayout layout=screen();
   TextView title=label(26);
-  title.setText("Диагностика Контур 2.1");
+  title.setText("Диагностика Контур 2.2");
   layout.addView(title);
   EditText address=new EditText(this);
   address.setSingleLine();
@@ -114,8 +115,7 @@ public final class ReportActivity extends Activity {
   archiveName=null;
   packed=true;
   page=0;
-  lines.clear();
-  packedLines.clear();
+  clearReportLines();
   lines.add("Чтение процессора…");
   showReport();
   worker.execute(()->{
@@ -134,8 +134,7 @@ public final class ReportActivity extends Activity {
      // Preserve the text journal even if formatting the full report fails.
      archive=null;
      archiveName=null;
-     lines.clear();
-     packedLines.clear();
+     clearReportLines();
      lines.add("Не удалось сформировать полный отчёт. Доступен текстовый журнал.");
      journalText=reportId+"\n"+capture.journal;
      report=journalText;
@@ -148,8 +147,7 @@ public final class ReportActivity extends Activity {
 
  private void buildReport(String address,Capture capture,boolean createArchive){
   reportAddress=address;
-  lines.clear();
-  packedLines.clear();
+  clearReportLines();
   lines.add("Контур · "+address+":7001");
   for(String entry:capture.journal.toString().split("\n")) lines.add(entry);
   journalText=reportId+"\n"+TextUtils.join("\n",lines);
@@ -271,20 +269,27 @@ public final class ReportActivity extends Activity {
   render();
  }
 
+ private void clearReportLines(){
+  lines.clear();
+  packedLines.clear();
+  visibleLines=null;
+  visiblePackedLines=null;
+ }
+
  private void render(){
-  List<String> source=packed&&!packedLines.isEmpty()?packedLines:lines;
-  List<String> visible=new ArrayList<>();
-  for(String line:source){
-   if(line.length()<=52){visible.add(line);continue;}
-   for(int start=0;start<line.length();start+=52)
-    visible.add(line.substring(start,Math.min(start+52,line.length())));
+  List<String> visible;
+  if(packed&&!packedLines.isEmpty()){
+   if(visiblePackedLines==null)visiblePackedLines=ReportPages.wrap(packedLines,52);
+   visible=visiblePackedLines;
+  }else{
+   if(visibleLines==null)visibleLines=ReportPages.wrap(lines,52);
+   visible=visibleLines;
   }
-  int pages=Math.max(1,(visible.size()+rows-1)/rows);
-  page=Math.max(0,Math.min(page,pages-1));
+  int pages=ReportPages.count(visible.size(),rows);
+  page=ReportPages.clampPage(page,visible.size(),rows);
   heading.setText(reportId+"   ·   "+(page+1)+" / "+pages);
   position.setText((page+1)+" / "+pages);
-  int start=page*rows;
-  pageText.setText(TextUtils.join("\n",visible.subList(start,Math.min(start+rows,visible.size()))));
+  pageText.setText(TextUtils.join("\n",ReportPages.slice(visible,page,rows)));
   previous.setEnabled(page>0);
   next.setEnabled(page+1<pages);
   save.setEnabled(!report.isEmpty());
