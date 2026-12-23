@@ -1,0 +1,26 @@
+package local.kontur.remote;
+
+import java.util.Locale;
+
+/** Sanitized outcomes from user journals. No captured packets or simulated device I/O. */
+public final class DiagnosticPresentationTest {
+ public static void main(String[] args){
+  // Earlier A8 and KonturRemote logs: completed read, valid preset list.
+  for(String successful:new String[]{"KonturRemote-0.131-log.txt","KonturRemote-log.txt"}){
+   if(!ConnectionNotice.readComplete(true).equals("Настройки считаны. Можно менять звук."))throw new AssertionError(successful);
+   if(!ConnectionNotice.readComplete(false).contains("не считан"))throw new AssertionError("Partial read wording");
+  }
+  // December 18: 1.5.3, device replied but compatibility not confirmed.
+  String rejected=ConnectionNotice.readFailed("Устройство ответило, но совместимость не подтверждена. Ответ: [данные]","IOException",null);
+  if(!rejected.startsWith("Настройки недоступны:")||!rejected.contains("совместимость не подтверждена")||rejected.contains("Ответ:")||rejected.contains("[данные]"))throw new AssertionError(rejected);
+  // December 23: PA6 40020101_11, compatibility rejected before read.
+  String pa=PaCompatibilityNotice.forError("Обнаружен Kontur Audio PA6","40020101_11","Неизвестная конфигурация PA");
+  String shown=ConnectionNotice.readFailed("Неизвестная конфигурация PA","IOException",pa);
+  if(!shown.contains("40020101_11")||!shown.contains("запись не разрешена"))throw new AssertionError(shown);
+  // PA8: repeated missing meter readings are not zero, late confirmation must not change restored local UI state.
+  for(int n=0;n<19;n++)if(!MeterPresentation.label(MeterPresentation.key(Double.NaN,false),false,Locale.US).equals("Нет данных"))throw new AssertionError("Meter failure");
+  VolumeSession session=new VolumeSession();session.restore(new int[]{0,0});session.request(0,-4);VolumeSession.Ticket interrupted=session.begin(0,session.consume(0));session.cancel();
+  if(session.confirm(interrupted)||session.offset(0)!=0)throw new AssertionError("Interrupted display state");
+  if(!ConnectionNotice.readFailed(null,"IOException",null).contains("IOException"))throw new AssertionError("Missing detail");
+ }
+}

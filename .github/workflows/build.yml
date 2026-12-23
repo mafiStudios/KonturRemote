@@ -60,6 +60,8 @@ jobs:
           java -cp /tmp/kontur-tests local.kontur.remote.PaCompatibilityNoticeTest
           javac -encoding UTF-8 -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/MeterPresentation.java tests/MeterPresentationTest.java
           java -cp /tmp/kontur-tests local.kontur.remote.MeterPresentationTest
+          javac -encoding UTF-8 -cp /tmp/kontur-tests -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/ConnectionNotice.java tests/DiagnosticPresentationTest.java
+          java -cp /tmp/kontur-tests local.kontur.remote.DiagnosticPresentationTest
           javac -encoding UTF-8 -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/FavoritePresets.java tests/FavoritePresetsTest.java
           java -cp /tmp/kontur-tests local.kontur.remote.FavoritePresetsTest
           javac -encoding UTF-8 -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/VolumeLayout.java tests/VolumeLayoutTest.java

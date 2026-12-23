@@ -2238,7 +2238,7 @@ public class MainActivity extends Activity {
      writableLayout=allowWrites;settings=result;settingsAddress=target;settingsTarget=device;
      presetNames=presetResultNames;firmware=observed.firmware;deviceSerial=observed.serial;
      rememberDevice(false,deviceSerial,target);
-     status.setText(presetResult?"Настройки считаны. Можно менять звук.":"Каналы доступны. Список пресетов не считан.");
+     status.setText(ConnectionNotice.readComplete(presetResult));
      original.setEnabled(backupAvailable);setPresetControls(true);showConnectedVolume();showReconnectedChannels();offerLinkMigration();
     });
     line("========== ИТОГ: ЧТЕНИЕ НАСТРОЕК УСПЕШНО ==========");
@@ -2250,9 +2250,7 @@ public class MainActivity extends Activity {
     String compatibilityNotice=PaCompatibilityNotice.forError(detectedPa,detectedPaFirmware,e.getMessage());
     if(compatibilityNotice!=null)line(compatibilityNotice);
      runOnUiThread(()->{if(finishConnection(attempt)){
-      String detail=compatibilityNotice==null?e.getMessage():compatibilityNotice;
-      if(detail!=null&&detail.contains(" Ответ:"))detail=detail.substring(0,detail.indexOf(" Ответ:"));
-      status.setText(compatibilityNotice!=null?compatibilityNotice:"Настройки недоступны: "+(detail==null?e.getClass().getSimpleName():detail));allowSessionChoice();updateReconnect();
+      status.setText(ConnectionNotice.readFailed(e.getMessage(),e.getClass().getSimpleName(),compatibilityNotice));allowSessionChoice();updateReconnect();
      }});
    }
   });
