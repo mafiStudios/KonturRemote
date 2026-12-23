@@ -106,6 +106,24 @@ def check_mixer_input():
     assert find(field, 'content-desc').get('text') == '-1.37'
 
 
+def check_mixer_endpoint():
+    field='Вход 1 · уровень маршрута, дБ'
+    toggle='Вход 1 · включение маршрута'
+    if find(toggle,'content-desc').get('text')=='Выкл':
+        tap(toggle,'content-desc')
+        find('Изменения применены')
+    tap(field,'content-desc')
+    adb('shell','input','keyevent','KEYCODE_MOVE_END',*(['KEYCODE_DEL']*8))
+    adb('shell','input','text','-40')
+    adb('shell','input','keyevent','KEYCODE_ENTER')
+    find('Изменения применены')
+    assert find(toggle,'content-desc').get('text')=='Выкл'
+    assert find(field,'content-desc').get('text')=='—'
+    tap('Вход 1 · увеличить уровень маршрута','content-desc')
+    find('Изменения применены')
+    assert find(field,'content-desc').get('text')=='-39.00'
+
+
 def screenshot(directory, name):
     directory.mkdir(parents=True, exist_ok=True)
     (directory / (name + '.png')).write_bytes(adb('exec-out', 'screencap', '-p'))
@@ -182,6 +200,10 @@ def pa_screens(directory, size):
         tap('Выходы')
         find('Выход 1')
         screenshot(directory, f'{model}-{size}-outputs')
+        if size=='phone':
+            tap('Микшер')
+            check_mixer_endpoint()
+            tap('Назад','content-desc')
         tap('Настройка')
         find('Амплитудно-частотная характеристика', 'content-desc')
         screenshot(directory, f'{model}-{size}-settings')
@@ -234,6 +256,12 @@ def run(directory):
     find('Выходы сабвуфера', 'content-desc')
     screenshot(directory, 'C8-phone-remote')
     tap('Назад', 'content-desc')
+    tap('Настроить каналы  ›')
+    tap('Выходы')
+    tap('Микшер')
+    check_mixer_endpoint()
+    tap('Назад','content-desc')
+    tap('Назад','content-desc')
     tap('Выйти из демо')
     tap('Попробовать демо · без процессора')
     tap('A8')
@@ -402,16 +430,7 @@ def run(directory):
     assert find('Вход 1 · уровень маршрута, дБ', 'content-desc').get('text') == '-1.00'
     find('Изменения применены')
     screenshot(directory, '03-mixer-light')
-    tap('Вход 1 · уровень маршрута, дБ', 'content-desc')
-    adb('shell','input','keyevent','KEYCODE_MOVE_END',*(['KEYCODE_DEL']*8))
-    adb('shell','input','text','-40')
-    adb('shell','input','keyevent','KEYCODE_ENTER')
-    find('Изменения применены')
-    assert find('Вход 1 · включение маршрута','content-desc').get('text') == 'Выкл'
-    assert find('Вход 1 · уровень маршрута, дБ','content-desc').get('text') == '—'
-    tap('Вход 1 · увеличить уровень маршрута','content-desc')
-    find('Изменения применены')
-    assert find('Вход 1 · уровень маршрута, дБ','content-desc').get('text') == '-39.00'
+    check_mixer_endpoint()
     check_mixer_input()
 
     tap('Назад', 'content-desc')

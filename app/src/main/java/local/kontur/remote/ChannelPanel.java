@@ -961,7 +961,6 @@ final class ChannelPanel extends LinearLayout {
   if(levels.length!=inputCount){notice("Матрица этого выхода не распознана");return;}
   Numeric[] faders=new Numeric[inputCount];
   Button[] toggles=new Button[inputCount];
-  boolean a8Endpoint=!pa&&!c8;
   boolean[] enabled=new boolean[inputCount];
   String[] remembered=new String[inputCount];
   LinearLayout[] columns=wide?twoColumns(body):null;
@@ -1004,7 +1003,7 @@ final class ChannelPanel extends LinearLayout {
    }
    LinearLayout scale=row();scale.setPadding(dp(13),0,dp(13),0);card.addView(scale);
    for(int tick=(int)Protocol.MIXER_MIN_DB;tick<=0;tick+=10){
-    TextView mark=label(tick==Protocol.MIXER_MIN_DB&&a8Endpoint?"Выкл":Integer.toString(tick),10,colors.muted,false);
+    TextView mark=label(tick==Protocol.MIXER_MIN_DB?"Выкл":Integer.toString(tick),10,colors.muted,false);
     mark.setGravity(tick==Protocol.MIXER_MIN_DB?Gravity.START:tick==0?Gravity.END:Gravity.CENTER);
     scale.addView(mark,new LayoutParams(0,-2,tick==Protocol.MIXER_MIN_DB||tick==0?1:2));
    }
@@ -1027,7 +1026,7 @@ final class ChannelPanel extends LinearLayout {
      catch(IllegalArgumentException ignored){}
     }
     enabled[i]=!enabled[i];toggle.setText(enabled[i]?"Вкл":"Выкл");style(toggle,enabled[i]);
-    if(a8Endpoint&&enabled[i]&&parse(remembered[i])<=Protocol.MIXER_MIN_DB)remembered[i]=format(0,2);
+    if(enabled[i]&&parse(remembered[i])<=Protocol.MIXER_MIN_DB)remembered[i]=format(0,2);
     faders[i].setText(enabled[i]?remembered[i]:"—");
     changed();
    });
@@ -1043,9 +1042,10 @@ final class ChannelPanel extends LinearLayout {
    for(int i=0;i<desired.length;i++){
     if(!enabled[i])continue;
     double db=faders[i].value();
-    // A8 KADSP treats the bottom position as off. Use the existing off state
+    // A8, C8, PA6 and PA8 KADSP demo presets treat the bottom position as off.
+    // Use the existing off state
     // only after an explicit edit; never reinterpret an untouched route.
-    if(a8Endpoint&&faders[i].wasEdited()&&db<=Protocol.MIXER_MIN_DB){
+    if(faders[i].wasEdited()&&db<=Protocol.MIXER_MIN_DB){
      offAtMin[i]=true;continue;
     }
     desired[i]=actual[i]!=0&&db==round(Snapshot.db(actual[i]),0.01)?actual[i]:Snapshot.encode(round(db,0.01));
@@ -1571,7 +1571,7 @@ final class ChannelPanel extends LinearLayout {
    if(!editable())return;
    requestFocus();hideKeyboard();
    double current;
-   try{current=parse(field.getText().toString());}catch(IllegalArgumentException e){current=page==Page.MIXER&&!pa&&!c8?min:min-delta;}
+   try{current=parse(field.getText().toString());}catch(IllegalArgumentException e){current=page==Page.MIXER?min:min-delta;}
    field.setText(format(Math.max(min,Math.min(max,current+delta)),decimals));
   }
   double value(){
