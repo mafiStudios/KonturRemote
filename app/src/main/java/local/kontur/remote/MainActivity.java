@@ -2250,10 +2250,29 @@ public class MainActivity extends Activity {
     String compatibilityNotice=PaCompatibilityNotice.forError(detectedPa,detectedPaFirmware,e.getMessage());
     if(compatibilityNotice!=null)line(compatibilityNotice);
      runOnUiThread(()->{if(finishConnection(attempt)){
-      status.setText(ConnectionNotice.readFailed(e.getMessage(),e.getClass().getSimpleName(),compatibilityNotice));allowSessionChoice();updateReconnect();
+      status.setText(connectionFailureText(e,compatibilityNotice));allowSessionChoice();updateReconnect();
      }});
    }
   });
+ }
+
+ /** Read-only network state for error guidance. Never changes the selected network or VPN. */
+ private String connectionFailureText(Exception error,String compatibilityNotice){
+  boolean mobile=false,vpn=false;
+  if(compatibilityNotice==null){
+   try{
+    ConnectivityManager cm=(ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
+    if(cm!=null){
+     for(Network network:cm.getAllNetworks()){
+      NetworkCapabilities caps=cm.getNetworkCapabilities(network);
+      if(caps==null)continue;
+      if(caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))vpn=true;
+      else if(caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR))mobile=true;
+     }
+    }
+   }catch(RuntimeException unavailable){/* OS may restrict network visibility; retain original error. */}
+  }
+  return ConnectionNotice.readFailed(error.getMessage(),error.getClass().getSimpleName(),compatibilityNotice,mobile,vpn);
  }
 
  private boolean finishConnection(ConnectionAttempt attempt){

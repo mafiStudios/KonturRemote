@@ -22,5 +22,15 @@ public final class DiagnosticPresentationTest {
   VolumeSession session=new VolumeSession();session.restore(new int[]{0,0});session.request(0,-4);VolumeSession.Ticket interrupted=session.begin(0,session.consume(0));session.cancel();
   if(session.confirm(interrupted)||session.offset(0)!=0)throw new AssertionError("Interrupted display state");
   if(!ConnectionNotice.readFailed(null,"IOException",null).contains("IOException"))throw new AssertionError("Missing detail");
+  String detail="Тайм-аут соединения";
+  String both=ConnectionNotice.readFailed(detail,"IOException",null,true,true);
+  if(!both.contains(detail)||!both.contains("мобильные данные")||!both.contains("VPN"))throw new AssertionError(both);
+  String cellular=ConnectionNotice.readFailed(detail,"IOException",null,true,false);
+  if(!cellular.contains("мобильные данные")||cellular.contains("VPN"))throw new AssertionError(cellular);
+  String vpn=ConnectionNotice.readFailed(detail,"IOException",null,false,true);
+  if(!vpn.contains("VPN")||vpn.contains("мобильные данные"))throw new AssertionError(vpn);
+  if(!ConnectionNotice.readFailed(detail,"IOException",null,false,false).equals("Настройки недоступны: "+detail))throw new AssertionError("Unobserved network state");
+  if(!ConnectionNotice.readFailed("Неизвестная конфигурация PA","IOException",pa,true,true).equals(shown))throw new AssertionError("Compatibility must take precedence");
+  if(ConnectionNotice.readFailed("Совместимость не подтверждена","IOException",null,true,true).contains("мобильные данные"))throw new AssertionError("No misleading connection hint");
  }
 }

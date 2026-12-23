@@ -7,9 +7,18 @@ final class ConnectionNotice {
   return presetsAvailable?"Настройки считаны. Можно менять звук.":"Каналы доступны. Список пресетов не считан.";
  }
  static String readFailed(String detail,String fallback,String compatibilityNotice){
+  return readFailed(detail,fallback,compatibilityNotice,false,false);
+ }
+ static String readFailed(String detail,String fallback,String compatibilityNotice,boolean mobile,boolean vpn){
   if(compatibilityNotice!=null)return compatibilityNotice;
   if(detail!=null&&detail.contains(" Ответ:"))detail=detail.substring(0,detail.indexOf(" Ответ:"));
   if(detail==null||detail.trim().isEmpty())detail=fallback;
-  return "Настройки недоступны: "+(detail==null||detail.trim().isEmpty()?"без дополнительной информации":detail);
+  String result="Настройки недоступны: "+(detail==null||detail.trim().isEmpty()?"без дополнительной информации":detail);
+  String reason=detail==null?"":detail.toLowerCase(java.util.Locale.ROOT);
+  if(reason.contains("конфигурац")||reason.contains("совместим")||reason.contains("размер"))return result;
+  if(mobile&&vpn)return result+"\n\nПроверьте Wi-Fi процессора. Обнаружены мобильная сеть и VPN: попробуйте временно отключить мобильные данные и разрешить локальную сеть в VPN (или временно отключить VPN, если это допустимо).";
+  if(mobile)return result+"\n\nПроверьте Wi-Fi процессора. Обнаружена мобильная сеть: попробуйте временно отключить мобильные данные и подключиться снова.";
+  if(vpn)return result+"\n\nПроверьте Wi-Fi процессора и доступ к локальной сети в VPN. Если это допустимо, попробуйте временно отключить VPN и подключиться снова.";
+  return result;
  }
 }
