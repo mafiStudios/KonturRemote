@@ -131,3 +131,109 @@ jobs:
           name: KonturRemote-${{ steps.apk.outputs.version }}-APK
           path: app/build/outputs/apk/debug/KonturRemote-${{ steps.apk.outputs.version }}.apk
           if-no-files-found: error
+
+  android-compat:
+    if: github.ref == 'refs/heads/experimental/pa-stability-dev' && (github.event_name != 'workflow_dispatch' || !inputs.apk_only)
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 33]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: KonturRemote-DEV-PA-APK
+          path: candidate
+      - name: Test offline UI on Android API ${{ matrix.api }}
+        timeout-minutes: 20
+        env:
+          ANDROID_API: ${{ matrix.api }}
+        run: |
+          sdk_tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          image="system-images;android-$ANDROID_API;default;x86_64"
+          "$sdk_tools/sdkmanager" "platform-tools" "emulator" "build-tools;35.0.0" "$image"
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/kontur-android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          sudo chmod a+rw /dev/kvm
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs candidate/KonturRemote-DEV-PA.apk
+          printf 'no\n' | "$sdk_tools/avdmanager" create avd --force --name kontur-compat --package "$image" --device pixel_2 --path "$ANDROID_AVD_HOME/kontur-compat.avd"
+          "$ANDROID_HOME/emulator/emulator" -avd kontur-compat -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 2048 > "$RUNNER_TEMP/kontur-emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'adb emu kill || true' EXIT
+          timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do kill -0 "$1" || exit 1; sleep 2; done' _ "$emulator_pid" || { tail -100 "$RUNNER_TEMP/kontur-emulator.log"; exit 1; }
+          adb install candidate/KonturRemote-DEV-PA.apk
+          python3 tests/android-compat-smoke.py "$RUNNER_TEMP/kontur-compat-ui"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: DEV-PA-API-${{ matrix.api }}-screens
+          path: ${{ runner.temp }}/kontur-compat-ui
+          if-no-files-found: ignore
+
+  upgrade-audit:
+    if: github.ref == 'refs/heads/experimental/pa-stability-dev' && (github.event_name != 'workflow_dispatch' || !inputs.apk_only)
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: KonturRemote-DEV-PA-APK
+          path: candidate
+      - uses: actions/download-artifact@v4
+        with:
+          name: KonturRemote-1.6.5-APK
+          run-id: 51156567798
+          github-token: ${{ github.token }}
+          path: previous
+      - name: Require compatible signing certificates
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          old="previous/KonturRemote-1.6.5.apk"
+          new="candidate/KonturRemote-DEV-PA.apk"
+          "$signer" verify --print-certs "$old" > "$RUNNER_TEMP/old-cert.txt"
+          "$signer" verify --print-certs "$new" > "$RUNNER_TEMP/new-cert.txt"
+          grep 'certificate SHA-256 digest:' "$RUNNER_TEMP/old-cert.txt" | sort > "$RUNNER_TEMP/old-digest.txt"
+          grep 'certificate SHA-256 digest:' "$RUNNER_TEMP/new-cert.txt" | sort > "$RUNNER_TEMP/new-digest.txt"
+          cat "$RUNNER_TEMP/old-digest.txt" "$RUNNER_TEMP/new-digest.txt"
+          test -s "$RUNNER_TEMP/old-digest.txt" && test -s "$RUNNER_TEMP/new-digest.txt"
+          cmp -s "$RUNNER_TEMP/old-digest.txt" "$RUNNER_TEMP/new-digest.txt" || { echo '::error::Upgrade blocked: signing certificates differ. No APK update was attempted.'; exit 1; }
+          aapt="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          old_code="$("$aapt" dump badging "$old" | sed -n "s/^package:.*versionCode '\([^']*\)'.*/\1/p")"
+          new_code="$("$aapt" dump badging "$new" | sed -n "s/^package:.*versionCode '\([^']*\)'.*/\1/p")"
+          test -n "$old_code" && test -n "$new_code" && test "$new_code" -gt "$old_code"
+      - name: Test ordinary upgrade preserving local settings
+        timeout-minutes: 15
+        run: |
+          sdk_tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          image="system-images;android-33;default;x86_64"
+          "$sdk_tools/sdkmanager" "platform-tools" "emulator" "$image"
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/kontur-android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          sudo chmod a+rw /dev/kvm
+          printf 'no\n' | "$sdk_tools/avdmanager" create avd --force --name kontur-upgrade --package "$image" --device pixel_2 --path "$ANDROID_AVD_HOME/kontur-upgrade.avd"
+          "$ANDROID_HOME/emulator/emulator" -avd kontur-upgrade -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 2048 > "$RUNNER_TEMP/kontur-emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'adb emu kill || true' EXIT
+          timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do kill -0 "$1" || exit 1; sleep 2; done' _ "$emulator_pid" || { tail -100 "$RUNNER_TEMP/kontur-emulator.log"; exit 1; }
+          python3 tests/android-upgrade-smoke.py previous/KonturRemote-1.6.5.apk candidate/KonturRemote-DEV-PA.apk
