@@ -2146,7 +2146,7 @@ public class MainActivity extends Activity {
   deviceWorker.execute(()->{
    boolean presetsAvailable=false;
    String[] names=null;
-   String detectedPa=null;
+   String detectedPa=null, detectedPaFirmware="";
    try{
     if(connectingDevice!=attempt||closing)return;
     line("========== НОВОЕ ЧТЕНИЕ КОНТУР ==========");
@@ -2161,7 +2161,8 @@ public class MainActivity extends Activity {
     catch(Protocol.PaDetected pa){
      if(connectingDevice!=attempt||closing)return;
      detectedPa=pa.getMessage();
-     line(detectedPa+" · чтение настроек PA");
+     detectedPaFirmware=Protocol.firmwareVersion(pa.identity);
+     line(detectedPa+(detectedPaFirmware.isEmpty()?"":" · ПО "+detectedPaFirmware)+" · чтение настроек PA");
      Protocol.Connect paLink=device.connect(false);
      PaProtocol.State state=PaProtocol.download(paLink,pa.identity);
      runOnUiThread(()->{
@@ -2246,7 +2247,7 @@ public class MainActivity extends Activity {
     String message=e.getClass().getSimpleName()+": "+(e.getMessage()==null?"без дополнительной информации":e.getMessage());
     line("========== ИТОГ: НАСТРОЙКИ НЕДОСТУПНЫ ==========");
     line(message);
-    String compatibilityNotice=PaCompatibilityNotice.forError(detectedPa,e.getMessage());
+    String compatibilityNotice=PaCompatibilityNotice.forError(detectedPa,detectedPaFirmware,e.getMessage());
     if(compatibilityNotice!=null)line(compatibilityNotice);
      runOnUiThread(()->{if(finishConnection(attempt)){
       String detail=compatibilityNotice==null?e.getMessage():compatibilityNotice;
