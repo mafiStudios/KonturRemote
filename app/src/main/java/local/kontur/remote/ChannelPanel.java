@@ -1539,7 +1539,7 @@ final class ChannelPanel extends LinearLayout {
     if(!enter||event.getAction()==android.view.KeyEvent.ACTION_UP)finishInput();
     return true;
    });
-   double buttonStep=step;
+   double buttonStep=page==Page.MIXER?1:step;
    minus.setOnClickListener(v->bump(-buttonStep));plus.setOnClickListener(v->bump(buttonStep));allow(allowed);
   }
   void inlineSlider(int position,boolean compactField){

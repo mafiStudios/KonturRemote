@@ -395,11 +395,11 @@ def run(directory):
     find('Выкл')
     tap('Вход 1 · уменьшить уровень маршрута', 'content-desc')
     find('Изменения применены')
-    assert find('Вход 1 · уровень маршрута, дБ', 'content-desc').get('text') == '-0.25'
+    assert find('Вход 1 · уровень маршрута, дБ', 'content-desc').get('text') == '-1.00'
     tap('Вход 1 · включение маршрута', 'content-desc')
     find('Изменения применены')
     tap('Вход 1 · включение маршрута', 'content-desc')
-    assert find('Вход 1 · уровень маршрута, дБ', 'content-desc').get('text') == '-0.25'
+    assert find('Вход 1 · уровень маршрута, дБ', 'content-desc').get('text') == '-1.00'
     find('Изменения применены')
     screenshot(directory, '03-mixer-light')
     tap('Вход 1 · уровень маршрута, дБ', 'content-desc')
@@ -411,7 +411,7 @@ def run(directory):
     assert find('Вход 1 · уровень маршрута, дБ','content-desc').get('text') == '—'
     tap('Вход 1 · увеличить уровень маршрута','content-desc')
     find('Изменения применены')
-    assert find('Вход 1 · уровень маршрута, дБ','content-desc').get('text') == '-39.75'
+    assert find('Вход 1 · уровень маршрута, дБ','content-desc').get('text') == '-39.00'
     check_mixer_input()
 
     tap('Назад', 'content-desc')
