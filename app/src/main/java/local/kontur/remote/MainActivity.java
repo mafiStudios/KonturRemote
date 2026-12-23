@@ -205,14 +205,18 @@ public class MainActivity extends Activity {
   ScrollView scroll=new ScrollView(this);
   scroll.setBackgroundColor(colors.paper);
   scroll.setFillViewport(true);
-  scroll.setClipToPadding(false);
+  // Reserve the system bars in the scrolling viewport, not at the end of
+  // the scrolling content. Otherwise a partly visible home button can sit
+  // behind the tablet navigation controls (especially on Android 15).
+  scroll.setClipToPadding(true);
   scroll.addView(root);
   scroll.setOnApplyWindowInsetsListener((view,insets)->{
-   root.setPadding(dp(20)+insets.getSystemWindowInsetLeft(),dp(12)+insets.getSystemWindowInsetTop(),
-    dp(20)+insets.getSystemWindowInsetRight(),dp(20)+insets.getSystemWindowInsetBottom());
+   view.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),
+    insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());
    return insets;
   });
   setContentView(scroll);
+  scroll.requestApplyInsets();
 
   LinearLayout header=new LinearLayout(this);
   header.setGravity(Gravity.CENTER_VERTICAL);

@@ -190,7 +190,17 @@ def pa_screens(directory, size):
     for model in ('PA6', 'PA8'):
         tap('Попробовать демо · без процессора')
         tap(model)
-        tap('Пульт')
+        find('Демо-режим')
+        if size=='wide':
+            # Move the home row away from the tablet taskbar before tapping.
+            screenshot(directory, f'{model}-{size}-home')
+            home_scroll=next(n for n in hierarchy().iter('node') if n.get('class')=='android.widget.ScrollView' and rectangle(n))
+            x1,y1,x2,y2=rectangle(home_scroll)
+            x=x1+(x2-x1)//3
+            adb('shell','input','swipe',str(x),str(y1+(y2-y1)*2//3),str(x),str(y1+(y2-y1)//3),'400')
+            tap('Пульт',scroll=True)
+        else:
+            tap('Пульт')
         find('Общая громкость', 'content-desc')
         find('Выходы сабвуфера', 'content-desc')
         find('Глобальный Mute', 'content-desc')
