@@ -186,6 +186,43 @@ def check_interrupted_write():
     assert 'Прерванная запись C8' in report, report
 
 
+def check_wide_channel_layout():
+    graph=find('Амплитудно-частотная характеристика','content-desc')
+    initial=rectangle(graph)
+    gain=find('Усиление, дБ')
+    assert initial[2] <= rectangle(gain)[0], (initial,rectangle(gain))
+    find('Уровень сигнала')
+    scroll_to('Задержка, мс')
+    scroll_to('Добротность Q')
+    assert rectangle(find('Амплитудно-частотная характеристика','content-desc'))==initial
+
+
+def c8_wide_screens(directory):
+    tap('Попробовать демо · без процессора')
+    tap('C8')
+    find('Демо C8 · целевая ПО 20020301_17 (имитация)')
+    # Open a fully visible home control; the tablet nav bar remains outside the viewport.
+    tap('Настроить каналы  ›',scroll=True)
+    tap('Выходы')
+    tap('Настройка · Выход 1','content-desc')
+    check_wide_channel_layout()
+    screenshot(directory,'C8-wide-settings')
+    tap('Назад','content-desc')
+    tap('Микшер')
+    find('Вход 8 · регулятор уровня маршрута','content-desc')
+    screenshot(directory,'C8-wide-mixer')
+    tap('Назад','content-desc')
+    tap('Компрессор')
+    find('Кривая компрессии: вход и выход','content-desc')
+    for label in ('Порог, dBu','Степень сжатия','Плавно / резко','Время атаки, мс','Время удержания, мс','Время отпускания, мс'):
+        find(label,'content-desc')
+    screenshot(directory,'C8-wide-compressor')
+    tap('Назад','content-desc')
+    tap('Назад','content-desc')
+    tap('Выйти из демо',scroll=True)
+    find('Попробовать демо · без процессора')
+
+
 def pa_screens(directory, size):
     for model in ('PA6', 'PA8'):
         tap('Попробовать демо · без процессора')
@@ -216,6 +253,8 @@ def pa_screens(directory, size):
             tap('Назад','content-desc')
         tap('Настройка')
         find('Амплитудно-частотная характеристика', 'content-desc')
+        if size=='wide':
+            check_wide_channel_layout()
         screenshot(directory, f'{model}-{size}-settings')
         tap('Назад', 'content-desc')
         tap('Назад', 'content-desc')
@@ -572,6 +611,7 @@ def run(directory):
         tap('Назад', 'content-desc')
         tap('Выйти из демо')
         pa_screens(directory, 'wide')
+        c8_wide_screens(directory)
         tap('Попробовать демо · без процессора')
         tap('A8')
         find('Можно пробовать настройки и следить за уровнем тестового сигнала.')
