@@ -85,7 +85,7 @@ public final class ReportActivity extends Activity {
  private void showSetup(){
   LinearLayout layout=screen();
   TextView title=label(26);
-  title.setText("Диагностика Контур");
+  title.setText("Диагностика Контур 2.1");
   layout.addView(title);
   EditText address=new EditText(this);
   address.setSingleLine();
@@ -120,10 +120,27 @@ public final class ReportActivity extends Activity {
   showReport();
   worker.execute(()->{
    Capture capture=new Capture();
-   capture.collect(()->open(target));
+   try{
+    capture.collect(()->open(target));
+   }catch(RuntimeException unexpected){
+    capture.journal.append("Диагностика прервана внутренней ошибкой; полнота снимка не подтверждена.\n");
+    capture.journal.append("Тип ошибки: ").append(unexpected.getClass().getSimpleName()).append('\n');
+   }
    runOnUiThread(()->{
     if(disposed)return;
-    buildReport(address,capture,true);
+    try{
+     buildReport(address,capture,true);
+    }catch(RuntimeException reportError){
+     // Preserve the text journal even if formatting the full report fails.
+     archive=null;
+     archiveName=null;
+     lines.clear();
+     packedLines.clear();
+     lines.add("Не удалось сформировать полный отчёт. Доступен текстовый журнал.");
+     journalText=reportId+"\n"+capture.journal;
+     report=journalText;
+     for(String entry:journalText.split("\n"))lines.add(entry);
+    }
     render();
    });
   });
@@ -172,7 +189,10 @@ public final class ReportActivity extends Activity {
    File file=File.createTempFile("Kontur-",".zip",getCacheDir());
    try(FileOutputStream output=new FileOutputStream(file)){output.write(archive);}
    archiveName=file.getName();
-  }catch(IOException error){archiveName=null;}
+  }catch(IOException|RuntimeException error){
+   archiveName=null;
+   android.widget.Toast.makeText(this,archive==null?"Не удалось создать ZIP. Сохраните текстовый журнал.":"Не удалось создать файл для быстрого обмена. Сохраните ZIP вручную через Экспорт.",android.widget.Toast.LENGTH_LONG).show();
+  }
  }
 
  private boolean restoreReport(String address){
