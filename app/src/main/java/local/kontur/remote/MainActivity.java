@@ -903,7 +903,7 @@ public class MainActivity extends Activity {
     PaProtocol.State s=session.state;
     if(s.meters.length==0){updates.update(null);return;}
     if(session.live!=null){
-     if(!foreground||session.busy||session.uncertain){view.postDelayed(this,120);return;}
+     if(!foreground||!view.hasWindowFocus()||session.busy||session.uncertain){view.postDelayed(this,350);return;}
      deviceWorker.execute(()->{
       long start=android.os.SystemClock.elapsedRealtime();
       Protocol.MeterReading sample=null;
