@@ -1,0 +1,165 @@
+name: 1.6.6 PA8 network-state offline QA
+on:
+  push:
+    branches: ['experimental/1.6.6-network-ui-qa']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  notice-matrix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e72a6ac3f1ab2d7df325ed0a34b82ddc81b1da46
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Validate timeout presentation for all mobile and VPN states
+        run: |
+          cat > /tmp/NoticeMatrix.java <<'JAVA'
+          package local.kontur.remote;
+          public final class NoticeMatrix {
+            static void check(boolean value, String message) { if (!value) throw new AssertionError(message); }
+            public static void main(String[] args) {
+              String[] details = { "Тайм-аут", "Нет соединения", null, "" };
+              int count = 0;
+              for (boolean mobile : new boolean[]{false,true}) for (boolean vpn : new boolean[]{false,true}) {
+                for (String detail : details) {
+                  String msg = ConnectionNotice.readFailed(detail,"Связь недоступна",null,mobile,vpn);
+                  check(msg.startsWith("Настройки недоступны"),msg);
+                  check(msg.contains("VPN")==vpn,msg);
+                  check(msg.contains("мобильная сеть")==mobile,msg);
+                  check(!msg.contains("Можно менять звук"),msg);
+                  count++;
+                }
+                check(ConnectionNotice.readFailed("Несовместимая конфигурация","Ошибка",null,mobile,vpn)
+                    .equals("Настройки недоступны: Несовместимая конфигурация"),"Compatibility message obscured");
+                check(ConnectionNotice.readFailed("Тайм-аут","Ошибка","Несовместимо",mobile,vpn)
+                    .equals("Несовместимо"),"Compatibility override obscured");
+                count+=2;
+              }
+              check(ConnectionNotice.readComplete(true).equals("Настройки считаны. Можно менять звук."),"Read success");
+              check(ConnectionNotice.readComplete(false).equals("Каналы доступны. Список пресетов не считан."),"Partial preset state");
+              System.out.println("Connection presentation: "+(count+2)+" offline cases passed; VPN is synthetic");
+            }
+          }
+          JAVA
+          javac -encoding UTF-8 -d /tmp/notice app/src/main/java/local/kontur/remote/ConnectionNotice.java /tmp/NoticeMatrix.java
+          java -cp /tmp/notice local.kontur.remote.NoticeMatrix
+  pa8-demo-network-state:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [33, 35]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e72a6ac3f1ab2d7df325ed0a34b82ddc81b1da46
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: KonturRemote-1.6.6-APK
+          run-id: 51389868139
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Offline demo under emulated network transitions
+        timeout-minutes: 20
+        env:
+          ANDROID_API: ${{ matrix.api }}
+        run: |
+          sdk_tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          image="system-images;android-$ANDROID_API;default;x86_64"
+          "$sdk_tools/sdkmanager" "platform-tools" "emulator" "build-tools;35.0.0" "$image"
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/kontur-android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          sudo chmod a+rw /dev/kvm
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs candidate/KonturRemote-1.6.6.apk
+          printf 'no\n' | "$sdk_tools/avdmanager" create avd --force --name kontur-netui --package "$image" --device pixel_2 --path "$ANDROID_AVD_HOME/kontur-netui.avd"
+          "$ANDROID_HOME/emulator/emulator" -avd kontur-netui -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 2048 > "$RUNNER_TEMP/kontur-emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'adb emu kill || true' EXIT
+          timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do kill -0 "$1" || exit 1; sleep 2; done' _ "$emulator_pid" || { tail -100 "$RUNNER_TEMP/kontur-emulator.log"; exit 1; }
+          timeout 120 adb install --no-streaming candidate/KonturRemote-1.6.6.apk
+          cat > /tmp/pa8-netui.py <<'PY'
+          import importlib.util
+          import os
+          import time
+          from pathlib import Path
+          spec=importlib.util.spec_from_file_location('offline_smoke',Path('tests/android-smoke.py'))
+          smoke=importlib.util.module_from_spec(spec); spec.loader.exec_module(smoke)
+          adb=smoke.adb
+          out=Path(os.environ['RUNNER_TEMP'])/'pa8-net-ui'; out.mkdir(exist_ok=True)
+          def expect_volume(expected):
+              end=time.monotonic()+15
+              while time.monotonic()<end:
+                  if any(n.get('text','').replace(',', '.')==expected for n in smoke.hierarchy().iter('node')):
+                      return
+                  time.sleep(.25)
+              raise AssertionError('Master volume reading not retained: '+expected)
+          def switch(wifi, mobile, speed='full', delay='none'):
+              adb('shell','svc','wifi','enable' if wifi else 'disable')
+              adb('shell','svc','data','enable' if mobile else 'disable')
+              for args in [('network','speed',speed),('network','delay',delay)]:
+                  answer=adb('emu',*args).decode().strip()
+                  if 'OK' not in answer: raise RuntimeError('Emulator configuration failed: '+answer)
+              time.sleep(2)
+              states=[adb('shell','settings','get','global',key).decode().strip() for key in ('wifi_on','mobile_data')]
+              print('Requested radio state:',wifi,mobile,'observed settings:',states,'emulator speed/delay:',speed,delay,flush=True)
+              print(adb('emu','network','status').decode().strip(),flush=True)
+              wanted=['1' if wifi else '0','1' if mobile else '0']
+              if states != wanted: raise RuntimeError('Emulator radio configuration not confirmed: '+str(states))
+          def roundtrip(label,wifi,mobile,speed='full',delay='none'):
+              switch(wifi,mobile,speed,delay)
+              expect_volume('+0.00 дБ')
+              assert smoke.find('Общая громкость','content-desc').get('enabled')=='true'
+              smoke.tap('Убавить · Общая громкость','content-desc')
+              expect_volume('-1.00 дБ')
+              smoke.tap('Назад','content-desc')
+              smoke.tap('Пульт',scroll=True)
+              expect_volume('-1.00 дБ')
+              smoke.tap('Прибавить · Общая громкость','content-desc')
+              expect_volume('+0.00 дБ')
+              smoke.screenshot(out,label)
+              print('PASS offline PA8 UI:',label,flush=True)
+          try:
+              adb('shell','wm','size','864x1728')
+              adb('shell','wm','density','384')
+              adb('shell','wm','dismiss-keyguard',check=False)
+              adb('shell','am','start','-W','-n','local.kontur.remote/.MainActivity')
+              smoke.find('Подключи Контур')
+              smoke.tap('Попробовать демо · без процессора')
+              smoke.tap('PA8')
+              smoke.find('Демо-режим')
+              smoke.tap('Пульт',scroll=True)
+              smoke.find('Общая громкость','content-desc')
+              roundtrip('wifi-only',True,False)
+              roundtrip('wifi-and-mobile',True,True)
+              roundtrip('mobile-full-speed',False,True)
+              roundtrip('mobile-slow-high-latency',False,True,'gprs','gprs')
+              roundtrip('all-radios-off',False,False)
+              roundtrip('restored-wifi-and-mobile',True,True)
+              switch(False,False)
+              switch(True,False)
+              roundtrip('rapid-switch-restored',True,True)
+              print('PA8 OFFLINE UI: seven state-change scenarios; no DSP, no live writes',flush=True)
+          except Exception:
+              smoke.screenshot(out,'failure')
+              (out/'crash.txt').write_bytes(adb('logcat','-d','-b','crash',check=False))
+              raise
+          PY
+          python3 /tmp/pa8-netui.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: PA8-network-ui-API-${{ matrix.api }}
+          path: ${{ runner.temp }}/pa8-net-ui
+          if-no-files-found: ignore
