@@ -897,6 +897,7 @@ public class MainActivity extends Activity {
   if(session.live!=null&&screen!=paScreen)screen.setOnDismissListener(dialog->session.release());
   view.post(new Runnable(){
    long interval=350;
+   final MeterUiRetry retry=new MeterUiRetry();
    public void run(){
     if(!screen.isShowing()||session!=pa||closing)return;
     PaProtocol.State s=session.state;
@@ -906,7 +907,7 @@ public class MainActivity extends Activity {
      deviceWorker.execute(()->{
       long start=android.os.SystemClock.elapsedRealtime();
       Protocol.MeterReading sample=null;
-      boolean skipped=session.busy||closing;
+      boolean skipped=session.busy||session.uncertain||closing||!foreground||session!=pa||session.state!=s||session.live==null;
       if(!skipped)try{
        byte[] meters=session.live.poll(s);
        sample=new Protocol.MeterReading(14+s.outputs);
@@ -919,8 +920,11 @@ public class MainActivity extends Activity {
       view.post(()->{
        if(!screen.isShowing()||session!=pa||closing)return;
        if(!session.busy&&!skipped&&session.state==s)updates.update(result);
-       interval=result==null?700:meterInterval(interval,elapsed);
-       view.postDelayed(this,result==null?interval:Math.max(0,interval-elapsed));
+       if(skipped){view.postDelayed(this,retry.skippedDelay());return;}
+       if(result==null){interval=700;view.postDelayed(this,retry.failedDelay());return;}
+       retry.succeeded();
+       interval=meterInterval(interval,elapsed);
+       view.postDelayed(this,Math.max(0,interval-elapsed));
       });
      });
      return;
