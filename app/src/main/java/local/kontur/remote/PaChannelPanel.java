@@ -15,7 +15,7 @@ import static local.kontur.remote.FriendlyUi.*;
 
 /** A verified device is controlled directly. Unknown address maps are read-only. */
 final class PaChannelPanel {
-    PaProtocol.State state;
+    volatile PaProtocol.State state;
     private final Protocol.Connect link;
     interface Export { void save(byte[] asw); }
     private final Export export;
@@ -23,7 +23,8 @@ final class PaChannelPanel {
     private final boolean bench;
     private final boolean direct,compatible;
     volatile boolean busy;
-    boolean dirty,uncertain;
+    boolean dirty;
+    volatile boolean uncertain;
     final PaProtocol.Live live;
     private final Protocol.Log log;
     void release(){if(live!=null)worker.execute(live::close);}
@@ -107,17 +108,17 @@ final class PaChannelPanel {
                 if(direct)Protocol.log(log,"PA: очередь "+(System.nanoTime()-queued)/1000000+" мс");
                 PaProtocol.State result=op.run();
                 post(()->{
-                    busy=false;
                     state=result;
                     dirty=changed;
+                    busy=false;
                     if(panel!=null)try{panel.paResult(state);}catch(IOException e){panel.showFailure(e.getMessage());}
                     render();
                     if(success!=null)note(success);
                 });
             }catch(IOException|RuntimeException error){
                 post(()->{
-                    busy=false;
                     if(direct)uncertain=true;
+                    busy=false;
                     if(panel!=null)panel.showFailure(error.getMessage());
                     render();
                     note(uncertain?"Запись не подтверждена. Подключитесь снова. "+error.getMessage():error.getMessage());
