@@ -1,0 +1,27 @@
+name: PA meter UI recovery validation
+on:
+  push:
+    branches: ['experimental/pa-meter-recovery-ui']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Validate pure meter UI retry state
+        run: |
+          javac -encoding UTF-8 -d /tmp/meter-ui app/src/main/java/local/kontur/remote/MeterUiRetry.java tests/MeterUiRetryTest.java
+          java -cp /tmp/meter-ui local.kontur.remote.MeterUiRetryTest
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Install Android SDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+      - name: Compile app Java without assembling or releasing APK
+        run: gradle --no-daemon :app:compileDebugJavaWithJavac
