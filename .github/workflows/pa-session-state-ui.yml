@@ -1,0 +1,34 @@
+name: PA UI state publication check
+on:
+  push:
+    branches: ['experimental/pa-session-state-ui']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Check publication order and visibility
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path('app/src/main/java/local/kontur/remote/PaChannelPanel.java').read_text(encoding='utf-8')
+          assert 'volatile PaProtocol.State state;' in s
+          assert 'volatile boolean uncertain;' in s
+          assert 'state=result;\n                    dirty=changed;\n                    busy=false;' in s
+          assert 'if(direct)uncertain=true;\n                    busy=false;' in s
+          print('PA UI state: 4 structural consistency checks passed')
+          PY
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Install Android SDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+      - name: Compile app Java only
+        run: gradle --no-daemon :app:compileDebugJavaWithJavac
