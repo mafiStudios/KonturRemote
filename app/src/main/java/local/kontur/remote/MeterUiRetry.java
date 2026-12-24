@@ -1,13 +1,13 @@
 package local.kontur.remote;
 
-/** Backoff for optional meter presentation refresh. Does not govern connection or writes. */
+/** Retry state for optional meter presentation; connection and write decisions stay elsewhere. */
 final class MeterUiRetry {
- private static final long[] FAIL_DELAYS_MS={2000,4000,8000,15000};
+ static final long PAUSED=-1;
+ private static final long[] FAIL_DELAYS_MS={2000,4000,8000};
  private int failureStreak;
  long failedDelay(){
-  int index=Math.min(failureStreak,FAIL_DELAYS_MS.length-1);
-  if(failureStreak<FAIL_DELAYS_MS.length)failureStreak++;
-  return FAIL_DELAYS_MS[index];
+  if(failureStreak>=FAIL_DELAYS_MS.length)return PAUSED;
+  return FAIL_DELAYS_MS[failureStreak++];
  }
  long skippedDelay(){return 350;}
  void succeeded(){failureStreak=0;}
