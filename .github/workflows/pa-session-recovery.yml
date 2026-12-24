@@ -1,0 +1,40 @@
+name: PA optional display recovery check
+on:
+  push:
+    branches: ['experimental/pa-session-recovery']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Validate pure meter UI retry and pause state
+        run: |
+          javac -encoding UTF-8 -d /tmp/meter-ui app/src/main/java/local/kontur/remote/MeterUiRetry.java tests/MeterUiRetryTest.java
+          java -cp /tmp/meter-ui local.kontur.remote.MeterUiRetryTest
+      - name: Verify UI pause wiring and state ordering
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path('app/src/main/java/local/kontur/remote/MainActivity.java').read_text(encoding='utf-8')
+          p=Path('app/src/main/java/local/kontur/remote/PaChannelPanel.java').read_text(encoding='utf-8')
+          assert 'if(delay==MeterUiRetry.PAUSED)' in s
+          assert 'автообновление приостановлено после повторных ошибок; откройте экран снова.' in s
+          assert 'volatile PaProtocol.State state;' in p and 'volatile boolean uncertain;' in p
+          assert 'state=result;\n                    dirty=changed;\n                    busy=false;' in p
+          assert 'if(direct)uncertain=true;\n                    busy=false;' in p
+          print('PA UI recovery: five structural checks passed')
+          PY
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Install Android SDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+      - name: Compile app Java only
+        run: gradle --no-daemon :app:compileDebugJavaWithJavac
