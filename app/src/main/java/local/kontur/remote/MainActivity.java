@@ -921,7 +921,12 @@ public class MainActivity extends Activity {
        if(!screen.isShowing()||session!=pa||closing)return;
        if(!session.busy&&!skipped&&session.state==s)updates.update(result);
        if(skipped){view.postDelayed(this,retry.skippedDelay());return;}
-       if(result==null){interval=700;view.postDelayed(this,retry.failedDelay());return;}
+       if(result==null){
+        interval=700;
+        long delay=retry.failedDelay();
+        if(delay==MeterUiRetry.PAUSED){line("Индикаторы PA: автообновление приостановлено после повторных ошибок; откройте экран снова.");return;}
+        view.postDelayed(this,delay);return;
+       }
        retry.succeeded();
        interval=meterInterval(interval,elapsed);
        view.postDelayed(this,Math.max(0,interval-elapsed));
