@@ -41,8 +41,9 @@ jobs:
           javac -encoding UTF-8 -cp /tmp/kontur-tests -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/DemoDevice.java tests/DemoDeviceTest.java
           javac -encoding UTF-8 -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/ChannelLinks.java tests/ChannelLinksTest.java
           java -cp /tmp/kontur-tests local.kontur.remote.ChannelLinksTest
-          javac -encoding UTF-8 -cp /tmp/kontur-tests -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/PaDemoDevice.java tests/DemoProfilesTest.java
+          javac -encoding UTF-8 -cp /tmp/kontur-tests -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/PaDemoDevice.java tests/DemoProfilesTest.java tests/PaAdaptiveTest.java
           java -cp /tmp/kontur-tests local.kontur.remote.DemoProfilesTest
+          java -cp /tmp/kontur-tests local.kontur.remote.PaAdaptiveTest
           javac -encoding UTF-8 -cp /tmp/kontur-tests -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/LocalRules.java tests/LocalRulesTest.java
           java -cp /tmp/kontur-tests local.kontur.remote.LocalRulesTest
           javac -encoding UTF-8 -d /tmp/kontur-tests app/src/main/java/local/kontur/remote/VolumeHistory.java tests/VolumeHistoryTest.java

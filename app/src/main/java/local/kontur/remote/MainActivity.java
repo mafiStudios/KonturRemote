@@ -389,7 +389,7 @@ public class MainActivity extends Activity {
   demoMode.setText(preview?"Выйти из демо":"Попробовать демо · без процессора");
   if(pa!=null){
    int slot=pa.state.settings[0]&255;
-   activePreset.setText(slot>=1&&slot<=10?"Пресет "+slot+" · "+pa.state.names[slot-1]:"Активные настройки");
+   activePreset.setText(slot>=1&&slot<=pa.state.names.length?"Пресет "+slot+" · "+pa.state.names[slot-1]:"Активные настройки");
   }else if(ready){
    int slot=Protocol.activeSlot(settings);
    String name=slot>=1&&presetNames!=null&&slot<=presetNames.length?presetNames[slot-1]:
@@ -844,10 +844,10 @@ public class MainActivity extends Activity {
  }
 
  private PaChannelPanel pa;
- private void enterPa(PaProtocol.State state,Protocol.Connect link,PaDemoDevice local){
+ private void enterPa(PaProtocol.State state,Protocol.Connect link,Protocol.Connect liveLink,PaDemoDevice local){
   settings=null;settingsTarget=null;c8Connected=false;c8Target=null;demo=null;presetNames=null;
   mixerMemory.clear();
-  pa=new PaChannelPanel(this,state,local,this::refreshPa,link,deviceWorker,this::exportPa,this::line);
+  pa=new PaChannelPanel(this,state,local,this::refreshPa,link,liveLink,deviceWorker,this::exportPa,this::line);
   refreshPa();
  }
  private void refreshPa(){
@@ -901,7 +901,7 @@ public class MainActivity extends Activity {
    public void run(){
     if(!screen.isShowing()||session!=pa||closing)return;
     PaProtocol.State s=session.state;
-    if(s.meters.length==0){updates.update(null);return;}
+    if(s.meters.length==0&&session.live==null){updates.update(null);return;}
     if(session.live!=null){
      if(!foreground||!view.hasWindowFocus()||session.busy||session.uncertain){view.postDelayed(this,350);return;}
      deviceWorker.execute(()->{
@@ -910,6 +910,7 @@ public class MainActivity extends Activity {
       boolean skipped=session.busy||session.uncertain||closing||!foreground||session!=pa||session.state!=s||session.live==null;
       if(!skipped)try{
        byte[] meters=session.live.poll(s);
+       if(meters.length==0)throw new IOException("Нет доступных показаний PA");
        sample=new Protocol.MeterReading(14+s.outputs);
        java.nio.ByteBuffer data=java.nio.ByteBuffer.wrap(meters);
        for(int i=0;i<sample.levels.length;i++)
@@ -1579,17 +1580,28 @@ public class MainActivity extends Activity {
   String scope=currentPA!=null?(currentPA.demo()?"demo-":"")+paBefore.model+"-"+paBefore.serial:
    demo!=null?(c8Connected?"demo-c8":"demo-a8"):(c8Connected?"C8-":"A8-")+(deviceSerial==0?"session-"+System.identityHashCode(target):Long.toString(deviceSerial));
   SharedPreferences prefs=getSharedPreferences("favorite-presets",MODE_PRIVATE);
-  int mask=FavoritePresets.valid(prefs.getInt(scope,0),names.length);
-  java.util.List<Integer> choices=FavoritePresets.slots(mask,names.length);
+  java.util.BitSet favorites=new java.util.BitSet();
+  java.util.Set<String> saved=prefs.getStringSet(scope+"-slots",null);
+  if(saved==null)favorites=java.util.BitSet.valueOf(new long[]{FavoritePresets.valid(prefs.getInt(scope,0),names.length)});
+  else for(int i=0;i<names.length;i++)if(saved.contains(Integer.toString(i+1)))favorites.set(i);
+  java.util.List<Integer> choices=new java.util.ArrayList<>();
+  for(int i=0;i<names.length;i++)if(favorites.isEmpty()||favorites.get(i))choices.add(i+1);
+  final java.util.BitSet selectedSlots=favorites;
   String[] labels=new String[choices.size()+2];
   for(int n=0;n<choices.size();n++){int slot=choices.get(n);labels[n]=slot+" · "+names[slot-1]+(slot==active?" ✓":"");}
   labels[choices.size()]="Настроить избранное…";labels[choices.size()+1]="Все пресеты…";
-  new android.app.AlertDialog.Builder(this).setTitle(mask==0?"Быстрые пресеты":"Избранные пресеты").setItems(labels,(d,n)->{
+  new android.app.AlertDialog.Builder(this).setTitle(selectedSlots.isEmpty()?"Быстрые пресеты":"Избранные пресеты").setItems(labels,(d,n)->{
    if(n==choices.size()){
     String[] titles=new String[names.length];boolean[] checked=new boolean[names.length];
-    for(int i=0;i<names.length;i++){titles[i]=(i+1)+" · "+names[i];checked[i]=(mask&(1<<i))!=0;}
+    for(int i=0;i<names.length;i++){titles[i]=(i+1)+" · "+names[i];checked[i]=selectedSlots.get(i);}
     new android.app.AlertDialog.Builder(this).setTitle("Избранное на этом телефоне").setMultiChoiceItems(titles,checked,(dialog,i,value)->checked[i]=value)
-     .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",(dialog,i)->{int selected=0;for(int j=0;j<checked.length;j++)if(checked[j])selected|=1<<j;prefs.edit().putInt(scope,selected).apply();if(screen.isShowing())showQuickPresets(screen);}).show();return;
+     .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",(dialog,i)->{java.util.Set<String> selected=new java.util.HashSet<>();
+      for(int j=0;j<checked.length;j++)if(checked[j])selected.add(Integer.toString(j+1));
+      if(checked.length<=10){
+       int bits=0;
+       for(int j=0;j<checked.length;j++)if(checked[j])bits|=1<<j;
+       prefs.edit().putInt(scope,bits).remove(scope+"-slots").apply();
+      }else prefs.edit().putStringSet(scope+"-slots",selected).apply();if(screen.isShowing())showQuickPresets(screen);}).show();return;
    }
    if(n==choices.size()+1){screen.dismiss();showPresets();return;}
    int slot=choices.get(n);if(slot==active)return;
@@ -2065,7 +2077,7 @@ public class MainActivity extends Activity {
    if(model>=2){
     PaDemoDevice local=new PaDemoDevice(getAssets().open(model==2?"demo/pa6.bin":"demo/pa8.bin"));
     deviceWorker.execute(this::closeLive);
-    enterPa(local.state(),null,local);return;
+    enterPa(local.state(),null,null,local);return;
    }
    if(model==1)try(java.io.InputStream data=getAssets().open("demo/c8-addresses.txt")){demo=new DemoDevice(data);}
    else demo=new DemoDevice();
@@ -2172,19 +2184,19 @@ public class MainActivity extends Activity {
      if(connectingDevice!=attempt||closing)return;
      detectedPa=pa.getMessage();
      detectedPaFirmware=Protocol.firmwareVersion(pa.identity);
-     line(detectedPa+(detectedPaFirmware.isEmpty()?"":" · ПО "+detectedPaFirmware)+" · чтение настроек PA");
+     line(detectedPa+" · чтение настроек PA");
      Protocol.Connect paLink=device.connect(false);
-     line(detectedPa+" · ПО "+detectedPaFirmware+" · ревизия "+(pa.identity[95]&255));
-     PaProtocol.State state=PaProtocol.download(paLink,pa.identity);
+     line(PaProtocol.describe(pa.identity));
+     PaProtocol.State state=PaProtocol.download(paLink,pa.identity,this::line);
      line("PA: настройки "+state.settings.length+" байт, уровни "+state.meters.length+
        " байт, карта адресов "+(PaProtocol.canControl(state)?"подтверждена":"не подтверждена"));
-     if(state.meters.length==0)line("Неизвестный формат индикаторов PA, показания недоступны");
+     if(state.meters.length==0)line("Показания индикаторов PA пока недоступны");
      runOnUiThread(()->{
       if(!finishConnection(attempt))return;
       if(reconnectDialog!=null)reconnectDialog.dismiss();
       status.setText(state.model+" · "+state.firmware+" · Снимок прочитан");
       allowSessionChoice();updateReconnect();
-      enterPa(state,paLink,null);
+      enterPa(state,paLink,()->device.connect(true).open(),null);
      });
      return;
     }

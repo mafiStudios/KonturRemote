@@ -50,7 +50,7 @@ final class PaChannelPanel {
             }).setNegativeButton("Отмена",null).show();
     }
     PaChannelPanel(android.app.Activity context, PaProtocol.State state, PaDemoDevice demo, Runnable update,
-                   Protocol.Connect link, Executor worker, Export export, Protocol.Log log) {
+                   Protocol.Connect link, Protocol.Connect liveLink, Executor worker, Export export, Protocol.Log log) {
         this.context=context;this.demo=demo;this.update=update;
         this.state = state;
         this.link = link;
@@ -60,7 +60,7 @@ final class PaChannelPanel {
         this.compatible = PaProtocol.canControl(state);
         this.direct = compatible&&!bench;
         this.log=log;
-        live=direct?new PaProtocol.Live(link,log):null;
+        live=direct?new PaProtocol.Live(liveLink,log):null;
 
     }
     void write(ChannelPanel panel,byte[] before,ChannelPanel.Operation ignored,ChannelPanel.FastEdit fast){
@@ -116,10 +116,11 @@ final class PaChannelPanel {
                     if(success!=null)note(success);
                 });
             }catch(IOException|RuntimeException error){
+                if(direct)Protocol.log(log,(error instanceof PaProtocol.NotSent?"PA, до отправки: ":"PA, результат не подтверждён: ")+error.getMessage());
                 post(()->{
-                    if(direct)uncertain=true;
+                    if(direct && !(error instanceof PaProtocol.NotSent))uncertain=true;
                     busy=false;
-                    if(panel!=null)panel.showFailure(error.getMessage());
+                    if(panel!=null){if(error instanceof PaProtocol.NotSent)panel.showNotSent(error.getMessage());else panel.showFailure(error.getMessage());}
                     render();
                     note(uncertain?"Запись не подтверждена. Подключитесь снова. "+error.getMessage():error.getMessage());
                 });
@@ -230,30 +231,32 @@ final class PaChannelPanel {
     private void slots(boolean save){
         if(busy)return;
         if(direct&&!save){
-            String[] deviceNames=new String[11];
-            deviceNames[10]="Применить пресет с телефона…";
-            for(int i=0;i<10;i++)deviceNames[i]=(i+1)+" · "+state.names[i]+(state.settings[0]==i+1?"  ✓":"");
+            int count=state.names.length;
+            String[] deviceNames=new String[count+1];
+            deviceNames[count]="Применить пресет с телефона…";
+            for(int i=0;i<count;i++)deviceNames[i]=(i+1)+" · "+state.names[i]+((state.settings[0]&255)==i+1?"  ✓":"");
             popup=new AlertDialog.Builder(getContext()).setTitle("Пресеты DSP")
                 .setItems(deviceNames,(dialog,n)->{
-                    if(n==10){recallLocal();return;}
-                    if(state.settings[0]==n+1)return;
+                    if(n==count){recallLocal();return;}
+                    if((state.settings[0]&255)==n+1)return;
                     PaProtocol.State before=state;
                     confirm("Переключить DSP на пресет "+(n+1)+"? Несохранённые изменения могут быть потеряны.",
                         ()->execute(()->{live.close();return PaProtocol.switchSlot(link,before,n+1,()->detached);},false,"Пресет DSP проверен"));
                 }).setNegativeButton("Отмена",null).show();
             return;
         }
-        String[] names=new String[save?11:10];
-        if(save)names[10]="Экспорт файла ASW…";
-        for(int i=0;i<10;i++){
+        int count=bench?state.names.length:10;
+        String[] names=new String[count+(save?1:0)];
+        if(save)names[count]="Экспорт файла ASW…";
+        for(int i=0;i<count;i++){
             int slot=i+1;
             String name=bench?state.names[i]:storage().getString(key(slot)+"-name","");
-            names[i]=slot+" · "+(name.isEmpty()?"Пусто":name)+(bench && state.settings[0]==slot?"  ✓":"");
+            names[i]=slot+" · "+(name.isEmpty()?"Пусто":name)+(bench && (state.settings[0]&255)==slot?"  ✓":"");
         }
         popup=new AlertDialog.Builder(getContext()).setTitle((save?"Сохранить":"Открыть")+
             (demo()?" · Демо":bench?" · Имитатор":" · На телефоне")).setItems(names,(dialog,n)->{
                 int slot=n+1;
-                if(slot==11){
+                if(slot==count+1){
                     LinearLayout f=form();
                     EditText name=field(f,"Название пресета",PaProtocol.name(state.settings,2),false);
                     ask("Экспорт ASW",f,"Выбрать файл",()->export.save(new PaEditor(state).asw(name.getText().toString())));
@@ -267,7 +270,7 @@ final class PaChannelPanel {
 
     boolean canSwitchRemotePreset(){return writable()&&(direct||bench)&&!busy;}
     void switchRemotePreset(int slot){
-        if(!canSwitchRemotePreset()||slot<1||slot>10||state.settings[0]==slot)return;
+        if(!canSwitchRemotePreset()||slot<1||slot>state.names.length||(state.settings[0]&255)==slot)return;
         if(direct){PaProtocol.State before=state;execute(()->{live.close();return PaProtocol.switchSlot(link,before,slot,()->detached);},false,"Пресет DSP проверен");}
         else load(slot);
     }
@@ -280,7 +283,7 @@ final class PaChannelPanel {
     }
 
     private void saveSlot(int slot){
-        if(bench&&!demo() && (slot==1 || slot==state.settings[0])){note("Выберите неактивный слот 2–10");return;}
+        if(bench&&!demo() && (slot==1 || slot==(state.settings[0]&255))){note("Выберите неактивный слот 2–10");return;}
         PaProtocol.State before=state;
         PaEditor editor=new PaEditor(before);
         LinearLayout f=form();

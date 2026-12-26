@@ -1650,10 +1650,11 @@ final class ChannelPanel extends LinearLayout {
 
  void showReconnecting(){showFeedback("Восстанавливаю связь…");}
 
- void showWriteRejected(){
+ void showWriteRejected(){showNotSent("Команда не отправлена · обнови соединение");}
+ void showNotSent(String message){
   busy=false;volumeConfirmed=null;volumeTicket=null;gainWrite=false;cancelVolume();
   if(page==Page.CHANNELS)updateChannelRows();else render(scroll.getScrollY());
-  showFeedback("Команда не отправлена · обнови соединение");
+  showFeedback(message);
  }
 
  void showResult(byte[] actual,boolean verified)throws IOException{

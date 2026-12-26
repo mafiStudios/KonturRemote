@@ -56,7 +56,7 @@ public final class DemoProfilesTest {
     try{new PaProtocol.State(id,p.settings,p.slots,meters);throw new AssertionError("Wrong revision");}
     catch(IOException expected){}
    }
-   if(PaProtocol.knownLevels(p.outputs,m==6?133:123))throw new AssertionError("Wrong levels");
+   if(PaProtocol.knownLevels(p.outputs,4*(14+p.outputs)+1))throw new AssertionError("Short levels");
    byte[] changed=p.settings.clone();
    changed[p.gainTag(14)+4]^=1;
    PaProtocol.State other=new PaProtocol.State(p.identity,changed,p.slots,p.meters);

@@ -1,0 +1,93 @@
+name: Build 1.6.7 test APK
+on:
+  push:
+    branches: ['experimental/pa-adaptive']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Check PA transfer, recovery and map validation
+        run: |
+          src=app/src/main/java/local/kontur/remote
+          javac -encoding UTF-8 -d /tmp/pa "$src"/{Protocol,Backup,Snapshot,PaEditor,PaProtocol,PeqPreview,OutputControl,WritePreview,Ipv4Address,PresetArchive,PaDemoDevice,ChannelLinks,DemoDevice}.java tests/{DemoProfilesTest,PaAdaptiveTest}.java
+          java -cp /tmp/pa local.kontur.remote.DemoProfilesTest
+          java -cp /tmp/pa local.kontur.remote.PaAdaptiveTest
+      - name: Validate pure meter UI retry state
+        run: |
+          javac -encoding UTF-8 -d /tmp/meter-ui app/src/main/java/local/kontur/remote/MeterUiRetry.java tests/MeterUiRetryTest.java
+          java -cp /tmp/meter-ui local.kontur.remote.MeterUiRetryTest
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Install Android SDK
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"'
+      - name: Assemble test APK
+        run: gradle --no-daemon :app:assembleDebug
+      - name: Verify package metadata and public signature
+        run: |
+          mkdir -p test-output
+          cp app/build/outputs/apk/debug/app-debug.apk test-output/KonturRemote-1.6.7.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs test-output/KonturRemote-1.6.7.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging test-output/KonturRemote-1.6.7.apk | head -1
+          cat > test-output/README.md <<'TXT'
+          Kontur Remote 1.6.7
+          Изменён обмен с PA6 и PA8, включая индикаторы, подтверждение кроссоверов и восстановление соединения.
+          Проверяйте результат на DSP. При потере подтверждения приложение не повторяет запись.
+          При несовпадении подписи сохраните свои настройки до переустановки.
+          TXT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KonturRemote-1.6.7-APK
+          path: test-output/
+          if-no-files-found: error
+  offline-android:
+    runs-on: ubuntu-latest
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [33, 35]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: KonturRemote-1.6.7-APK
+          path: candidate
+      - name: Test four offline demo models
+        timeout-minutes: 20
+        env:
+          ANDROID_API: ${{ matrix.api }}
+        run: |
+          sdk_tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          image="system-images;android-$ANDROID_API;default;x86_64"
+          "$sdk_tools/sdkmanager" "platform-tools" "emulator" "build-tools;35.0.0" "$image"
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/kontur-android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          sudo chmod a+rw /dev/kvm
+          printf 'no\n' | "$sdk_tools/avdmanager" create avd --force --name kontur-demo --package "$image" --device pixel_2 --path "$ANDROID_AVD_HOME/kontur-demo.avd"
+          "$ANDROID_HOME/emulator/emulator" -avd kontur-demo -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 2048 > "$RUNNER_TEMP/kontur-emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'adb emu kill || true' EXIT
+          timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do kill -0 "$1" || exit 1; sleep 2; done' _ "$emulator_pid" || { tail -100 "$RUNNER_TEMP/kontur-emulator.log"; exit 1; }
+          timeout 120 adb install --no-streaming candidate/KonturRemote-1.6.7.apk
+          python3 tests/android-compat-smoke.py "$RUNNER_TEMP/kontur-compat-ui"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: 1.6.7-API-${{ matrix.api }}-screens
+          path: ${{ runner.temp }}/kontur-compat-ui
+          if-no-files-found: ignore
