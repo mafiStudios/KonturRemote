@@ -131,11 +131,15 @@ final class PaChannelPanel {
                 });
             }catch(IOException|RuntimeException error){
                 boolean lostAck=direct&&!localSave&&live.consumePendingWrite()&&!(error instanceof PaProtocol.SlotChanged);
-                if(direct&&!localSave)Protocol.log(log,(error instanceof PaProtocol.NotSent?"PA, до отправки: ":"PA, результат не подтверждён: ")+error.getMessage());
+                boolean changedBeforeWrite=error instanceof PaProtocol.SlotChanged&&error.getCause()==null;
+                if(direct&&!localSave)Protocol.log(log,(changedBeforeWrite||error instanceof PaProtocol.NotSent?"PA, до отправки: ":"PA, результат не подтверждён: ")+error.getMessage());
                 post(()->{
                     if(direct && !localSave && !(error instanceof PaProtocol.NotSent))uncertain=true;
                     busy=false;
-                    if(error instanceof PaProtocol.SlotChanged&&slotChanged!=null){slotChanged.run(((PaProtocol.SlotChanged)error).current,false);return;}
+                    if(error instanceof PaProtocol.SlotChanged&&slotChanged!=null){
+                        if(changedBeforeWrite)note(error.getMessage());
+                        slotChanged.run(((PaProtocol.SlotChanged)error).current,false);return;
+                    }
                     if(lostAck&&slotChanged!=null){if(panel!=null)panel.forgetPendingMute();slotChanged.run(null,true);return;}
                     if(panel!=null){if(error instanceof PaProtocol.NotSent)panel.showNotSent(error.getMessage());else panel.showFailure(error.getMessage());}
                     render();

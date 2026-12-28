@@ -393,7 +393,7 @@ final class PaProtocol {
         final State current;
         SlotChanged(){this((State)null);}
         SlotChanged(State current){
-            super("На процессоре сменился пресет. Прежняя команда отменена.");
+            super("На процессоре изменились настройки или пресет. Команда не отправлена.");
             this.current=current;
         }
         SlotChanged(IOException cause){
@@ -525,8 +525,9 @@ final class PaProtocol {
                 try{
                     State current=new State(state.identity,snapshot,state.slots,new byte[0]);
                     requireMap(current);
-                    if(snapshot[0]!=state.settings[0])throw new SlotChanged(current);
-                    same(state.settings,snapshot);
+                    // A remote edit can change the active settings without changing the slot.
+                    // Reuse the validated snapshot instead of reporting an ambiguous write.
+                    if(!Arrays.equals(state.settings,snapshot))throw new SlotChanged(current);
                     confirmedBySnapshot=true;
                 }catch(IOException error){close();throw error;}
             }

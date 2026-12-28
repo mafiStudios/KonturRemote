@@ -72,6 +72,9 @@ def run(directory, landscape=False):
         smoke.tap('Микшер')
         smoke.find('Вход 1 · регулятор уровня маршрута','content-desc')
         smoke.screenshot(directory,f'{model}-mixer')
+        if not landscape and smoke.adb('shell','getprop','ro.build.version.sdk').strip()==b'33':
+            smoke.check_mixer_input()
+            print(model, 'mixer drag, partial input and confirmation passed', flush=True)
         smoke.tap('Назад','content-desc')
         smoke.tap('Назад','content-desc')
         smoke.tap('Выйти из демо',scroll=True)

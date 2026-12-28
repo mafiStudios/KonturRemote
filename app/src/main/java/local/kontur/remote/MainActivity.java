@@ -179,12 +179,27 @@ public class MainActivity extends Activity {
  private static final class ConnectionAttempt{
   private final java.util.List<Socket> sockets=new java.util.ArrayList<>();
   private boolean cancelled,finished;
+  private Thread fallbackReader;
+  private String networkLabel="",model="";
+
+  Protocol.ReadSnapshot readFallback(Protocol.Connect connect,Protocol.Log log)throws IOException{
+   synchronized(this){
+    if(cancelled)throw new IOException("Подключение отменено");
+    fallbackReader=Thread.currentThread();
+   }
+   try{return Protocol.downloadForDisplay(connect,log);}
+   finally{
+    synchronized(this){fallbackReader=null;}
+   }
+  }
   synchronized void track(Socket socket)throws IOException{
    if(cancelled)throw new IOException("Подключение отменено");
    if(!finished)sockets.add(socket);
   }
   synchronized void cancel(){
    cancelled=true;
+   // The fallback reader may be sleeping between attempts with no open socket.
+   if(fallbackReader!=null)fallbackReader.interrupt();
    for(Socket socket:sockets)try{socket.close();}catch(IOException ignored){}
    sockets.clear();
   }
@@ -849,6 +864,16 @@ public class MainActivity extends Activity {
   if(reconnectPanel==null||reconnectDialog==null||!reconnectDialog.isShowing())return;
   reconnectPanel.showConnectionLost(()->{if(connectingDevice==null)start();else cancelConnection();},
    status.getText().toString(),connectingDevice!=null);
+ }
+
+ private void connectionStage(ConnectionAttempt attempt,String stage){
+  if(attempt==null||connectingDevice!=attempt)return;
+  String message=stage+attempt.networkLabel+attempt.model;
+  runOnUiThread(()->{
+   if(closing||connectingDevice!=attempt)return;
+   status.setText(message);
+   updateReconnect();
+  });
  }
 
  private void showReconnectedChannels(){
@@ -2356,6 +2381,10 @@ public class MainActivity extends Activity {
     try{network=target.isLoopbackAddress()?null:selectWifiNetwork(cm,target,meters);}
     catch(SecurityException denied){throw new IOException(ConnectionNotice.describe(denied),denied);}
     if(!meters)line(network==null?"Локальное подключение":"Для соединений с DSP выбрана сеть "+network);
+    if(attempt!=null&&connectingDevice==attempt&&network!=null){
+     attempt.networkLabel=" · Wi-Fi №"+network;
+     if(attempt.model.isEmpty())connectionStage(attempt,"Определяем процессор…");
+    }
     return ()->{
      if(!meters)line("TCP: подключение к "+target.getHostAddress()+":7001");
      Socket s=null;
@@ -2474,10 +2503,22 @@ public class MainActivity extends Activity {
   final byte[] previousSettings=settings;
   final String previousFirmware=firmware;
   Protocol.SessionIdentity identity=new Protocol.SessionIdentity();
-  DeviceTarget device=meters->identity.bind(connection(target,meters,attempt));
+  DeviceTarget device=meters->{
+   Protocol.Connect link=identity.bind(connection(target,meters,attempt));
+   if(connectingDevice!=attempt)return link;
+   return new Protocol.Connect(){
+    public Socket open()throws IOException{return link.open();}
+    public void verifyIdentity(byte[] id)throws IOException{
+     link.verifyIdentity(id);
+     attempt.model=" · "+Protocol.identificationModel(id);
+     connectionStage(attempt,"Считываем настройки…");
+    }
+   };
+  };
   getPreferences(MODE_PRIVATE).edit().putString("address",host).apply();
   settings=null;presetNames=null;settingsTarget=null;c8Target=null;settingsAddress=null;c8Connected=false;writableLayout=false;firmware="";clearJournal();setPresetControls(false);
-  connecting.setVisibility(View.VISIBLE);status.setText("Подключаемся к Контуру…");updateReconnect();
+  connecting.setVisibility(View.VISIBLE);
+  connectionStage(attempt,manual?"Подключаемся к "+host+"…":"Восстанавливаем связь с "+host+"…");
   deviceWorker.execute(()->{
    boolean presetsAvailable=false;
    String[] names=null;
@@ -2499,14 +2540,13 @@ public class MainActivity extends Activity {
     line("Цель: "+host+":7001; тайм-аут TCP "+Protocol.TCP_CONNECT_TIMEOUT_MS+" мс");
     closeLive();
     legacyTarget=null;
-    runOnUiThread(()->{
-     if(!closing&&connectingDevice==attempt){status.setText("Считываем настройки…");updateReconnect();}
-    });
     Protocol.LiveChannels session;
     try{session=preferredSession(device,true);}
     catch(Protocol.PaDetected pa){
      if(connectingDevice!=attempt||closing)return;
      detectedPa=pa.getMessage();
+     attempt.model=" · "+Protocol.identificationModel(pa.identity);
+     connectionStage(attempt,"Считываем настройки…");
      detectedPaFirmware=Protocol.firmwareVersion(pa.identity);
      detectedPaDetails=PaProtocol.describe(pa.identity);
      line(detectedPa+" · чтение настроек PA");
@@ -2533,7 +2573,7 @@ public class MainActivity extends Activity {
      return;
     }
     if(connectingDevice!=attempt){closeLive();return;}
-    Protocol.ReadSnapshot observed=session==null?Protocol.downloadForDisplay(device.connect(false),this::line)
+    Protocol.ReadSnapshot observed=session==null?attempt.readFallback(device.connect(false),this::line)
      :new Protocol.ReadSnapshot(session.snapshot(),session.isC8(),session.firmware(),session.serial());
     byte[] result=observed.data;
     try{Snapshot.channels(result);}
@@ -2552,9 +2592,7 @@ public class MainActivity extends Activity {
     final boolean allowWrites=knownMap;
     if(connectingDevice!=attempt){closeLive();return;}
     if(allowWrites)restoreWritesAfterReconnect(observed);
-    runOnUiThread(()->{
-     if(!closing&&connectingDevice==attempt){status.setText("Загружаем список пресетов…");updateReconnect();}
-    });
+    connectionStage(attempt,"Загружаем список пресетов…");
     if(observed.c8){
      String[] readNames=null;
      try{readNames=session!=null?session.presets(this::line):Protocol.readC8PresetNames(device.connect(false),this::line);}
@@ -2581,6 +2619,7 @@ public class MainActivity extends Activity {
      line("Сравнение с исходным снимком: отличий "+differences+" байт");
     }else line("Сравнение с исходным снимком пропущено");
     line("========== ЧТЕНИЕ СПИСКА ПРЕСЕТОВ ==========");
+    if(connectingDevice!=attempt){closeLive();return;}
     try{
      names=readChannelPresetNames(device);presetsAvailable=true;
      line("СПИСОК ПРЕСЕТОВ ДОСТУПЕН: получено "+names.length+" названий");
@@ -2640,6 +2679,7 @@ public class MainActivity extends Activity {
  private boolean finishConnection(ConnectionAttempt attempt){
   if(closing||connectingDevice!=attempt)return false;
   connectingDevice=null;attempt.finish();connecting.setVisibility(View.GONE);
+  stopConnection.setVisibility(View.GONE);
   return true;
  }
 

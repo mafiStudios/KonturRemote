@@ -345,13 +345,14 @@ public class PaAdaptiveTest {
     if(attempts[0]!=1)throw new AssertionError("Retried offline edit");
    }
   }
-  for(boolean noInitialMeters:new boolean[]{false,true})for(int mode=0;mode<4;mode++){
+  for(boolean noInitialMeters:new boolean[]{false,true})for(int mode=0;mode<5;mode++){
    PaProtocol.State initial=noInitialMeters?new PaProtocol.State(s.identity,s.settings,s.slots,new byte[0]):s;
    ByteArrayOutputStream data=new ByteArrayOutputStream();
    data.write(s.identity);data.write(frame(10,pos+1,pos));
    byte[] snapshot=s.settings.clone();
    if(mode==1)snapshot[0]=(byte)(snapshot[0]==1?2:1);
    if(mode==2)snapshot[s.gainTag(14)+4]^=1;
+   if(mode==4)snapshot=new PaEditor(initial).mute(15,!initial.muted(15)).data;
    int seq=transfer(data,12,snapshot);
    if(mode==3)data.reset();
    if(mode==3){data.write(s.identity);data.write(frame(10,pos+1,pos));}
@@ -380,7 +381,7 @@ public class PaAdaptiveTest {
      live.edit(edited,new PaEditor(edited).mute(14,s.muted(14)),()->false);
      if(wire.out.size()!=length+32)throw new AssertionError("Repeated snapshot");
     }catch(PaProtocol.SlotChanged changed){
-     if(mode!=1||changed.current==null)throw changed;
+     if((mode!=1&&mode!=4)||changed.current==null||!Arrays.equals(changed.current.settings,snapshot))throw changed;
     }catch(PaProtocol.NotSent blocked){
      if(mode!=3)throw blocked;
     }catch(IOException invalid){

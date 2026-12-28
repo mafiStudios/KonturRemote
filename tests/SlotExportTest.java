@@ -38,6 +38,20 @@ public final class SlotExportTest {
   for(int model:new int[]{6,8}){
    PaDemoDevice demo=new PaDemoDevice(new FileInputStream(dir+"pa"+model+".bin"));
    PaProtocol.State before=demo.state();
+   for(int count:new int[]{1,4,10,12}){
+    byte[] id=before.identity.clone(),slots=new byte[count*32],data=before.settings.clone();
+    id[28]=(byte)count;id[29]=0;data[0]=(byte)count;
+    slots[(count-1)*32]='Z';
+    PaProtocol.State resized=new PaProtocol.State(id,data,slots,new byte[0]);
+    if(resized.names.length!=count||!resized.names[count-1].equals("Z")||
+       (count>1&&!resized.names[0].isEmpty()))throw new AssertionError("PA slot list "+count);
+    id[28]=(byte)(count+1);
+    try{new PaProtocol.State(id,data,slots,new byte[0]);throw new AssertionError("Truncated list accepted");}
+    catch(IOException expected){}
+    id[28]=(byte)count;data[0]=(byte)(count+1);
+    try{new PaProtocol.State(id,data,slots,new byte[0]);throw new AssertionError("Invalid active slot accepted");}
+    catch(IOException expected){}
+   }
    byte[][] files=PresetArchive.collect(before.names.length,demo::exportSlot);
    for(int slot=1;slot<=10;slot++){
     byte[] asw=files[slot-1];

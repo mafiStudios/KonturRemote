@@ -99,9 +99,18 @@ jobs:
           echo "Emulator: $image, API $actual_api"
           test "$actual_api" = "$ANDROID_API"
           timeout 120 adb install --no-streaming app/build/outputs/apk/debug/app-debug.apk
+          if [ "$ANDROID_API" = 36 ]; then
+            python3 tests/android-cancel-smoke.py
+          fi
           python3 tests/android-compat-smoke.py "$RUNNER_TEMP/kontur-compat-ui"
           if [ "$ANDROID_API" = 35 ]; then
             python3 tests/android-compat-smoke.py "$RUNNER_TEMP/kontur-compat-ui/landscape" --landscape
+          fi
+          if [ "$ANDROID_API" = 36 ]; then
+            adb shell am compat enable RESTRICT_LOCAL_NETWORK local.kontur.remote
+            adb reboot
+            timeout 240 bash -c 'adb wait-for-device; until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do sleep 2; done'
+            python3 tests/android-cancel-smoke.py --restricted
           fi
       - name: Save requested test APK
         if: github.event_name == 'workflow_dispatch' && inputs.upload_apk && matrix.api == 35 && steps.package.outputs.exportable == 'true'
