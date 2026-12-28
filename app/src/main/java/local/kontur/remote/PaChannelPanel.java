@@ -83,7 +83,8 @@ final class PaChannelPanel {
             if((direct&&!change.mapped)||(bench&&!demo()&&change.packets.length==0)){
                 panel.showWriteRejected();return;
             }
-            apply(e->change,panel);
+            if(direct&&fast.resetsEq())withCopy(state,panel,()->apply(e->change,panel));
+            else apply(e->change,panel);
         }catch(IOException|IllegalArgumentException e){panel.showWriteRejected();note(e.getMessage());}
     }
 
@@ -239,12 +240,60 @@ final class PaChannelPanel {
         });
     }
 
+    private PaCheckpoint checkpoint(PaProtocol.State before){
+        return new PaCheckpoint(context.getNoBackupFilesDir(),before);
+    }
+
+    private void withCopy(PaProtocol.State before,ChannelPanel panel,Runnable action){
+        if(busy||state!=before||!writable()){if(panel!=null)panel.showWriteRejected();return;}
+        busy=true;
+        worker.execute(()->{
+            boolean saved;
+            try{checkpoint(before).save();saved=true;}
+            catch(IOException|RuntimeException error){
+                Protocol.log(log,"PA: не удалось сохранить копию "+error.getClass().getSimpleName());saved=false;
+            }
+            boolean ok=saved;
+            post(()->{
+                busy=false;
+                Runnable cancel=()->{if(panel!=null)panel.showNotSent("Команда не отправлена.");render();};
+                Runnable proceed=()->{
+                    if(state!=before||busy||!writable()){cancel.run();note("Сеанс изменился");return;}
+                    action.run();
+                };
+                if(ok){proceed.run();return;}
+                popup=new AlertDialog.Builder(context).setTitle("Не удалось сохранить копию на телефоне")
+                    .setMessage("Команды ещё не отправлены. Продолжить без новой копии?")
+                    .setNegativeButton("Отмена",(dialog,n)->cancel.run())
+                    .setOnCancelListener(dialog->cancel.run())
+                    .setPositiveButton("Продолжить без копии",(dialog,n)->proceed.run()).show();
+            });
+        });
+    }
+
+    private void restoreCopy(){
+        PaProtocol.State before=state;
+        if(!direct||busy||!writable())return;
+        busy=true;
+        worker.execute(()->{
+            try{
+                PaEditor.Change change=new PaEditor(before).recall(checkpoint(before).load());
+                post(()->{busy=false;offerRecall(before,change,"Последняя копия");});
+            }catch(IOException|RuntimeException e){
+                post(()->{busy=false;note(e instanceof java.io.FileNotFoundException?
+                    "Нет копии этого слота":"Не удалось открыть копию. "+e.getMessage());});
+            }
+        });
+    }
+
     private void recallLocal(){
-        String[] list=new String[11];list[10]="Открыть файл ASW…";
+        String[] list=new String[12];list[10]="Открыть файл ASW…";
+        list[11]="Последняя копия перед изменением · слот "+(state.settings[0]&255);
         for(int i=0;i<10;i++)list[i]=(i+1)+" · "+source(i+1).getString(key(i+1)+"-name","Пусто");
         popup=new AlertDialog.Builder(getContext()).setTitle("Пресеты телефона")
             .setItems(list,(dialog,n)->{
                 if(n==10){openAsw.run();return;}
+                if(n==11){restoreCopy();return;}
                 String packed=source(n+1).getString(key(n+1),null);
                 if(packed==null){note("Пустой слот");return;}
                 try{
@@ -259,10 +308,10 @@ final class PaChannelPanel {
         if(!direct||!writable()||state!=before||busy){note("Сеанс изменился. Выберите пресет повторно.");return;}
         if(change.packets.length==0){note("Параметры уже совпадают");return;}
         confirm("Применить «"+label+"» к активному DSP? Команд: "+change.packets.length+
-            ". Выключите усилители. При обрыве часть изменений может сохраниться. Память слотов DSP не перезаписывается.",
+            "."+change.summary+"\n\nВыключите усилители. При обрыве часть изменений может сохраниться. Память слотов DSP не перезаписывается.",
             ()->{
                 if(state!=before||busy||!writable()){note("Сеанс изменился");return;}
-                execute(()->live.edit(before,change,()->detached),false,"DSP подтвердил команды");
+                withCopy(before,null,()->execute(()->live.edit(before,change,()->detached),false,"DSP подтвердил команды"));
             });
     }
 

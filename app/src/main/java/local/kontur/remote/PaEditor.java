@@ -19,11 +19,16 @@ final class PaEditor {
         final boolean mapped;
         final byte[] data, message;
         final byte[][] packets;
+        final String summary;
         private Change(PaProtocol.State source,byte[] data,byte[] message,boolean mapped) {
             this.source=source; this.data=data; this.message=message; this.mapped=mapped;
-            this.packets=new byte[][]{message};
+            this.packets=new byte[][]{message};this.summary="";
         }
         private Change(PaProtocol.State source,byte[] data,java.util.List<byte[]> packets) {
+            this(source,data,packets,"");
+        }
+        private Change(PaProtocol.State source,byte[] data,java.util.List<byte[]> packets,String summary){
+            this.summary=summary;
             this.source=source;this.data=data;this.packets=packets.toArray(new byte[0][]);
             this.message=null;this.mapped=true;
         }
@@ -207,43 +212,43 @@ final class PaEditor {
         System.arraycopy(state.settings,0,wanted,0,34);
         // Close paths before changing levels, and open the new paths last.
         for(int i=0;i<14+state.outputs;i++)
-            if(!state.muted(i)&&saved.muted(i))plan.add(plan.editor.mute(i,true));
+            if(!state.muted(i)&&saved.muted(i))plan.add("Mute",i,plan.editor.mute(i,true));
         if(wanted[71]!=state.settings[71]){
             int source=digitalInput(wanted);
             if(source<0)throw new IOException("Неизвестный источник SPDIF PA");
-            plan.add(plan.editor.digitalInput(source==1));
+            plan.add("SPDIF",-1,plan.editor.digitalInput(source==1));
         }
         for(int i=14;i<14+state.outputs;i++)for(int j=0;j<14;j++){
             int p=tag(i)+944+4*j;
             long next=Snapshot.value(wanted,p);
-            if(next<Snapshot.value(state.settings,p))plan.add(plan.editor.routeLevel(j,i,next));
+            if(next<Snapshot.value(state.settings,p))plan.add("Микшер",i,plan.editor.routeLevel(j,i,next));
         }
         for(int i=0;i<14+state.outputs;i++){
-            if(state.inverted(i)!=saved.inverted(i))plan.add(plan.editor.polarity(i,saved.inverted(i)));
-            if(state.gainDb(i)!=saved.gainDb(i))plan.add(plan.editor.gain(i,saved.gainDb(i)));
+            if(state.inverted(i)!=saved.inverted(i))plan.add("Полярность",i,plan.editor.polarity(i,saved.inverted(i)));
+            if(state.gainDb(i)!=saved.gainDb(i))plan.add("Усиление",i,plan.editor.gain(i,saved.gainDb(i)));
             if(Double.compare(state.delayMs(i),saved.delayMs(i))!=0)
-                plan.add(plan.editor.delay(i,saved.delayMs(i)));
+                plan.add("Задержка",i,plan.editor.delay(i,saved.delayMs(i)));
             for(int j=0;j<state.bands(i);j++){
                 int p=eqPosition(i,j);
-                if(different(wanted,p,46))plan.add(plan.editor.restoreBand(plan.editor.eq(i,j,saved.eq(i,j,0),
+                if(different(wanted,p,46))plan.add("EQ",i,plan.editor.restoreBand(plan.editor.eq(i,j,saved.eq(i,j,0),
                     saved.eq(i,j,1),saved.eq(i,j,2),wanted[p+21],wanted[p+20]!=0),wanted,p,false));
             }
             if(i>=14)for(boolean hp:new boolean[]{true,false}){
                 int p=filterPosition(i,hp);
-                if(different(wanted,p,91))plan.add(plan.editor.restoreBand(plan.editor.filter(i,hp,saved.crossoverHz(i,hp),
+                if(different(wanted,p,91))plan.add(hp?"ФВЧ":"ФНЧ",i,plan.editor.restoreBand(plan.editor.filter(i,hp,saved.crossoverHz(i,hp),
                         wanted[p+81],wanted[p+82],wanted[p+80]==0),wanted,p,hp));
             }
         }
         for(int i=14;i<14+state.outputs;i++)for(int j=0;j<14;j++){
             int p=tag(i)+944+4*j;
             long next=Snapshot.value(wanted,p);
-            if(next>Snapshot.value(state.settings,p))plan.add(plan.editor.routeLevel(j,i,next));
+            if(next>Snapshot.value(state.settings,p))plan.add("Микшер",i,plan.editor.routeLevel(j,i,next));
         }
         for(int i=0;i<14+state.outputs;i++)
-            if(state.muted(i)&&!saved.muted(i))plan.add(plan.editor.mute(i,false));
+            if(state.muted(i)&&!saved.muted(i))plan.add("Снять Mute",i,plan.editor.mute(i,false));
         if(!Arrays.equals(plan.editor.state.settings,wanted))
             throw new IOException("В пресете есть неподдерживаемые изменения. Команды не отправлены.");
-        return new Change(state,wanted,plan.commands);
+        return new Change(state,wanted,plan.commands,plan.summary());
     }
 
     private boolean different(byte[] other,int offset,int length){
@@ -255,9 +260,21 @@ final class PaEditor {
         PaEditor editor;
         final java.util.List<byte[]> commands=new java.util.ArrayList<>();
         Restore(PaProtocol.State s){editor=new PaEditor(s);}
-        void add(Change edit)throws IOException{
+        final java.util.Map<String,java.util.Set<String>> affected=new java.util.LinkedHashMap<>();
+        String summary(){
+            StringBuilder result=new StringBuilder();
+            for(java.util.Map.Entry<String,java.util.Set<String>> entry:affected.entrySet()){
+                result.append("\n").append(entry.getKey());
+                for(String label:entry.getValue())result.append(" ").append(label);
+            }
+            return result.toString();
+        }
+        void add(String parameter,int index,Change edit)throws IOException{
             if(!edit.mapped||edit.message==null||edit.source!=editor.state)
                 throw new IOException("Неизвестный параметр в пресете PA");
+            java.util.Set<String> labels=affected.get(parameter);
+            if(labels==null){labels=new java.util.LinkedHashSet<>();affected.put(parameter,labels);}
+            if(index>=0)labels.add(index<14?"IN"+(index+1):"OUT"+(index-13));
             commands.add(edit.message);
             editor=new PaEditor(editor.copy(edit.data));
         }
@@ -333,7 +350,10 @@ final class PaEditor {
 
     // Local slots preserve a checksum, identity and the unmodified snapshot layout.
     byte[] pack(String name) {
-        byte[] data=named(name);
+        return packSettings(named(name));
+    }
+    byte[] packCurrent(){return packSettings(state.settings);}
+    private byte[] packSettings(byte[] data){
         ByteBuffer out=ByteBuffer.allocate(4+128+data.length);
         out.putInt(0).put(state.identity).put(data);
         out.putInt(0,(int)Protocol.crc(out.array(),4));

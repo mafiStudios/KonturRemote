@@ -80,7 +80,9 @@ jobs:
           if [ "$ANDROID_API" = 23 ]; then abi=x86; fi
           tag=default
           if [ "$ANDROID_API" -ge 36 ]; then tag=google_apis; fi
-          image="system-images;android-$ANDROID_API;$tag;$abi"
+          image_api="$ANDROID_API"
+          if [ "$ANDROID_API" = 37 ]; then image_api=37.0; fi
+          image="system-images;android-$image_api;$tag;$abi"
           "$sdk_tools/sdkmanager" "platform-tools" "emulator" "build-tools;35.0.0" "$image"
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           export ANDROID_USER_HOME="$RUNNER_TEMP/kontur-android"
@@ -93,6 +95,9 @@ jobs:
           emulator_pid=$!
           trap 'adb emu kill || true' EXIT
           timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do kill -0 "$1" || exit 1; sleep 2; done' _ "$emulator_pid" || { tail -100 "$RUNNER_TEMP/kontur-emulator.log"; exit 1; }
+          actual_api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          echo "Emulator: $image, API $actual_api"
+          test "$actual_api" = "$ANDROID_API"
           timeout 120 adb install --no-streaming app/build/outputs/apk/debug/app-debug.apk
           python3 tests/android-compat-smoke.py "$RUNNER_TEMP/kontur-compat-ui"
           if [ "$ANDROID_API" = 35 ]; then

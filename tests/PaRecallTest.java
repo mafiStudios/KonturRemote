@@ -24,6 +24,9 @@ public class PaRecallTest {
   PaProtocol.State source=start.state;
   byte[] original=source.settings.clone();
   PaEditor.Change change=start.recall(start.unpack(target.pack("restore")));
+  for(String affected:new String[]{"Mute OUT1","Снять Mute OUT2","Микшер OUT1","Усиление OUT1"})
+   if(!change.summary.contains(affected))throw new AssertionError(change.summary);
+  if(change.summary.contains("OUT3")||change.summary.contains("Задержка"))throw new AssertionError(change.summary);
   if(change.packets.length!=5)throw new AssertionError("Recall size: "+change.packets.length);
   for(int replies=0;replies<=5;replies++){
    ByteArrayOutputStream rx=new ByteArrayOutputStream();
@@ -125,6 +128,32 @@ public class PaRecallTest {
   byte[] bad=state.settings.clone();bad[71]=2;
   try{editor.recall(editor.copy(bad));throw new AssertionError("Unsupported SPDIF");}catch(IOException expected){}
  }
+ static void checkpoint(int model)throws Exception{
+  PaProtocol.State initial=new PaDemoDevice(new FileInputStream("app/src/main/assets/demo/pa"+model+".bin")).state();
+  java.nio.file.Path dir=java.nio.file.Files.createTempDirectory("pa-before");
+  try{
+   PaCheckpoint backup=new PaCheckpoint(dir.toFile(),initial);
+   backup.save();
+   if(!Arrays.equals(initial.settings,backup.load().settings))throw new AssertionError("Original changed");
+   PaEditor e=new PaEditor(initial);
+   PaProtocol.State changed=e.copy(e.mute(14,!initial.muted(14)).data);
+   PaCheckpoint next=new PaCheckpoint(dir.toFile(),changed);
+   if(new PaEditor(changed).recall(next.load()).packets.length!=1)throw new AssertionError("Restore");
+   next.save();
+   if(!Arrays.equals(changed.settings,next.load().settings))throw new AssertionError("Replacement");
+   byte[] settings=initial.settings.clone();settings[0]=(byte)(settings[0]==1?2:1);
+   try{new PaCheckpoint(dir.toFile(),new PaProtocol.State(initial.identity,settings,initial.slots,new byte[0])).load();throw new AssertionError("Wrong slot");}
+   catch(FileNotFoundException expected){}
+   File file=dir.toFile().listFiles((folder,name)->name.endsWith(".bin"))[0];
+   try{new PaCheckpoint(file,initial).save();throw new AssertionError("Invalid directory accepted");}
+   catch(IOException expected){}
+   try(RandomAccessFile out=new RandomAccessFile(file,"rw")){out.seek(10);int original=out.read();out.seek(10);out.write(original^1);}
+   try{backup.load();throw new AssertionError("Corruption accepted");}catch(IOException expected){}
+  }finally{
+   for(File file:dir.toFile().listFiles())java.nio.file.Files.delete(file.toPath());
+   java.nio.file.Files.delete(dir);
+  }
+ }
  public static void main(String[] args)throws Exception{
   captured(6,new String[]{
    "b20001050060000107282bfdf1609101077916ff004fc301ffae6b000001bb0000000500014054000000000000401172b020c49ba63fd0000000000000",
@@ -140,6 +169,7 @@ public class PaRecallTest {
    "b20001050060000000000001000000ff0153f20000000000feac0e000001bf0000000500044054000000000000401172b020c49ba63fd0000000000000",
    "7b709fd531145845000000000100000000000000000000000000000000000000",
    "7b7077c965326545000100000100000000000000000000000000000000000000"});
+  checkpoint(6);checkpoint(8);
   testRecall(6);testRecall(8);roundedDial(6);roundedDial(8);mixerLevel(6);mixerLevel(8);
  }
 }

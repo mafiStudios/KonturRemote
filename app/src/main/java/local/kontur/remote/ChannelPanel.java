@@ -29,7 +29,10 @@ import local.kontur.remote.ChannelLinks.Parameter;
 
 final class ChannelPanel extends LinearLayout {
  interface Operation {byte[] write(Protocol.Connect connect,Protocol.Log log)throws IOException;}
- interface FastEdit {void prepare(Protocol.EditSet changes)throws IOException;}
+ interface FastEdit {
+  void prepare(Protocol.EditSet changes)throws IOException;
+  default boolean resetsEq(){return false;}
+ }
  interface Apply {void write(ChannelPanel panel,byte[] before,Operation operation,FastEdit fast);}
  private interface LinkedEdit {void prepare(Protocol.EditSet changes,int channel)throws IOException;}
  private interface Edit {byte[] write(Protocol.Connect connect,byte[] before,Protocol.Log log)throws IOException;}
@@ -1386,7 +1389,7 @@ final class ChannelPanel extends LinearLayout {
    };
    reset.setOnClickListener(v->{
     if(!editable())return;
-    confirmEqReset(resetBands);
+    confirmEqReset(channel,resetBands);
    });
   }
   plot.refresh=()->{
@@ -1464,7 +1467,13 @@ final class ChannelPanel extends LinearLayout {
     byte[] base=before;
     for(Edit change:changes)base=change.write(conn,base,log);
     return base;
-   },batch->{for(FastEdit item:fast)item.prepare(batch);});
+   },new FastEdit(){
+    public void prepare(Protocol.EditSet batch)throws IOException{for(FastEdit item:fast)item.prepare(batch);}
+    public boolean resetsEq(){
+     for(BandDraft draft:drafts)if(draft.reset)return true;
+     return false;
+    }
+   });
   });
  }
 
@@ -1756,12 +1765,23 @@ final class ChannelPanel extends LinearLayout {
  private void cancelSubmit(){removeCallbacks(submit);submitScheduled=false;}
  private void flushSoon(){cancelSubmit();if(dirty&&!busy&&typing==null&&!trackingSlider){submitScheduled=true;post(submit);}}
  private boolean editable(){return apply!=null&&!stale&&(page!=Page.CHANNELS||!busy);}
- private void confirmEqReset(Runnable reset){
+ private void confirmEqReset(int source,Runnable reset){
+  int affected=(1<<source)|links.synchronizedChannels(source,Parameter.EQ);
+  StringBuilder summary=new StringBuilder("Будут сброшены доступные полосы EQ после применения изменений.");
+  for(int target=0;target<channels.length;target++){
+   if((affected&(1<<target))==0)continue;
+   int count=0;
+   for(Snapshot.EqBand band:channels[source].eqBands){
+    if(!supportsBand(source,band)||band.number>channels[target].eqBands.length)continue;
+    if(supportsBand(target,channels[target].eqBands[band.number-1]))count++;
+   }
+   if(count>0)summary.append("\n").append(channelLabel(target)).append(" · ").append(count);
+  }
   byte[] before=snapshot;
   new AlertDialog.Builder(getContext()).setTitle("Сбросить эквалайзер?")
-   .setMessage("Настройки полос этого канала будут сброшены.")
+   .setMessage(summary.toString())
    .setNegativeButton("Отмена",null).setPositiveButton("Сбросить",(dialog,which)->{
-    if(editable()&&page==Page.SETTINGS&&snapshot==before)reset.run();
+    if(editable()&&page==Page.SETTINGS&&index==source&&snapshot==before)reset.run();
    }).show();
  }
  private void validated(Runnable action){try{action.run();}
