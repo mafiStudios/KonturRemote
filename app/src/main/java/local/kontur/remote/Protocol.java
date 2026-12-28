@@ -116,7 +116,7 @@ public final class Protocol {
  }
  static String identityDetails(byte[] info){
   return "SN "+le(info,4)+" · HW "+le(info,16)+" · FW "+le(info,20)+" · ADAU "+le(info,24)
-   +" · выходной протокол "+le(info,8)+" · транспорт "+(info[95]&255);
+   +" · минимум ПО "+le(info,12)+" · выходной протокол "+le(info,8)+" · транспорт "+(info[95]&255);
  }
  static String firmwareVersion(byte[] info){
   if(info.length!=128)return "";

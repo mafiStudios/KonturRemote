@@ -999,7 +999,7 @@ public class MainActivity extends Activity {
   showPresets.setEnabled(enabled&&pa.state.names!=null);
   save.setEnabled(false);compareFile.setEnabled(false);original.setEnabled(false);
   firmwareLabel.setVisibility(View.GONE);retryPresets.setVisibility(View.GONE);
-  status.setText(pa.label()+" · "+pa.state.firmware);
+  status.setText(pa.label()+" · HW / выходной протокол "+pa.state.firmware);
   refreshHome();
   if(reopenRemotePreset!=0&&!pa.busy){int expected=reopenRemotePreset;reopenRemotePreset=0;
    if(pa.writable()&&(pa.state.settings[0]&255)==expected)openVolume();
@@ -2273,18 +2273,20 @@ public class MainActivity extends Activity {
 
  private void setPresetControls(boolean enabled){
   if(demo!=null){
-   firmwareLabel.setText(c8Connected?"Демо C8 · целевая ПО 20020301_17 (имитация)":"Демо A8 · версия ПО профиля не задана");
+   firmwareLabel.setText(c8Connected?"Демо C8 · HW / выходной протокол 20020301_17 (имитация)":"Демо A8 · HW / выходной протокол не заданы");
    firmwareLabel.setVisibility(View.VISIBLE);
   }else{
-   firmwareLabel.setText("Контур "+(c8Connected?"C8":"A8")+" · ПО "+firmware);
+   firmwareLabel.setText("Контур "+(c8Connected?"C8":"A8")+" · HW / выходной протокол "+firmware);
    firmwareLabel.setVisibility(firmware.isEmpty()?View.GONE:View.VISIBLE);
   }
   read.setEnabled(enabled);demoMode.setEnabled(enabled);showSettings.setEnabled(enabled);showLevels.setEnabled(enabled);showVolume.setEnabled(enabled);
   showPresets.setEnabled(enabled&&presetNames!=null);save.setEnabled(enabled);compareFile.setEnabled(enabled&&!c8Connected);
   retryPresets.setVisibility(settings!=null&&presetNames==null&&viewTarget()!=null&&demo==null?View.VISIBLE:View.GONE);
   retryPresets.setEnabled(enabled);
-   if(enabled&&!canWrite())status.setText(writesBlocked?"Запись остановлена · подключись снова"
-    :"Только чтение · запись для этой карты адресов не проверена");
+   if(enabled&&!canWrite()){
+    if(writesBlocked)status.setText("Запись остановлена · подключись снова");
+    else compatibilityHelp("Только чтение · запись для этой карты адресов не проверена");
+   }
   refreshHome();
  }
 
@@ -2651,13 +2653,29 @@ public class MainActivity extends Activity {
     String compatibilityNotice=PaCompatibilityNotice.forError(detectedPa,detectedPaFirmware,e.getMessage(),detectedPaDetails);
     if(compatibilityNotice!=null)line(compatibilityNotice);
      runOnUiThread(()->{if(finishConnection(attempt)){
-      status.setText(connectionFailureText(e,compatibilityNotice));allowSessionChoice();updateReconnect();
+      String explanation=connectionFailureText(e,compatibilityNotice);
+      if(compatibilityNotice==null)status.setText(explanation);
+      else compatibilityHelp(explanation);
+      allowSessionChoice();updateReconnect();
      }});
    }
   });
  }
 
  /** Read-only network state for error guidance. Never changes the selected network or VPN. */
+ private void compatibilityHelp(String explanation){
+  android.text.SpannableString message=new android.text.SpannableString(explanation+"\nКак проверить совместимость");
+  message.setSpan(new android.text.style.ClickableSpan(){
+   @Override public void onClick(View view){
+    new android.app.AlertDialog.Builder(MainActivity.this).setTitle("Как проверить совместимость")
+     .setMessage("1. В «Ещё» открой «Журнал диагностики». Сверь модель, HW и FW с данными в KADSP.\n\n2. Сохрани «Ещё → Экспорт логов ZIP» и передай разработчику для проверки карты адресов.\n\nСамо отличие номера прошивки не запрещает запись.")
+     .setPositiveButton("Понятно",null).show();
+   }
+  },explanation.length()+1,message.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+  status.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
+  status.setText(message);
+ }
+
  private String connectionFailureText(Exception error,String compatibilityNotice){
   boolean mobile=false,vpn=false;
   if(compatibilityNotice==null){

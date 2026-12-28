@@ -48,8 +48,17 @@ with socket.create_server(('127.0.0.1',7001)) as listener:
         header=conn.recv(32,socket.MSG_WAITALL)
         if len(header)!=32 or header[1]!=0x30:
             raise AssertionError('Expected identification only')
+        # Force the fallback before testing cancellation. A slow UI dump can
+        # otherwise outlive the 2500 ms initial identification deadline.
+    fallback,_=listener.accept()
+    with fallback:
+        fallback.settimeout(4)
+        header=fallback.recv(32,socket.MSG_WAITALL)
+        if len(header)!=32 or header[1]!=0x30:
+            raise AssertionError('Expected fallback identification')
+        print('Fallback identification received before cancellation')
         smoke.tap('Отменить подключение')
-        if conn.recv(32):
+        if fallback.recv(32):
             raise AssertionError('Unexpected command after cancellation')
     smoke.find('Подключение отменено.')
     adb('shell','input','keyevent','KEYCODE_HOME')

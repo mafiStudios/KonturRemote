@@ -23,7 +23,13 @@ def find(value, prop='text', timeout=18):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         try:
-            for node in hierarchy().iter('node'):
+            nodes = list(hierarchy().iter('node'))
+            if any(n.get('text') == "Pixel Launcher isn't responding" for n in nodes):
+                wait = next((bounds(n) for n in nodes if n.get('text') == 'Wait'), None)
+                if wait:
+                    adb('shell', 'input', 'tap', *map(str, wait))
+                    continue
+            for node in nodes:
                 if node.get(prop, '').casefold() == value.casefold() and bounds(node):
                     return node
         except (ET.ParseError, subprocess.CalledProcessError):
