@@ -28,8 +28,10 @@ if smoke.find('IP-адрес процессора','content-desc').get('text')!=
     raise AssertionError('Unexpected emulator address')
 smoke.tap('Готово')
 with socket.create_server(('127.0.0.1',7001)) as listener:
-    listener.settimeout(12)
     restricted='--restricted' in sys.argv
+    # Android can silently drop SYN packets under RESTRICT_LOCAL_NETWORK.
+    # Wait through initial and fallback attempts, including the final UI update.
+    listener.settimeout(35 if restricted else 12)
     start=time.monotonic()
     smoke.tap('Подключиться')
     try:

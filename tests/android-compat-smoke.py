@@ -54,7 +54,14 @@ def run(directory, landscape=False):
     for model in ('A8','C8','PA6','PA8'):
         smoke.tap('Попробовать демо · без процессора')
         smoke.tap(model)
+        # The picker and demo home have the same title. Only retry if
+        # the picker is still open and the requested model is still visible.
         smoke.find('Демо-режим')
+        labels = {n.get('text', '').casefold() for n in smoke.hierarchy().iter('node')}
+        if {'a8','c8','pa6','pa8','отмена'}.issubset(labels):
+            print('Picker still open, selecting', model, flush=True)
+            smoke.tap(model)
+            smoke.find('Демо-режим')
         smoke.tap('Пульт',scroll=True)
         smoke.find('Общая громкость','content-desc')
         smoke.find('Выходы сабвуфера','content-desc')
