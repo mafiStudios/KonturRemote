@@ -213,19 +213,16 @@ final class PaEditor {
         // Close paths before changing levels, and open the new paths last.
         for(int i=0;i<14+state.outputs;i++)
             if(!state.muted(i)&&saved.muted(i))plan.add("Mute",i,plan.editor.mute(i,true));
-        if(wanted[71]!=state.settings[71]){
-            int source=digitalInput(wanted);
-            if(source<0)throw new IOException("Неизвестный источник SPDIF PA");
-            plan.add("SPDIF",-1,plan.editor.digitalInput(source==1));
-        }
         for(int i=14;i<14+state.outputs;i++)for(int j=0;j<14;j++){
             int p=tag(i)+944+4*j;
             long next=Snapshot.value(wanted,p);
             if(next<Snapshot.value(state.settings,p))plan.add("Микшер",i,plan.editor.routeLevel(j,i,next));
         }
+        // A partial recall must not boost an output before its new filters are installed.
+        for(int i=0;i<14+state.outputs;i++)
+            if(state.gainDb(i)>saved.gainDb(i))plan.add("Усиление",i,plan.editor.gain(i,saved.gainDb(i)));
         for(int i=0;i<14+state.outputs;i++){
             if(state.inverted(i)!=saved.inverted(i))plan.add("Полярность",i,plan.editor.polarity(i,saved.inverted(i)));
-            if(state.gainDb(i)!=saved.gainDb(i))plan.add("Усиление",i,plan.editor.gain(i,saved.gainDb(i)));
             if(Double.compare(state.delayMs(i),saved.delayMs(i))!=0)
                 plan.add("Задержка",i,plan.editor.delay(i,saved.delayMs(i)));
             for(int j=0;j<state.bands(i);j++){
@@ -239,6 +236,13 @@ final class PaEditor {
                         wanted[p+81],wanted[p+82],wanted[p+80]==0),wanted,p,hp));
             }
         }
+        if(wanted[71]!=state.settings[71]){
+            int source=digitalInput(wanted);
+            if(source<0)throw new IOException("Неизвестный источник SPDIF PA");
+            plan.add("SPDIF",-1,plan.editor.digitalInput(source==1));
+        }
+        for(int i=0;i<14+state.outputs;i++)
+            if(state.gainDb(i)<saved.gainDb(i))plan.add("Усиление",i,plan.editor.gain(i,saved.gainDb(i)));
         for(int i=14;i<14+state.outputs;i++)for(int j=0;j<14;j++){
             int p=tag(i)+944+4*j;
             long next=Snapshot.value(wanted,p);
