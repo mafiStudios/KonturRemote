@@ -17,7 +17,33 @@ def check_master(model, expected):
         raise AssertionError(f'{model}: expected master {expected}, got {actual!r}')
 
 
-def check_remote(model):
+def rotate_display(rotation, expected_size):
+    for _ in range(10):
+        smoke.adb('shell', 'wm', 'user-rotation', 'lock', str(rotation))
+        time.sleep(1)
+        frame = smoke.adb('exec-out', 'screencap', '-p')
+        if len(frame) >= 24 and struct.unpack_from('>2I', frame, 16) == expected_size:
+            return
+    raise AssertionError(f'Expected display size {expected_size} after rotation {rotation}')
+
+
+def check_master_rotation(model, expected):
+    check_master(model, expected)
+    auto = smoke.adb('shell', 'settings', 'get', 'system', 'accelerometer_rotation').strip()
+    try:
+        rotate_display(1, (1728, 864))
+        check_master(model, expected)
+    finally:
+        try:
+            rotate_display(0, (864, 1728))
+        finally:
+            if auto == b'1':
+                smoke.adb('shell', 'wm', 'user-rotation', 'free')
+    check_master(model, expected)
+    print(model, 'master retained through landscape and portrait:', expected, flush=True)
+
+
+def check_remote(model, rotate=False):
     check_master(model, '+0.00 дБ')
     smoke.tap('Глобальный Mute', 'content-desc')
     smoke.find('Снять глобальный Mute', 'content-desc')
@@ -26,6 +52,8 @@ def check_remote(model):
 
     for action, expected in [('Убавить', '-1.00 дБ'), ('Прибавить', '+0.00 дБ')]:
         smoke.tap(f'{action} · Общая громкость', 'content-desc')
+        if rotate and action == 'Убавить':
+            check_master_rotation(model, expected)
         # Reopen to check the retained master offset, not the slider preview.
         smoke.tap('Назад', 'content-desc')
         smoke.tap('Пульт', scroll=True)
@@ -37,15 +65,9 @@ def run(directory, landscape=False):
     smoke.adb('shell','am','force-stop','local.kontur.remote')
     smoke.adb('shell','wm','size','600x1024' if landscape else '864x1728')
     smoke.adb('shell','wm','density','160' if landscape else '384')
+    api33_phone = not landscape and smoke.adb('shell', 'getprop', 'ro.build.version.sdk').strip() == b'33'
     if landscape:
-        for _ in range(10):
-            smoke.adb('shell','wm','user-rotation','lock','1')
-            time.sleep(1)
-            frame=smoke.adb('exec-out','screencap','-p')
-            if len(frame)>=24 and struct.unpack_from('>2I',frame,16)==(1024,600):
-                break
-        else:
-            raise AssertionError('Expected 1024x600 landscape display')
+        rotate_display(1, (1024, 600))
     smoke.adb('shell','wm','dismiss-keyguard',check=False)
     smoke.adb('shell','input','keyevent','82',check=False)
     smoke.adb('shell','am','start','-W','-n','local.kontur.remote/.MainActivity')
@@ -65,7 +87,7 @@ def run(directory, landscape=False):
         smoke.tap('Пульт',scroll=True)
         smoke.find('Общая громкость','content-desc')
         smoke.find('Выходы сабвуфера','content-desc')
-        check_remote(model)
+        check_remote(model, rotate=api33_phone and model == 'A8')
         smoke.screenshot(directory,f'{model}-remote')
         smoke.tap('Назад','content-desc')
         smoke.tap('Настроить каналы  ›',scroll=True)
@@ -79,7 +101,7 @@ def run(directory, landscape=False):
         smoke.tap('Микшер')
         smoke.find('Вход 1 · регулятор уровня маршрута','content-desc')
         smoke.screenshot(directory,f'{model}-mixer')
-        if not landscape and smoke.adb('shell','getprop','ro.build.version.sdk').strip()==b'33':
+        if api33_phone:
             smoke.check_mixer_input()
             print(model, 'mixer drag, partial input and confirmation passed', flush=True)
         smoke.tap('Назад','content-desc')

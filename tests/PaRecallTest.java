@@ -1,6 +1,8 @@
 package local.kontur.remote;
 import java.io.*;
 import java.nio.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import static local.kontur.remote.PaAdaptiveTest.*;
 
@@ -128,6 +130,45 @@ public class PaRecallTest {
   byte[] bad=state.settings.clone();bad[71]=2;
   try{editor.recall(editor.copy(bad));throw new AssertionError("Unsupported SPDIF");}catch(IOException expected){}
  }
+ static void interruptedReplacement(Path file,PaProtocol.State initial,PaProtocol.State changed)throws Exception{
+  Path previous=file.resolveSibling(file.getFileName()+".previous");
+  Files.move(file,previous,java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+  PaCheckpoint backup=new PaCheckpoint(file.getParent().toFile(),initial);
+  if(!Arrays.equals(backup.load().settings,changed.settings))throw new AssertionError("Interrupted replacement lost backup");
+
+  // A directory at the destination prevents publishing the temporary file even as administrator.
+  Files.createDirectory(file);
+  try{
+   try{backup.save();throw new AssertionError("Failed replacement reported success");}
+   catch(IOException expected){}
+   try(java.util.stream.Stream<Path> entries=Files.list(file.getParent())){
+    if(entries.anyMatch(path->path.toString().endsWith(".tmp")))throw new AssertionError("Leaked temporary backup");
+   }
+  }finally{Files.delete(file);}
+  PaCheckpoint reopened=new PaCheckpoint(file.getParent().toFile(),initial);
+  PaEditor.Change restore=new PaEditor(initial).recall(reopened.load());
+  if(restore.packets.length!=1||!Arrays.equals(restore.data,changed.settings))
+   throw new AssertionError("Failed save damaged the previous restore point");
+  reopened.save();
+  if(!Arrays.equals(reopened.load().settings,initial.settings))throw new AssertionError("Stale backup after retry");
+ }
+
+ static void invalidCheckpoint(Path file,PaCheckpoint backup,PaProtocol.State initial)throws Exception{
+  byte[] valid=Files.readAllBytes(file);
+  byte[] wrongSlot=valid.clone();
+  wrongSlot[132]=(byte)(initial.settings[0]==1?2:1);
+  byte[] wrongDevice=valid.clone();
+  wrongDevice[4+4]^=1; // Serial number in the embedded identity.
+  for(byte[] foreign:new byte[][]{wrongSlot,wrongDevice})
+   ByteBuffer.wrap(foreign).putInt(0,(int)Protocol.crc(foreign,4));
+  for(byte[] invalid:new byte[][]{Arrays.copyOf(valid,valid.length-1),Arrays.copyOf(valid,valid.length+1),wrongSlot,wrongDevice}){
+   Files.write(file,invalid);
+   try{backup.load();throw new AssertionError("Invalid checkpoint or silent fallback to older settings");}
+   catch(IOException expected){}
+  }
+  Files.write(file,valid);
+ }
+
  static void checkpoint(int model)throws Exception{
   PaProtocol.State initial=new PaDemoDevice(new FileInputStream("app/src/main/assets/demo/pa"+model+".bin")).state();
   java.nio.file.Path dir=java.nio.file.Files.createTempDirectory("pa-before");
@@ -145,6 +186,8 @@ public class PaRecallTest {
    try{new PaCheckpoint(dir.toFile(),new PaProtocol.State(initial.identity,settings,initial.slots,new byte[0])).load();throw new AssertionError("Wrong slot");}
    catch(FileNotFoundException expected){}
    File file=dir.toFile().listFiles((folder,name)->name.endsWith(".bin"))[0];
+   interruptedReplacement(file.toPath(),initial,changed);
+   invalidCheckpoint(file.toPath(),backup,initial);
    try{new PaCheckpoint(file,initial).save();throw new AssertionError("Invalid directory accepted");}
    catch(IOException expected){}
    try(RandomAccessFile out=new RandomAccessFile(file,"rw")){out.seek(10);int original=out.read();out.seek(10);out.write(original^1);}

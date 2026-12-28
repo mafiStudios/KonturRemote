@@ -38,9 +38,52 @@ public final class VolumeSessionTest {
    throw new AssertionError("Pending steps survived disconnect");
  }
 
+ private static void twentyMasterSteps(){
+  VolumeSession session=new VolumeSession();
+  session.restore(new int[]{0,8});
+  VolumeSession.Ticket first=session.begin(0,-4);
+  for(int step=2;step<=20;step++){
+   session.request(0,session.position(0)-4);
+   if(session.position(0)!=-4*step||session.offset(0)!=0||session.offset(1)!=8)
+    throw new AssertionError("Wrong master preview before ACK at step "+step);
+  }
+  if(!session.confirm(first)||session.offset(0)!=-4||session.consume(0)!=-80)
+   throw new AssertionError("First ACK lost the twentieth step");
+  VolumeSession.Ticket last=session.begin(0,-80);
+  if(!session.confirm(last)||session.offset(0)!=-80||session.offset(1)!=8||!session.canRetarget())
+   throw new AssertionError("Master burst did not settle independently");
+ }
+
+ private static void alternatingDisconnects(){
+  for(int cut=1;cut<=20;cut++){
+   VolumeSession session=new VolumeSession();
+   session.restore(new int[]{-8,-12});
+   VolumeSession.Ticket active=session.begin(0,-12);
+   for(int step=2;step<=cut;step++){
+    int fader=step%2==0?1:0;
+    session.request(fader,session.position(fader)+(fader==0?-4:4));
+    if(step==10){
+     if(!session.confirm(active))throw new AssertionError("Mid-burst ACK rejected");
+     active=session.begin(1,session.consume(1));
+    }
+    if(session.position(0)!=-8-4*((step+1)/2)||session.position(1)!=-12+4*(step/2))
+     throw new AssertionError("Alternating position lost at step "+step);
+   }
+   session.cancel();
+   int confirmedMaster=cut<10?-8:-12;
+   if(!session.canRetarget()||session.position(0)!=confirmedMaster||session.position(1)!=-12)
+    throw new AssertionError("Disconnect retained queued steps at "+cut);
+   VolumeSession.Ticket next=session.begin(active.fader,active.value);
+   if(session.confirm(active)||!session.confirm(next))
+    throw new AssertionError("Late ACK confused identical adjustments at "+cut);
+  }
+ }
+
  public static void main(String[] args){
   historyAndRecovery();
   rapidSteps();
+  twentyMasterSteps();
+  alternatingDisconnects();
   for(int[] model:new int[][]{{8,10},{14,10},{14,12}}){
    int inputs=model[0],n=model[1];
    int mask=((1<<n)-1)<<inputs;

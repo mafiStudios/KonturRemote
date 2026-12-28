@@ -39,7 +39,7 @@ with socket.create_server(('127.0.0.1',7001)) as listener:
     except TimeoutError:
         visible=[n.get('text') for n in smoke.hierarchy().iter('node') if n.get('text')]
         print(visible)
-        if restricted and any('Настройки недоступны' in t for t in visible):
+        if restricted and any('Настройки недоступны' in t and 'локальной сети' in t for t in visible):
             print('Android 16 restricted network: no TCP connection and visible error')
             sys.exit(0)
         raise

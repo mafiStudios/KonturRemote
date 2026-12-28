@@ -2378,16 +2378,17 @@ public class MainActivity extends Activity {
     return connection(target,meters,attempt,meters?700:Protocol.TCP_CONNECT_TIMEOUT_MS);
  }
  private Protocol.Connect connection(InetAddress target,boolean meters,ConnectionAttempt attempt,int connectTimeout)throws IOException{
-    ConnectivityManager cm=(ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
-    final Network network;
-    try{network=target.isLoopbackAddress()?null:selectWifiNetwork(cm,target,meters);}
-    catch(SecurityException denied){throw new IOException(ConnectionNotice.describe(denied),denied);}
-    if(!meters)line(network==null?"Локальное подключение":"Для соединений с DSP выбрана сеть "+network);
-    if(attempt!=null&&connectingDevice==attempt&&network!=null){
-     attempt.networkLabel=" · Wi-Fi №"+network;
-     if(attempt.model.isEmpty())connectionStage(attempt,"Определяем процессор…");
-    }
+    // A cached connector can outlive the Wi-Fi network used for its first socket.
     return ()->{
+     ConnectivityManager cm=(ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
+     final Network network;
+     try{network=target.isLoopbackAddress()?null:selectWifiNetwork(cm,target,meters);}
+     catch(SecurityException denied){throw new IOException(ConnectionNotice.describe(denied),denied);}
+     if(!meters)line(network==null?"Локальное подключение":"Для соединений с DSP выбрана сеть "+network);
+     if(attempt!=null&&connectingDevice==attempt&&network!=null){
+      attempt.networkLabel=" · Wi-Fi №"+network;
+      if(attempt.model.isEmpty())connectionStage(attempt,"Определяем процессор…");
+     }
      if(!meters)line("TCP: подключение к "+target.getHostAddress()+":7001");
      Socket s=null;
      try{
