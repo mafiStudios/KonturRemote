@@ -11,6 +11,23 @@ public class BackupTest {
   File first=Backup.originalFolder(dir,1),second=Backup.originalFolder(dir,2);
   Backup.preserveRead(first,a);Backup.preserveRead(second,b);
   if(!Arrays.equals(a,Backup.load(first))||!Arrays.equals(b,Backup.load(second)))throw new AssertionError("Serial scope");
+  // An old unscoped original must never be attached to a device without a serial.
+  for(long serial:new long[]{-1,0,0xffffffffL}){
+   try{Backup.originalFolder(dir,serial);throw new AssertionError("Anonymous device accepted");}
+   catch(IOException expected){}
+  }
+  if(!Arrays.equals(a,Backup.load(dir)))throw new AssertionError("Legacy original changed");
+  File blocked=new File(dir,"A8-3");
+  Files.write(blocked.toPath(),a);
+  try{Backup.originalFolder(dir,3);throw new AssertionError("Storage failure ignored");}
+  catch(IOException expected){}
+  if(!Arrays.equals(a,Files.readAllBytes(blocked.toPath())))throw new AssertionError("Unexpected replacement");
+  Files.delete(blocked.toPath());
+  ByteArrayOutputStream exported=new ByteArrayOutputStream();
+  Backup.export(exported,Backup.load(second));
+  try(java.util.zip.ZipInputStream zip=new java.util.zip.ZipInputStream(new ByteArrayInputStream(exported.toByteArray()))){
+   if(!zip.getNextEntry().getName().equals("original.bin")||!Arrays.equals(zip.readAllBytes(),b))throw new AssertionError("Wrong serial in ZIP");
+  }
   for(File f:new File[]{first,second}){
    Files.delete(new File(f,"original.bin").toPath());Files.delete(new File(f,"original.sha256").toPath());Files.delete(f.toPath());
   }

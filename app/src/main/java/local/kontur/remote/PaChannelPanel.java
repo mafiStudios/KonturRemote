@@ -15,6 +15,8 @@ import static local.kontur.remote.FriendlyUi.*;
 
 /** A verified device is controlled directly. Unknown address maps are read-only. */
 final class PaChannelPanel {
+    private final String volumeSessionId=java.util.UUID.randomUUID().toString();
+    String volumeScope(){return VolumeHistory.paScope(state.model,state.serial,demo(),volumeSessionId);}
     volatile PaProtocol.State state;
     private final Protocol.Connect link;
     interface Export { void save(byte[] asw,int slot); }

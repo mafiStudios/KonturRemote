@@ -37,6 +37,7 @@ public final class ExchangeTraceTest {
  public static void main(String[] args)throws Exception{
   File root=Files.createTempDirectory("kontur-log-test").toFile();
   ExchangeTrace first=new ExchangeTrace(root);
+  first.log("Kontur Remote test-version · Android test-os\n");
   first.log("first device");
   boolean[] configured={false};
   try(Socket socket=first.attach(new Socket(){
@@ -52,6 +53,13 @@ public final class ExchangeTraceTest {
   long last=ExchangeTrace.lastActivity(dir);
   ExchangeTrace second=new ExchangeTrace(root);
   second.log("second device");second.flushLog();
+  try{
+   ExchangeTrace.archived(dir).export(new OutputStream(){
+    int left=64;
+    public void write(int b)throws IOException{if(--left<0)throw new IOException("full");}
+   },"report");
+   throw new AssertionError("Reported success on interrupted export");
+  }catch(IOException expected){check("full".equals(expected.getMessage()),"Unexpected export error");}
   File exported=new File(root,"saved.zip");
   try(OutputStream out=new FileOutputStream(exported)){
    check(ExchangeTrace.archived(dir).export(out,"report"),"Archive not complete");
@@ -59,6 +67,7 @@ public final class ExchangeTraceTest {
   try(ZipInputStream zip=new ZipInputStream(new FileInputStream(exported))){
    zip.getNextEntry();
    String journal=new String(zip.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
+   check(journal.contains("test-version"),"Missing original version after retry");
    check(journal.contains("first device")&&!journal.contains("second device"),"Session mix");
    zip.getNextEntry();check(java.util.Arrays.equals(zip.readAllBytes(),new byte[]{1,2,3}),"Lost wire data");
   }

@@ -463,8 +463,8 @@ public class MainActivity extends Activity {
    int inputs=isPa?14:8;
    String scope,volumeKey;
    if(isPa){
-    String key=pa.demo()?"demo-"+pa.state.model:pa.state.model+"-"+pa.state.serial;
-    volumeKey=key+"-volume";scope=isDemo?volumeKey:pa.state.model+"-"+pa.state.serial;
+    String key=pa.volumeScope();
+    volumeKey=key+"-volume";scope=VolumeHistory.historyScope(volumeKey,true,isDemo);
    }else{
     volumeKey=isDemo?(c8Connected?"demo-c8-volume":"demo-volume"):(c8Connected?"c8":"a8")+"-volume-"+deviceSerial;
     scope=volumeKey;
@@ -680,11 +680,14 @@ public class MainActivity extends Activity {
   return diagnosticHeader()+"\n\n"+journalText();
  }
 
- private String diagnosticHeader(){
+ private String diagnosticVersion(){
   String version="";
   try{version=getPackageManager().getPackageInfo(getPackageName(),0).versionName+" ";}
   catch(android.content.pm.PackageManager.NameNotFoundException ignored){}
-  return "Kontur Remote "+version+"· Android "+android.os.Build.VERSION.RELEASE+"\n"
+  return "Kontur Remote "+version+"· Android "+android.os.Build.VERSION.RELEASE;
+ }
+ private String diagnosticHeader(){
+  return diagnosticVersion()+"\n"
    +(pa!=null?pa.label()+" · "+PaProtocol.describe(pa.state.identity):demo!=null?"Демо":c8Connected?"Контур C8":settingsTarget!=null?"Контур A8":"Подключение не установлено")
    +(pa!=null||firmware.isEmpty()?"":" · HW / выходной протокол "+firmware);
  }
@@ -787,7 +790,10 @@ public class MainActivity extends Activity {
   ExchangeTrace previous=exchangeTrace;
   exchangeTrace=null;
   if(previous!=null)previous.close();
-  try{exchangeTrace=createTrace();}
+  try{
+   exchangeTrace=createTrace();
+   line(diagnosticVersion()+" · "+new SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z",Locale.ROOT).format(new Date()));
+  }
   catch(IOException error){line("Полный журнал недоступен: "+error.getMessage());}
  }
  private synchronized void clearJournal(){journal.setLength(0);}
@@ -1017,8 +1023,7 @@ public class MainActivity extends Activity {
   PaProtocol.State state=session.state;
   LinearLayout layout=new LinearLayout(this);
   android.app.Dialog screen=fullScreen(layout);
-  String key=session.demo()?"demo-"+state.model:
-   state.serial>0&&state.serial!=0xffffffffL?state.model+"-"+state.serial:"session-"+System.identityHashCode(session)+state.model;
+  String key=session.volumeScope();
   ChannelPanel panel=new ChannelPanel(this,state.settings,Snapshot.paChannels(state.settings,14+state.outputs),
     session.writable()?session::write:null,screen::dismiss,session.demo(),"Настройка звука",mixerMemory,key,tabletMode(),false,state);
   panel.setVolumeScope(key+"-volume",state.firmware);
@@ -2780,7 +2785,8 @@ public class MainActivity extends Activity {
       if(out==null)throw new IOException("Не удалось открыть файл");
       return trace.export(out,report);
      }
-    },saved->toast(saved?"Полный отчёт сохранён":"Сохранён неполный отчёт. Запись журнала прерывалась."),this::fileError);
+    },saved->toast(saved?"Полный отчёт сохранён":"Сохранён неполный отчёт. Запись журнала прерывалась."),
+     error->toast("Отчёт не сохранён. "+(error.getMessage()==null?"Проверьте доступ к файлу.":error.getMessage())));
    }
    return;
   }

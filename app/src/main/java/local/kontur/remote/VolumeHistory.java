@@ -4,6 +4,14 @@ package local.kontur.remote;
 final class VolumeHistory {
  static final int MAX_OFFSET=288;
  private VolumeHistory(){}
+ static String paScope(String model,long serial,boolean demo,String session){
+  if(demo)return "demo-"+model;
+  return serial>0&&serial<0xffffffffL?model+"-"+serial:"session-"+session+"-"+model;
+ }
+ static String historyScope(String volumeKey,boolean pa,boolean demo){
+  // Keep the existing key for known PA serials. Anonymous devices use the session scope.
+  return pa&&!demo&&volumeKey.endsWith("-volume")?volumeKey.substring(0,volumeKey.length()-7):volumeKey;
+ }
  static String encode(int master,int sub,String signature){
   return master+"|"+sub+"|"+signature;
  }

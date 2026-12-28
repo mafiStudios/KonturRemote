@@ -24,7 +24,7 @@ def find(value, prop='text', timeout=18):
     while time.monotonic() < end:
         try:
             nodes = list(hierarchy().iter('node'))
-            if any(n.get('text') == "Pixel Launcher isn't responding" for n in nodes):
+            if any(n.get('text') in ("Pixel Launcher isn't responding", "Quickstep isn't responding") for n in nodes):
                 wait = next((bounds(n) for n in nodes if n.get('text') == 'Wait'), None)
                 if wait:
                     adb('shell', 'input', 'tap', *map(str, wait))

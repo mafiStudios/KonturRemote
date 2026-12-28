@@ -513,7 +513,7 @@ final class ChannelPanel extends LinearLayout {
  private void refreshMasterMode(){if(masterMode!=null)masterMode.setEnabled(canRetargetVolume());}
 
  private String volumeHistoryKey(){
-  String scope=pa&&!demo?paState.model+"-"+paState.serial:volumeKey;
+  String scope=VolumeHistory.historyScope(volumeKey,pa,demo);
   return scope+"-volume-history-"+muteFirmware+"-"+activePreset();
  }
 
