@@ -6,6 +6,22 @@ final class ConnectionNotice {
  static String readComplete(boolean presetsAvailable){
   return presetsAvailable?"Настройки считаны. Можно менять звук.":"Каналы доступны. Список пресетов не считан.";
  }
+ static String describe(Exception error){
+  String detail=error.getMessage();
+  // Preserve the protocol stage and byte counts in localized errors.
+  if(detail!=null&&(detail.startsWith("Тайм-аут этапа")||detail.startsWith("Общий тайм-аут")))return detail;
+  if(error instanceof SecurityException||error.getCause() instanceof SecurityException)
+   return "Android запретил доступ к сети. Проверь разрешения приложения и доступ к локальной сети.";
+  if(error instanceof java.net.NoRouteToHostException)
+   return "Нет маршрута к процессору. Проверь Wi-Fi Контура и IP-адрес.";
+  if(error instanceof java.net.ConnectException)
+   return "Соединение с DSP не установлено. Проверь IP-адрес, питание и Wi-Fi Контура.";
+  if(error instanceof java.net.SocketTimeoutException)
+   return "Истекло время ожидания ответа от DSP.";
+  if(error instanceof java.io.EOFException)
+   return "Соединение закрылось до окончания чтения ответа DSP.";
+  return error.getMessage();
+ }
  static String readFailed(String detail,String fallback,String compatibilityNotice){
   return readFailed(detail,fallback,compatibilityNotice,false,false);
  }

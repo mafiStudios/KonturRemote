@@ -15,6 +15,7 @@ final class PaProtocol {
     private final OutputStream output;
     private final Socket socket;
     private long deadline;
+    private int replyTimeout=Protocol.SETTINGS_BLOCK_TIMEOUT_MS;
     private final Protocol.CommandTiming timing=new Protocol.CommandTiming();
     private int number = 10;
 
@@ -26,7 +27,7 @@ final class PaProtocol {
     }
 
     private byte[] read(int size) throws IOException {
-        return timing.reply(input, socket, size, Protocol.SETTINGS_BLOCK_TIMEOUT_MS, deadline, "PA");
+        return timing.reply(input, socket, size, replyTimeout, deadline, "PA");
     }
 
     private static byte[] service(int status, int number, int id) {
@@ -42,11 +43,17 @@ final class PaProtocol {
 
     // 0x24 and 0x25 share the level prefix and the two-byte preset number.
     // Their optional feedback can change length even within one session.
+    static boolean supportedMeters(byte[] id,int outputs){
+        return u16(id,68)==0 && u16(id,66)==4*(14+outputs);
+    }
+
     static boolean knownLevels(int outputs,long size){
         return (outputs==10||outputs==12) && size>=4*(14+outputs)+2 && size<=MAX_TRANSFER;
     }
 
     private static final long POLL_NANOS=550_000_000L;
+    static final int EDIT_CONNECT_MS=1000;
+    private static final long EDIT_HANDSHAKE_NANOS=1_000_000_000L;
     private static final long EXTENDED_NANOS=3_000_000_000L;
     // First block holds 498 bytes. Following block IDs run from 11 to 255.
     private static final int MAX_TRANSFER=498+245*503;
@@ -193,7 +200,7 @@ final class PaProtocol {
         }
         boolean routed(int input, int output) {
             if (input < 0 || input >= 14 || output < 14) throw new IndexOutOfBoundsException();
-            return settings[gainTag(output) + 944 + 4*input] != 0;
+            return Snapshot.value(settings,gainTag(output)+944+4*input)!=0;
         }
         boolean muted(int i) { return settings[gainTag(i) - 5] == 0; }
         boolean inverted(int i) { return settings[gainTag(i) - 1] != 0; }
@@ -274,7 +281,7 @@ final class PaProtocol {
     private void upload(int op,int slot,byte[] payload) throws IOException {
         byte[] header=request(op,0);
         ByteBuffer v=ByteBuffer.wrap(header).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-        v.putInt(7,payload.length).putInt(11,op==0x40 ? slot : payload.length);
+        v.putInt(7,payload.length).putInt(11,op==0x40||op==0x44 ? slot : payload.length);
         seal(header);
         timing.sendPacket(output,header);
         expect(8,0);
@@ -287,11 +294,11 @@ final class PaProtocol {
             ByteBuffer.wrap(block).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt((int)Protocol.crc(block,4));
             timing.sendPacket(output,service(6,number,id));
             timing.sendPacket(output,block);
-            if(op==0x28 && payload.length==136 && p+size==payload.length){
+            if((op==0x40 || (op==0x28 && payload.length==136)) && p+size==payload.length){
                 byte[] reply=read(5);
                 if(!Arrays.equals(reply,service(7,number,id)) && !Arrays.equals(reply,service(9,number,id)))
-                    throw new IOException("Неверное подтверждение кроссовера PA");
-            }else expect(p+size==payload.length ? 7 : 6,id);
+                    throw new IOException(op==0x40?"Неверное подтверждение пресета PA":"Неверное подтверждение кроссовера PA");
+            }else expect(p+size==payload.length ? 7 : 9,id);
         }
         number=(number+1)&255;
     }
@@ -365,21 +372,38 @@ final class PaProtocol {
         if(cancelled==null||cancelled.requested())throw new IOException("Сеанс закрыт");
     }
 
+    private boolean editAttempted;
     private void sendEdit(PaEditor.Change change,Protocol.WriteCancelled cancelled)throws IOException{
+        editAttempted=false;
+        replyTimeout=1000;
         for(byte[] packet:change.packets){
             if(cancelled!=null && cancelled.requested())throw new IOException("Запись прервана");
-            if(packet.length!=32){upload(0x28,0,packet);continue;}
+            if(packet.length!=32){editAttempted=true;upload(0x28,0,packet);continue;}
             byte[] cmd=packet.clone();
             cmd[6]=(byte)number;
             seal(cmd);
+            editAttempted=true;
             timing.sendPacket(output,cmd);
             expect(8,0);
             number=(number+1)&255;
         }
     }
 
+    static final class SlotChanged extends IOException {
+        final State current;
+        SlotChanged(){this((State)null);}
+        SlotChanged(State current){
+            super("На процессоре сменился пресет. Прежняя команда отменена.");
+            this.current=current;
+        }
+        SlotChanged(IOException cause){
+            super("Переключение пресета PA не подтверждено. Команду не повторяем.",cause);
+            current=null;
+        }
+    }
+
     static final class NotSent extends IOException {
-        NotSent(IOException cause){super("Нет ответа DSP. Команда не отправлена.",cause);}
+        NotSent(IOException cause){super("Слот PA не подтверждён. Команда не отправлена.",cause);}
     }
 
     // Owned by the device worker. A failed write is never replayed.
@@ -388,38 +412,64 @@ final class PaProtocol {
         private final Protocol.Log log;
         private PaProtocol pa;
         private byte[] meters;
+        private boolean needsSlotCheck, confirmedBySnapshot;
+        private boolean pendingWrite;
+        boolean consumePendingWrite(){
+            boolean pending=pendingWrite;
+            pendingWrite=false;
+            return pending;
+        }
         private long lastExtended;
-        private boolean extendedSupported=true;
+        interface Clock {long now();}
+        private final Clock scheduleClock;
+
         private final int[] reported=new int[2];
         int meterCommand(long now){
-            if(extendedSupported && now-lastExtended>=EXTENDED_NANOS){
+            if(now-lastExtended>=EXTENDED_NANOS){
                 lastExtended=now;
                 return 0x25;
             }
             return 0x24;
         }
-        Live(Protocol.Connect link,Protocol.Log log){this.link=link;this.log=log;}
+        Live(Protocol.Connect link,Protocol.Log log){this(link,log,System::nanoTime);}
+        Live(Protocol.Connect link,Protocol.Log log,Clock clock){this.link=link;this.log=log;this.scheduleClock=clock;}
         public void close(){
-            if(pa!=null)try{pa.socket.close();}catch(IOException ignored){}
+            // After a disconnect the preset may have changed even if meters never carried a slot.
+            if(pa!=null){
+                needsSlotCheck=true;
+                try{pa.socket.close();}catch(IOException ignored){}
+            }
             pa=null;
+            confirmedBySnapshot=false;
             meters=null;
         }
         byte[] poll(State state)throws IOException{
+            return poll(state,false);
+        }
+        private byte[] poll(State state,boolean manual)throws IOException{
+            needsSlotCheck|=state.meters.length!=0;
             int op=0x24;
             try{
                 if(pa==null){
                     long start=System.nanoTime();
-                    Socket socket=link.open();
+                    Socket socket;
+                    try{socket=manual?link.openForEdit():link.open();}
+                    catch(IOException unavailable){
+                        Protocol.log(log,"PA: подключение TCP за "+(System.nanoTime()-start)/1000000+" мс не удалось: "+unavailable.getMessage());
+                        if(manual)throw new NotSent(unavailable);
+                        throw unavailable;
+                    }
                     try{
                         pa=new PaProtocol(socket);
-                        lastExtended=start;
-                        pa.deadline=start+POLL_NANOS;
+                        lastExtended=scheduleClock.now();
+                        pa.deadline=manual?System.nanoTime()+EDIT_HANDSHAKE_NANOS:start+POLL_NANOS;
                         socket.setTcpNoDelay(true);
                         Protocol.send(pa.output,Protocol.frame(0x30,new byte[0]));
                         byte[] id=pa.read(128);
                         link.verifyIdentity(id);
                         sameDevice(state.identity,id);
                     }catch(IOException|RuntimeException error){
+                        Protocol.log(log,"PA: ошибка идентификации 0x30 через "+(System.nanoTime()-start)/1000000+" мс: "+error.getMessage());
                         try{socket.close();}catch(IOException ignored){}
                         throw error;
                     }
@@ -428,15 +478,19 @@ final class PaProtocol {
                 else {
                     long now=System.nanoTime();
                     pa.deadline=now+POLL_NANOS;
-                    op=meterCommand(now);
+                    op=meterCommand(scheduleClock.now());
                 }
-                if(u16(state.identity,68)!=0)return meters=state.meters;
-                meters=pa.readData(op,0);
+                if(!supportedMeters(state.identity,state.outputs))return meters=new byte[0];
+                try{meters=pa.readData(op,0);}
+                catch(java.net.SocketException|java.io.EOFException|java.net.SocketTimeoutException transport){throw transport;}
+                catch(IOException invalid){throw new MeterFailure(invalid);}
                 if(!knownLevels(state.outputs,meters.length)){
                     Protocol.log(log,"PA: отсутствует полный блок уровней и номера пресета");
                     return meters=new byte[0];
                 }
-                if(activeSlot(state.identity,meters)!=(state.settings[0]&255))throw new IOException("Сменился пресет PA");
+                if(activeSlot(state.identity,meters)!=(state.settings[0]&255))throw new SlotChanged();
+                confirmedBySnapshot=false;
+                needsSlotCheck=true;
                 if(reported[op-0x24]!=meters.length){
                     reported[op-0x24]=meters.length;
                     Protocol.log(log,"PA 0x"+Integer.toHexString(op)+": "+meters.length+" байт, поля"+feedback(state.identity,meters));
@@ -444,7 +498,7 @@ final class PaProtocol {
                 return meters;
             }catch(IOException|RuntimeException error){
                 if(op==0x25){
-                    extendedSupported=false;
+                    lastExtended=scheduleClock.now();
                     Protocol.log(log,"Дополнительный ответ PA недоступен. Продолжаем обычный опрос 0x24.");
                 }
                 close();
@@ -452,17 +506,35 @@ final class PaProtocol {
             }
         }
         State edit(State state,PaEditor.Change change,Protocol.WriteCancelled cancelled)throws IOException{
+            pendingWrite=false;
             validateEdit(state,change,cancelled);
             if(pa==null){
-                try{poll(state);}
-                catch(java.net.SocketTimeoutException|java.net.SocketException|java.io.EOFException e){
+                try{poll(state,true);}
+                catch(MeterFailure|java.net.SocketTimeoutException|java.net.SocketException|java.io.EOFException e){
+                    Protocol.log(log,"PA: не удалось подтвердить слот перед записью: "+e.getMessage());
                     throw new NotSent(e);
                 }
+            }
+            if(needsSlotCheck&&meters.length==0&&!confirmedBySnapshot){
+                Protocol.log(log,"PA: номер слота отсутствует, однократное чтение настроек перед отправкой");
+                byte[] snapshot;
+                try{
+                    pa.deadline=System.nanoTime()+Protocol.DOWNLOAD_TOTAL_TIMEOUT_MS*1000000L;
+                    snapshot=pa.readData(0x41,state.settings.length);
+                }catch(IOException error){close();throw new NotSent(error);}
+                try{
+                    State current=new State(state.identity,snapshot,state.slots,new byte[0]);
+                    requireMap(current);
+                    if(snapshot[0]!=state.settings[0])throw new SlotChanged(current);
+                    same(state.settings,snapshot);
+                    confirmedBySnapshot=true;
+                }catch(IOException error){close();throw error;}
             }
             try{
                 pa.deadline=System.nanoTime()+Protocol.DOWNLOAD_TOTAL_TIMEOUT_MS*1000000L;
                 pa.timing.reset();
                 try{pa.sendEdit(change,cancelled);}
+                catch(IOException error){pendingWrite=pa.editAttempted;throw error;}
                 finally{Protocol.log(log,"PA: "+pa.timing.report());}
                 return new State(state.identity,change.data,state.slots,meters);
             }catch(IOException|RuntimeException error){close();throw error;}
@@ -472,6 +544,26 @@ final class PaProtocol {
     static State directEdit(Protocol.Connect link,State before,PaEditor.Change change,Protocol.WriteCancelled cancelled) throws IOException {
         validateEdit(before,change,cancelled);
         return transaction(link,before,change,0,null,cancelled);
+    }
+
+    static State renameBenchSlot(Protocol.Connect link,State before,int slot,String title)throws IOException{
+        if(!bench(before)||slot<2||slot>before.names.length||slot==(before.settings[0]&255))
+            throw new IOException("Выберите неактивный слот 2–10 на имитаторе");
+        byte[] name=Arrays.copyOfRange(new PaEditor(before).named(title),2,34);
+        try(Socket socket=link.open()){
+            if(!socket.getInetAddress().isLoopbackAddress())throw new IOException("Требуется локальный имитатор");
+            PaProtocol pa=new PaProtocol(socket);
+            Protocol.send(pa.output,Protocol.frame(0x30,new byte[0]));
+            byte[] id=pa.read(128);
+            link.verifyIdentity(id);
+            sameDevice(before.identity,id);
+            same(before.slots,pa.readData(0x43,0));
+            pa.upload(0x44,slot,name);
+            byte[] expected=before.slots.clone();
+            System.arraycopy(name,0,expected,(slot-1)*32,32);
+            same(expected,pa.readData(0x43,0));
+            return new State(id,before.settings,expected,before.meters);
+        }
     }
 
     static State switchSlot(Protocol.Connect link,State before,int slot,Protocol.WriteCancelled cancelled) throws IOException {
@@ -498,7 +590,9 @@ final class PaProtocol {
             sameDevice(before.identity,id);
             int n=before.settings.length;
             socket.setTcpNoDelay(true);
-            byte[] meters=before.meters.length==0?before.meters:pa.readData(0x24,0);
+            // 0x45 returns the selected slot and full settings. Optional meters must not veto the switch.
+            boolean selecting=direct && change==null && saveAs==null;
+            byte[] meters=selecting?new byte[0]:before.meters.length==0?before.meters:pa.readData(0x24,0);
             if(meters.length!=0 && (!knownLevels(before.outputs,meters.length)||activeSlot(before.identity,meters)!=(before.settings[0]&255)))throw new IOException("Сменился пресет PA");
             if(direct && (cancelled.requested()||Thread.currentThread().isInterrupted())) throw new IOException("Запись отменена");
             if(change!=null){
@@ -507,12 +601,19 @@ final class PaProtocol {
                 return new State(id,change.data,before.slots,meters);
             }
             if(saveAs==null){
-                // Slot selection itself returns the entire new snapshot.
-                byte[] selected=pa.transfer(pa.request(0x45,slot),n);
-                if((selected[0]&255)!=slot)throw new IOException("Смена пресета PA не подтверждена");
-                State result=new State(id,selected,pa.readData(0x43,0),meters.length==0?meters:pa.readData(0x24,0));
-                if(direct)requireMap(result);
-                return result;
+                // Once 0x45 is attempted, even a failed reply can leave another slot active.
+                byte[] request=pa.request(0x45,slot);
+                try{
+                    byte[] selected=pa.transfer(request,n);
+                    if((selected[0]&255)!=slot)throw new IOException("Смена пресета PA не подтверждена");
+                    State result=new State(id,selected,pa.readData(0x43,0),meters.length==0?meters:pa.readData(0x24,0));
+                    if(direct)requireMap(result);
+                    return result;
+                }catch(IOException failure){
+                    if(!selecting)throw failure;
+                    // The panel closes this session and refreshes the active slot once.
+                    throw new SlotChanged(failure);
+                }
             }
             // Only the local bench can overwrite a stored slot.
             same(before.settings,pa.readData(0x41,n));
@@ -537,22 +638,45 @@ final class PaProtocol {
         if(identity==null||identity.length!=128)throw new IOException("Неполная идентификация PA");
         String model = Protocol.identificationModel(identity);
         boolean pa8 = model.equals("Kontur Audio PA8");
-        if ((!pa8 && !model.equals("Kontur Audio PA6")) || identity[95] != 2 ||
-                u16(identity,66) != (pa8 ? 104 : 96)) {
+        if ((!pa8 && !model.equals("Kontur Audio PA6")) || identity[95] != 2) {
             throw new IOException("Неизвестная конфигурация PA");
         }
     }
 
     // The diagnostic capture opens a fresh connection for each operation.
+    private static final class MeterFailure extends IOException {
+        MeterFailure(IOException cause){super(cause.getMessage(),cause);}
+    }
+
+    static byte[] exportSlot(Protocol.Connect connect,State before,int slot)throws IOException{
+        if(slot<1||slot>before.names.length)throw new IOException("Нет такого слота PA");
+        try(Socket socket=connect.open()){
+            PaProtocol pa=new PaProtocol(socket);
+            Protocol.send(pa.output,Protocol.frame(0x30,new byte[0]));
+            byte[] id=pa.read(128);
+            connect.verifyIdentity(id);
+            sameDevice(before.identity,id);
+            byte[] stored=pa.transfer(pa.request(0x41,slot),before.settings.length);
+            if(stored[0]!=before.settings[0]||stored[1]!=0)throw new SlotChanged();
+            if(!before.names[slot-1].equals(name(stored,2)))throw new IOException("Имя пресета PA изменилось. Обнови список.");
+            return Arrays.copyOfRange(stored,2,stored.length);
+        }
+    }
+
     private static byte[] fetch(Protocol.Connect connect, byte[] expected, int op, int size) throws IOException {
         try (Socket socket = connect.open()) {
             PaProtocol pa = new PaProtocol(socket);
+            if(op==0x24)pa.deadline=System.nanoTime()+POLL_NANOS;
             Protocol.send(pa.output, Protocol.frame(0x30, new byte[0]));
             byte[] identity = pa.read(128);
             connect.verifyIdentity(identity);
             validateIdentity(identity);
             sameDevice(expected,identity);
-            if(op==0x24)pa.deadline=System.nanoTime()+POLL_NANOS;
+            if(op==0x24){
+                pa.deadline=System.nanoTime()+POLL_NANOS;
+                try{return pa.readData(op,size);}
+                catch(IOException invalid){throw new MeterFailure(invalid);}
+            }
             return pa.readData(op, size);
         }
     }
@@ -568,18 +692,33 @@ final class PaProtocol {
         }
     }
 
+    static State refreshActive(Protocol.Connect link,State previous)throws IOException{
+        byte[] settings=fetch(link,previous.identity,0x41,previous.settings.length);
+        State current=new State(previous.identity,settings,previous.slots,new byte[0]);
+        requireMap(current);
+        return current;
+    }
+
     static State download(Protocol.Connect connect,byte[] identity)throws IOException{
         return download(connect,identity,null);
     }
 
     static State download(Protocol.Connect connect, byte[] identity,Protocol.Log log) throws IOException {
+        return download(connect,connect,identity,log);
+    }
+
+    static State download(Protocol.Connect connect,Protocol.Connect meterLink,byte[] identity,Protocol.Log log)throws IOException{
         validateIdentity(identity);
         boolean pa8 = Protocol.identificationModel(identity).equals("Kontur Audio PA8");
         byte[] settings = initialRead(connect,identity,0x41,log);
         byte[] names = initialRead(connect,identity,0x43,log);
         byte[] meters;
-        try{meters=fetch(connect,identity,0x24,0);}
-        catch(java.net.SocketTimeoutException|java.io.EOFException|java.net.SocketException unavailable){
+        if(!supportedMeters(identity,pa8?12:10)){
+            Protocol.log(log,"Формат индикаторов PA не поддерживается. Настройки считаны.");
+            return new State(identity,settings,names,new byte[0]);
+        }
+        try{meters=fetch(meterLink,identity,0x24,0);}
+        catch(MeterFailure|java.net.SocketTimeoutException|java.io.EOFException|java.net.SocketException unavailable){
             Protocol.log(log,"Опрос уровней PA недоступен: "+unavailable.getMessage());
             meters=new byte[0];
         }

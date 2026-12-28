@@ -8,6 +8,12 @@ public class BackupTest {
   if(new File(dir,"original.bin").exists())throw new AssertionError("Saved invalid snapshot");
   if(!Arrays.equals(a,Backup.preserve(dir,a,a)))throw new AssertionError();
   if(!Arrays.equals(a,Backup.preserve(dir,b,b)))throw new AssertionError("Overwritten");
+  File first=Backup.originalFolder(dir,1),second=Backup.originalFolder(dir,2);
+  Backup.preserveRead(first,a);Backup.preserveRead(second,b);
+  if(!Arrays.equals(a,Backup.load(first))||!Arrays.equals(b,Backup.load(second)))throw new AssertionError("Serial scope");
+  for(File f:new File[]{first,second}){
+   Files.delete(new File(f,"original.bin").toPath());Files.delete(new File(f,"original.sha256").toPath());Files.delete(f.toPath());
+  }
   ByteArrayOutputStream out=new ByteArrayOutputStream();Backup.export(out,a);
   try(java.util.zip.ZipInputStream zip=new java.util.zip.ZipInputStream(new ByteArrayInputStream(out.toByteArray()))){if(!zip.getNextEntry().getName().equals("original.bin")||!Arrays.equals(zip.readAllBytes(),a))throw new AssertionError();}
   Files.write(new File(dir,"original.bin").toPath(),b);

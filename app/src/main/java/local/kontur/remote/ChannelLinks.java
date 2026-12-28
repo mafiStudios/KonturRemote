@@ -29,6 +29,26 @@ final class ChannelLinks {
   String encode(){return channels+","+parameters+","+(enabled?1:0);}
  }
 
+ // Each bit denotes a band writable on at least one member of this link.
+ static int missingBands(int members,int[] writable,int channel){
+  if((members&(1<<channel))==0)return 0;
+  int union=0;
+  for(int i=0;i<writable.length;i++)if((members&(1<<i))!=0)union|=writable[i];
+  return union&~writable[channel];
+ }
+ static String bandRanges(int mask){
+  StringBuilder result=new StringBuilder();
+  for(int bit=0;bit<31;bit++){
+   if((mask&(1<<bit))==0)continue;
+   int first=bit;
+   while(bit<30&&(mask&(1<<(bit+1)))!=0)bit++;
+   if(result.length()>0)result.append(", ");
+   result.append(first+1);
+   if(first!=bit)result.append('–').append(bit+1);
+  }
+  return result.toString();
+ }
+
  final List<Link> sync=new ArrayList<>();
 
  ChannelLinks(String stored){this(stored,8,18);}

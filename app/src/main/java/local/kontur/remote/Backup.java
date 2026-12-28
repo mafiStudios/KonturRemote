@@ -6,6 +6,12 @@ import java.util.zip.*;
 
 public final class Backup {
  private Backup(){}
+ static File originalFolder(File base,long serial)throws IOException{
+  if(serial<=0||serial>=0xffffffffL)throw new IOException("Серийный номер A8 не определён");
+  File folder=new File(base,"A8-"+serial);
+  if(!folder.isDirectory()&&!folder.mkdirs()&&!folder.isDirectory())throw new IOException("Папка исходной копии недоступна");
+  return folder;
+ }
  public static byte[] read(File file)throws IOException{
   if(file.length()!=Protocol.SIZE)throw new IOException("Invalid snapshot size");
   try(DataInputStream in=new DataInputStream(new FileInputStream(file))){byte[] b=new byte[Protocol.SIZE];in.readFully(b);if(in.read()!=-1)throw new IOException("Extra bytes");return b;}

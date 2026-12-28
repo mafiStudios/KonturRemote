@@ -260,10 +260,61 @@ public class OutputWriteAudit{
   assertSessionPrefix(noAck,OutputControl.mute(8,1));
   System.out.println("PASS: captured RMS telemetry, polling, CRC, and bounded optional ACK with independent readback");
  }
+ private static void checkGuardedIdentity()throws Exception{
+  for(boolean c8:new boolean[]{false,true}){
+   byte[] original=model();
+   if(c8)original[42]='C';
+   Protocol.SessionIdentity identity=new Protocol.SessionIdentity();
+   identity.accept(original);
+   for(int offset:new int[]{20,24}){
+    byte[] changed=original.clone();
+    changed[offset]^=1;
+    Session wire=new Session(changed);
+    Protocol.Connect guarded=Protocol.guardOpen(identity.bind(()->wire),()->false,"cancelled");
+    Protocol.Connect checked=Protocol.forDevice(guarded,c8,Protocol.le(original,4),Protocol.firmwareVersion(original));
+    checked.verifyIdentity(original);
+    try{
+     Protocol.switchPreset(checked,new byte[Protocol.SIZE],1,c8,null);
+     throw new AssertionError("Changed identity accepted");
+    }catch(IOException expected){
+     require(Arrays.equals(wire.output.toByteArray(),Protocol.frame(0x30,new byte[0])),
+      "FW or ADAU change must stop after identification");
+    }
+   }
+  }
+ }
+
  private static void checkLiveSessionFailure(byte[] baseline)throws Exception{
   byte[] before=baseline.clone();
   before[Snapshot.muteOffset(0)]=1;
   before[Snapshot.muteOffset(0)+4]=0;
+  for(int mode=0;mode<3;mode++){
+   byte[] id=model();
+   Session idWire=new Session(id),dataWire=new Session(mode==1?new byte[0]:settingsResponse(before));
+   int[] opens={0};
+   try{
+    byte[] actual=Protocol.readSplitRecovery(()->{
+     if(++opens[0]>2)throw new AssertionError("Repeated read");
+     return opens[0]==1?idWire:dataWire;
+    },null,false,Protocol.le(id,4)+(mode==2?1:0),Protocol.firmwareVersion(id));
+    require(mode==0&&Arrays.equals(actual,before),"Wrong fallback state");
+   }catch(IOException ex){if(mode==0)throw ex;}
+   require(opens[0]==(mode==2?1:2)&&idWire.output.size()==32,"Wrong split connection count");
+   if(mode!=2)require(dataWire.output.toByteArray()[1]==0x41&&dataWire.output.size()<=63,"Unexpected fallback traffic");
+  }
+  for(int mode=0;mode<2;mode++){
+   byte[] id=model(),duplicate=id.clone();
+   if(mode==1)duplicate[4]^=1;
+   ByteArrayOutputStream data=new ByteArrayOutputStream();
+   data.write(id);data.write(duplicate);data.write(settingsResponse(before));
+   Session channel=new Session(data.toByteArray());
+   try(Protocol.LiveChannels restored=new Protocol.LiveChannels(()->channel,null,before,false,Protocol.le(id,4),Protocol.firmwareVersion(id))){
+    try{
+     if(restored.checkReopened(true,null)!=null||mode!=0)throw new AssertionError("Wrong identity handling");
+    }catch(IOException mismatch){if(mode==0)throw mismatch;}
+    require(!restored.payloadAttempted(),"Identity check must not write");
+   }
+  }
   for(byte[] reply:new byte[][]{new byte[0],new byte[]{1,0x33}}){
    Session wire=writeSession(before,reply);
    try(Protocol.LiveChannels live=new Protocol.LiveChannels(()->wire,null)){
@@ -274,6 +325,7 @@ public class OutputWriteAudit{
     catch(IOException expected){}
     try{live.snapshot();throw new AssertionError("stale snapshot delivered as confirmed");}
     catch(IOException expected){}
+    require(live.payloadAttempted(),"Missing ACK must trigger read-only recovery");
     require(wire.isClosed(),"uncertain stream must be closed");
     assertSessionPrefix(wire,Protocol.mutePacket(0,0,0x0a));
    }
@@ -399,6 +451,14 @@ public class OutputWriteAudit{
    catch(Protocol.WriteNotSent error){
     require(Arrays.equals(error.expected,onlyFirst),"reconnect snapshot must include only the acknowledged first filter");
     require(noSecondReady.isClosed(),"partial C8 session must close");
+    require(live.payloadAttempted(),"Partial batch must trigger recovery");
+    ByteArrayOutputStream recoveredBytes=new ByteArrayOutputStream();
+    recoveredBytes.write(model);recoveredBytes.write(settingsResponse(onlyFirst));
+    Session recoveredWire=new Session(recoveredBytes.toByteArray());
+    try(Protocol.LiveChannels fastRecovery=new Protocol.LiveChannels(()->recoveredWire,null,before,true,live.serial(),live.firmware())){
+     require(Arrays.equals(onlyFirst,fastRecovery.checkReopened(true,null)),"Missing first filter");
+     require(!fastRecovery.payloadAttempted()&&fastRecovery.checkReopened(true,null)==null,"No auto retry or second read");
+    }
     byte[] secondFilter=OutputControl.filter(onlyFirst,8,false,true,3000,OutputControl.BUTTERWORTH,4);
     byte[] both=onlyFirst.clone();
     OutputControl.applyFilter(both,secondFilter);
@@ -662,6 +722,7 @@ public class OutputWriteAudit{
    cn->Protocol.setVerifiedPeq(cn,orig,0,1,1000,inputQ,1,null));
   checkChannelWrites(orig);
   checkMetersAndOptionalAck(orig);
+  checkGuardedIdentity();
   checkLiveSessionFailure(orig);
   testPresetManagement(displayed);
   testPresetRestore(displayed);

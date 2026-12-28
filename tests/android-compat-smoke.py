@@ -1,6 +1,8 @@
 """Offline app launch and core UI navigation on older Android versions."""
 import importlib.util
 import sys
+import struct
+import time
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location('kontur_smoke', Path(__file__).with_name('android-smoke.py'))
@@ -8,10 +10,44 @@ smoke = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(smoke)
 
 
-def run(directory):
-    smoke.adb('shell','wm','size','864x1728')
-    smoke.adb('shell','wm','density','384')
+def check_master(model, expected):
+    field = smoke.find('Ввести · Общая громкость', 'content-desc')
+    actual = field.get('text', '').replace(',', '.')
+    if actual != expected:
+        raise AssertionError(f'{model}: expected master {expected}, got {actual!r}')
+
+
+def check_remote(model):
+    check_master(model, '+0.00 дБ')
+    smoke.tap('Глобальный Mute', 'content-desc')
+    smoke.find('Снять глобальный Mute', 'content-desc')
+    smoke.tap('Снять глобальный Mute', 'content-desc')
+    smoke.find('Глобальный Mute', 'content-desc')
+
+    for action, expected in [('Убавить', '-1.00 дБ'), ('Прибавить', '+0.00 дБ')]:
+        smoke.tap(f'{action} · Общая громкость', 'content-desc')
+        # Reopen to check the retained master offset, not the slider preview.
+        smoke.tap('Назад', 'content-desc')
+        smoke.tap('Пульт', scroll=True)
+        check_master(model, expected)
+        smoke.find('Глобальный Mute', 'content-desc')
+
+
+def run(directory, landscape=False):
+    smoke.adb('shell','am','force-stop','local.kontur.remote')
+    smoke.adb('shell','wm','size','600x1024' if landscape else '864x1728')
+    smoke.adb('shell','wm','density','160' if landscape else '384')
+    if landscape:
+        for _ in range(10):
+            smoke.adb('shell','wm','user-rotation','lock','1')
+            time.sleep(1)
+            frame=smoke.adb('exec-out','screencap','-p')
+            if len(frame)>=24 and struct.unpack_from('>2I',frame,16)==(1024,600):
+                break
+        else:
+            raise AssertionError('Expected 1024x600 landscape display')
     smoke.adb('shell','wm','dismiss-keyguard',check=False)
+    smoke.adb('shell','input','keyevent','82',check=False)
     smoke.adb('shell','am','start','-W','-n','local.kontur.remote/.MainActivity')
     smoke.find('Подключи Контур')
     smoke.find('Попробовать демо · без процессора')
@@ -22,6 +58,7 @@ def run(directory):
         smoke.tap('Пульт',scroll=True)
         smoke.find('Общая громкость','content-desc')
         smoke.find('Выходы сабвуфера','content-desc')
+        check_remote(model)
         smoke.screenshot(directory,f'{model}-remote')
         smoke.tap('Назад','content-desc')
         smoke.tap('Настроить каналы  ›',scroll=True)
@@ -38,14 +75,17 @@ def run(directory):
         smoke.tap('Назад','content-desc')
         smoke.tap('Назад','content-desc')
         smoke.tap('Выйти из демо',scroll=True)
+        if model in ('PA6', 'PA8'):
+            smoke.find('Закрыть без сохранения изменений?')
+            smoke.tap('Да')
         smoke.find('Попробовать демо · без процессора')
-    print('Four offline demo models opened on Android '+smoke.adb('shell','getprop','ro.build.version.release').decode().strip())
+    print('Four offline demos: global Mute and master ±1 dB passed on Android '+smoke.adb('shell','getprop','ro.build.version.release').decode().strip())
 
 
 if __name__=='__main__':
     out=Path(sys.argv[1])
     try:
-        run(out)
+        run(out,'--landscape' in sys.argv[2:])
     except Exception:
         smoke.screenshot(out,'failure')
         (out/'crash.txt').write_bytes(smoke.adb('logcat','-d','-b','crash',check=False))

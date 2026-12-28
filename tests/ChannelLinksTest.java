@@ -2,6 +2,11 @@ package local.kontur.remote;
 
 public final class ChannelLinksTest {
  public static void main(String[] args){
+  int[] bands={1023,32767,5,65535};
+  if(!"11–15".equals(ChannelLinks.bandRanges(ChannelLinks.missingBands(7,bands,0)))
+    ||!"2, 4–15".equals(ChannelLinks.bandRanges(ChannelLinks.missingBands(7,bands,2)))
+    ||ChannelLinks.missingBands(7,bands,1)!=0||ChannelLinks.missingBands(3,bands,2)!=0)
+   throw new AssertionError("EQ restrictions must follow selected channels");
   int out1=1<<8,out2=1<<9,out3=1<<10,in1=1;
   int mute=1<<ChannelLinks.Parameter.MUTE.ordinal();
   ChannelLinks links=new ChannelLinks((out1|out2)+","+(out1|out3)+",0;"

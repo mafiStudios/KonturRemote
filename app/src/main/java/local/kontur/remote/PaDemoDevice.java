@@ -36,6 +36,11 @@ final class PaDemoDevice {
         current=new PaEditor(current).copy(change.data);
     }
 
+    byte[] exportSlot(int slot)throws IOException{
+        if(slot<1||slot>slots.length)throw new IOException("Неизвестный слот");
+        return java.util.Arrays.copyOfRange(slots[slot-1],2,slots[slot-1].length);
+    }
+
     void select(int slot)throws IOException{
         if(slot<1||slot>10)throw new IOException("Неизвестный слот");
         int index=(int)Protocol.le(identity,66);

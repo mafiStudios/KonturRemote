@@ -71,6 +71,18 @@ final class PaEditor {
         return group(commands);
     }
     Change mute(int i,boolean on) { return scalar(preview.mute(10,i,on)); }
+    // KADSP PA uses 0 for coax and 1 for optical, opposite to A8/C8.
+    static int digitalInput(byte[] data){
+        int code=data[71]&255;
+        return code<=1?1-code:-1;
+    }
+    Change digitalInput(boolean coax)throws IOException{
+        if(digitalInput(state.settings)<0)throw new IOException("Неизвестный источник SPDIF PA");
+        byte[] data=state.settings.clone(),cmd=new byte[32];
+        cmd[0]=123;cmd[1]=0x70;cmd[7]=69;cmd[9]=data[71]=(byte)(coax?0:1);cmd[12]=1;
+        if(state.outputs==10){cmd[13]=(byte)255;if(coax)cmd[19]=2;}
+        return new Change(state,data,cmd,true);
+    }
     Change polarity(int i,boolean on) { return scalar(preview.polarity(10,i,on)); }
     Change gain(int i,double db) {
         if (!(db>=-60 && db<=12)) throw new IllegalArgumentException("Усиление от −60 до +12 дБ");
@@ -81,6 +93,15 @@ final class PaEditor {
         return scalar(preview.delay(10,i,(int)Math.round(ms*96)));
     }
     Change route(int input,int output,boolean on) { return scalar(preview.route(10,input,output,on)); }
+
+    private Change routeLevel(int input,int output,long level)throws IOException{
+        if(input<0||input>=14||output<14||output>=14+state.outputs||level<0||level>(1L<<24))
+            throw new IOException("Маршрут или уровень микшера PA вне диапазона");
+        byte[] cmd=preview.route(10,input,output,level!=0);
+        ByteBuffer.wrap(cmd).putInt(15,(int)level);
+        ByteBuffer.wrap(cmd).order(ByteOrder.LITTLE_ENDIAN).putInt(2,(int)Protocol.crc(cmd,6));
+        return scalar(cmd);
+    }
 
     int eqPosition(int i,int band) {
         if(band<0 || band>=state.bands(i)) throw new IllegalArgumentException("Полоса EQ");
@@ -100,7 +121,7 @@ final class PaEditor {
         out.put((byte)(bypass?1:0)).put((byte)type).putDouble(hz).putDouble(q).putDouble(db);
         int base=ByteBuffer.wrap(data).getShort(eqPosition(i,0)-2)&65535;
         int addr=ByteBuffer.wrap(data).getShort(p-2)&65535;
-        return coefficients(data,p,new int[][]{values},addr==base+5*band && type==0);
+        return coefficients(data,p,new int[][]{values},addr==base+5*band && PeqPreview.Type.fromCode(type)!=null);
     }
     Change filter(int i,boolean hp,double hz,int family,int order,boolean enabled) {
         int p=filterPosition(i,hp);
@@ -138,6 +159,44 @@ final class PaEditor {
         return new PaProtocol.State(state.identity,data.clone(),state.slots,state.meters);
     }
 
+    // KADSP can store whole Hz but compute the biquad before rounding the dial.
+    // Infer a candidate from feedback, then regenerate every Q24 word locally.
+    private Change restoreBand(Change normal,byte[] wanted,int p,boolean highPass){
+        boolean eq=normal.message.length==61;
+        int count=eq?1:4;
+        if(!normal.mapped||wanted[p+20*count]!=0)return normal;
+        if(eq&&wanted[p+21]!=0)return normal;
+        if(!eq&&(wanted[p+81]!=OutputControl.LINKWITZ||wanted[p+82]!=2))return normal;
+        ByteBuffer file=ByteBuffer.wrap(wanted);
+        double hz=file.getDouble(p+(eq?22:83));
+        if(hz!=Math.rint(hz))return normal;
+        boolean exact=true;
+        for(int j=0;j<count*20;j++)if(normal.data[p+j]!=wanted[p+j]){exact=false;break;}
+        if(exact)return normal;
+        double feedback=file.getInt(p+(eq?12:16));
+        double q=eq?file.getDouble(p+30):0,db=eq?file.getDouble(p+38):0;
+        for(double fraction:new double[]{0,0.25,-0.25}){
+            double a=(feedback+fraction)/16777216.0;
+            double candidate;
+            if(eq){
+                double t=(1+a)/(1-a)*Math.min(1,Math.pow(10,db/20));
+                candidate=Math.asin(2*q*t)*PeqPreview.SAMPLE_RATE/(2*Math.PI);
+            }else{
+                candidate=Math.atan((1-a)/(1+a))*PeqPreview.SAMPLE_RATE/Math.PI;
+            }
+            if(!(candidate>=5&&candidate<=22000)||Math.round(candidate)!=hz)continue;
+            int[][] stages=new int[count][];
+            boolean match=true;
+            for(int j=0;j<count&&match;j++){
+                stages[j]=eq?PeqPreview.coefficients(PeqPreview.Type.PEQ,candidate,q,db)
+                    :OutputControl.filterCoefficients(candidate,highPass,true,OutputControl.LINKWITZ,2,j);
+                for(int k=0;k<5;k++)if(stages[j][k]!=file.getInt(p+j*20+k*4)){match=false;break;}
+            }
+            if(match)return coefficients(normal.data,p,stages,true);
+        }
+        return normal;
+    }
+
     // Prepare the entire recall before sending anything. Ignore the local title only.
     Change recall(PaProtocol.State saved) throws IOException {
         PaProtocol.requireMap(state);
@@ -149,8 +208,16 @@ final class PaEditor {
         // Close paths before changing levels, and open the new paths last.
         for(int i=0;i<14+state.outputs;i++)
             if(!state.muted(i)&&saved.muted(i))plan.add(plan.editor.mute(i,true));
-        for(int i=14;i<14+state.outputs;i++)for(int j=0;j<14;j++)
-            if(state.routed(j,i)&&!saved.routed(j,i))plan.add(plan.editor.route(j,i,false));
+        if(wanted[71]!=state.settings[71]){
+            int source=digitalInput(wanted);
+            if(source<0)throw new IOException("Неизвестный источник SPDIF PA");
+            plan.add(plan.editor.digitalInput(source==1));
+        }
+        for(int i=14;i<14+state.outputs;i++)for(int j=0;j<14;j++){
+            int p=tag(i)+944+4*j;
+            long next=Snapshot.value(wanted,p);
+            if(next<Snapshot.value(state.settings,p))plan.add(plan.editor.routeLevel(j,i,next));
+        }
         for(int i=0;i<14+state.outputs;i++){
             if(state.inverted(i)!=saved.inverted(i))plan.add(plan.editor.polarity(i,saved.inverted(i)));
             if(state.gainDb(i)!=saved.gainDb(i))plan.add(plan.editor.gain(i,saved.gainDb(i)));
@@ -158,17 +225,20 @@ final class PaEditor {
                 plan.add(plan.editor.delay(i,saved.delayMs(i)));
             for(int j=0;j<state.bands(i);j++){
                 int p=eqPosition(i,j);
-                if(different(wanted,p,46))plan.add(plan.editor.eq(i,j,saved.eq(i,j,0),
-                    saved.eq(i,j,1),saved.eq(i,j,2),wanted[p+21],wanted[p+20]!=0));
+                if(different(wanted,p,46))plan.add(plan.editor.restoreBand(plan.editor.eq(i,j,saved.eq(i,j,0),
+                    saved.eq(i,j,1),saved.eq(i,j,2),wanted[p+21],wanted[p+20]!=0),wanted,p,false));
             }
             if(i>=14)for(boolean hp:new boolean[]{true,false}){
                 int p=filterPosition(i,hp);
-                if(different(wanted,p,91))plan.add(plan.editor.filter(i,hp,saved.crossoverHz(i,hp),
-                        wanted[p+81],wanted[p+82],wanted[p+80]==0));
+                if(different(wanted,p,91))plan.add(plan.editor.restoreBand(plan.editor.filter(i,hp,saved.crossoverHz(i,hp),
+                        wanted[p+81],wanted[p+82],wanted[p+80]==0),wanted,p,hp));
             }
         }
-        for(int i=14;i<14+state.outputs;i++)for(int j=0;j<14;j++)
-            if(!state.routed(j,i)&&saved.routed(j,i))plan.add(plan.editor.route(j,i,true));
+        for(int i=14;i<14+state.outputs;i++)for(int j=0;j<14;j++){
+            int p=tag(i)+944+4*j;
+            long next=Snapshot.value(wanted,p);
+            if(next>Snapshot.value(state.settings,p))plan.add(plan.editor.routeLevel(j,i,next));
+        }
         for(int i=0;i<14+state.outputs;i++)
             if(state.muted(i)&&!saved.muted(i))plan.add(plan.editor.mute(i,false));
         if(!Arrays.equals(plan.editor.state.settings,wanted))
@@ -217,14 +287,10 @@ final class PaEditor {
             add(editor.filter(i,hp,hz,family,order,on));
         }
         void mixer(int i,long[] levels)throws IOException{
+            if(levels.length!=14||i<14||i>=14+source.outputs)throw new IOException("Матрица микшера PA");
             for(int j=0;j<levels.length;j++){
-                if(levels[j]==Snapshot.value(editor.state.settings,tag(i)+944+4*j))continue;
-                if(levels[j]<0||levels[j]>1<<24)throw new IOException("Уровень микшера PA");
-                byte[] cmd=editor.preview.route(10,j,i,levels[j]!=0);
-                ByteBuffer.wrap(cmd).putInt(15,(int)levels[j]);
-                ByteBuffer.wrap(cmd).order(ByteOrder.LITTLE_ENDIAN).putInt(2,(int)Protocol.crc(cmd,6));
-                if(direct && levels[j]!=0 && levels[j]!=(1<<24))throw new IOException("Для PA подтверждено только включение маршрута");
-                add(editor.scalar(cmd));
+                if(levels[j]!=Snapshot.value(editor.state.settings,tag(i)+944+4*j))
+                    add(editor.routeLevel(j,i,levels[j]));
             }
         }
         void rename(int i,String name)throws IOException{
@@ -235,7 +301,7 @@ final class PaEditor {
         }
         void compressor(int i,Protocol.CompressorSettings c){throw new IllegalArgumentException("Нет компрессора PA");}
         void compressorTime(int i,double[] v)throws IOException{throw new IOException("Нет компрессора PA");}
-        void digitalInput(boolean coax)throws IOException{throw new IOException("SPDIF PA недоступен");}
+        void digitalInput(boolean coax)throws IOException{add(editor.digitalInput(coax));}
     }
 
     byte[] named(String name) {
@@ -253,6 +319,18 @@ final class PaEditor {
         return Arrays.copyOfRange(named(name),2,state.settings.length);
     }
 
+    PaProtocol.State readAsw(java.io.InputStream in)throws IOException{
+        byte[] snapshot=new byte[state.settings.length];
+        snapshot[0]=state.settings[0];
+        try{
+            new java.io.DataInputStream(in).readFully(snapshot,2,snapshot.length-2);
+        }catch(java.io.EOFException shortFile){throw new IOException("Неполный ASW или другая модель PA");}
+        if(in.read()!=-1)throw new IOException("Размер ASW не соответствует модели PA");
+        PaProtocol.State saved=copy(snapshot);
+        PaProtocol.requireMap(saved);
+        return saved;
+    }
+
     // Local slots preserve a checksum, identity and the unmodified snapshot layout.
     byte[] pack(String name) {
         byte[] data=named(name);
@@ -262,11 +340,19 @@ final class PaEditor {
         return out.array();
     }
     PaProtocol.State unpack(byte[] saved) throws IOException {
-        if(saved.length!=132+state.settings.length || ByteBuffer.wrap(saved).getInt()!=(int)Protocol.crc(saved,4) ||
-                !Arrays.equals(Arrays.copyOfRange(saved,4,132),state.identity))
-            throw new IOException("Повреждённый или несовместимый пресет PA");
+        if(saved.length!=132+state.settings.length || ByteBuffer.wrap(saved).getInt()!=(int)Protocol.crc(saved,4))
+            throw new IOException("Нарушена целостность пресета PA");
+        byte[] id=Arrays.copyOfRange(saved,4,132);
+        if(Protocol.le(id,4)!=state.serial || Protocol.le(id,16)!=Protocol.le(state.identity,16)
+                || !Protocol.identificationModel(id).equals(state.model) || id[95]!=state.identity[95])
+            throw new IOException("Пресет другого процессора PA");
         byte[] data=Arrays.copyOfRange(saved,132,saved.length);
         data[0]=state.settings[0];
-        return copy(data);
+        PaProtocol.State result=copy(data);
+        if(!Arrays.equals(id,state.identity)){
+            PaProtocol.requireMap(state);
+            PaProtocol.requireMap(result);
+        }
+        return result;
     }
 }

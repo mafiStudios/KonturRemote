@@ -22,6 +22,19 @@ public final class DiagnosticPresentationTest {
   VolumeSession session=new VolumeSession();session.restore(new int[]{0,0});session.request(0,-4);VolumeSession.Ticket interrupted=session.begin(0,session.consume(0));session.cancel();
   if(session.confirm(interrupted)||session.offset(0)!=0)throw new AssertionError("Interrupted display state");
   if(!ConnectionNotice.readFailed(null,"IOException",null).contains("IOException"))throw new AssertionError("Missing detail");
+  String stage="Тайм-аут этапа «PA» сначала получено 3 из 5 байт";
+  if(!stage.equals(ConnectionNotice.describe(new java.net.SocketTimeoutException(stage))))throw new AssertionError();
+  Exception[] failures={new SecurityException(),new java.net.NoRouteToHostException(),
+    new java.net.ConnectException(),new java.net.SocketTimeoutException(),new java.io.EOFException()};
+  String[] hints={"разрешения","маршрута","IP-адрес","время ожидания","окончания чтения"};
+  for(int i=0;i<failures.length;i++)
+   if(!ConnectionNotice.describe(failures[i]).contains(hints[i]))throw new AssertionError(failures[i]);
+  if(!"Карта PA".equals(ConnectionNotice.describe(new java.io.IOException("Карта PA"))))throw new AssertionError();
+  Exception denied=new java.io.IOException("socket",new SecurityException());
+  String restricted=ConnectionNotice.readFailed(ConnectionNotice.describe(denied),"IOException",null,false,true);
+  if(!restricted.contains("разрешения")||!restricted.contains("VPN"))throw new AssertionError(restricted);
+  String noRoute=ConnectionNotice.readFailed(ConnectionNotice.describe(new java.net.NoRouteToHostException()),"IOException",null,false,true);
+  if(!noRoute.contains("маршрута")||!noRoute.contains("VPN"))throw new AssertionError(noRoute);
   String detail="Тайм-аут соединения";
   String both=ConnectionNotice.readFailed(detail,"IOException",null,true,true);
   if(!both.contains(detail)||!both.contains("мобильные данные")||!both.contains("VPN"))throw new AssertionError(both);

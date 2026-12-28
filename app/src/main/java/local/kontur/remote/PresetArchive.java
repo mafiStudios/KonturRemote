@@ -15,6 +15,13 @@ final class PresetArchive {
 
  private PresetArchive(){}
 
+ interface Reader {byte[] read(int slot)throws IOException;}
+ static byte[][] collect(int count,Reader reader)throws IOException{
+  byte[][] files=new byte[count][];
+  for(int i=0;i<count;i++)files[i]=reader.read(i+1);
+  return files;
+ }
+
  static byte[][] read(InputStream input)throws IOException{
   ByteArrayOutputStream bytes=new ByteArrayOutputStream();
   byte[] buffer=new byte[4096];

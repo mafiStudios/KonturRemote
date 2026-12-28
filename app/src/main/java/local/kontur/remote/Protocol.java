@@ -10,7 +10,37 @@ public final class Protocol {
  public interface Log { void add(String text); }
  public interface Connect {
   Socket open() throws IOException;
+  default Socket openForEdit() throws IOException{return open();}
   default void verifyIdentity(byte[] model)throws IOException{}
+ }
+
+ // One guard per user connection. All transport reopens share the original identity.
+ static final class SessionIdentity {
+  private byte[] original;
+  synchronized void accept(byte[] id)throws IOException{
+   if(id.length!=128)throw new IOException("Неполный ответ DSP");
+   if(original==null){original=id.clone();return;}
+   if(!identificationModel(original).equals(identificationModel(id)) ||
+      le(original,4)!=le(id,4)||le(original,8)!=le(id,8)||le(original,16)!=le(id,16)||
+      le(original,20)!=le(id,20)||le(original,24)!=le(id,24)||original[95]!=id[95])
+    throw new IOException("Изменился DSP или прошивка. Подключитесь снова для проверки карты.");
+  }
+  Connect bind(Connect connection){
+   return new Connect(){
+    public Socket open()throws IOException{return connection.open();}
+    public void verifyIdentity(byte[] id)throws IOException{connection.verifyIdentity(id);accept(id);}
+   };
+  }
+ }
+
+ static Connect guardOpen(Connect delegate,WriteCancelled cancelled,String message){
+  return new Connect(){
+   public Socket open()throws IOException{
+    if(cancelled.requested())throw new IOException(message);
+    return delegate.open();
+   }
+   public void verifyIdentity(byte[] model)throws IOException{delegate.verifyIdentity(model);}
+  };
  }
 
  static Connect forDevice(Connect delegate,boolean c8,long serial,String firmware){
@@ -84,6 +114,10 @@ public final class Protocol {
   while(end<62&&info[end]!=0)end++;
   return new String(info,30,end-30,StandardCharsets.US_ASCII);
  }
+ static String identityDetails(byte[] info){
+  return "SN "+le(info,4)+" · HW "+le(info,16)+" · FW "+le(info,20)+" · ADAU "+le(info,24)
+   +" · выходной протокол "+le(info,8)+" · транспорт "+(info[95]&255);
+ }
  static String firmwareVersion(byte[] info){
   if(info.length!=128)return "";
   long device=le(info,16),revision=le(info,8);
@@ -105,7 +139,7 @@ public final class Protocol {
    throw new PaDetected(info);
   if(c8Model(info)){
    if(!allowC8)throw new IOException("C8 распознан. Доступно чтение.");
-   log(l,"Идентификация: C8, версия ПО "+firmwareVersion(info));
+   log(l,"Идентификация C8 · "+identityDetails(info));
    return info;
   }
   if(!identificationModel(info).equals("KonturAudio A8")){
@@ -118,7 +152,7 @@ public final class Protocol {
    }
    throw new IOException("Устройство ответило, но совместимость не подтверждена. Ответ: "+hex(info));
   }
-  log(l,"Идентификация: устройство Контур распознано · версия ПО "+firmwareVersion(info));
+  log(l,"Идентификация A8 · "+identityDetails(info));
   return info;
  }
  private static int blockNumber(byte[] b){return (b[4]&255)|((b[5]&255)<<8);}
@@ -227,7 +261,7 @@ public final class Protocol {
   MeterSession(Connect connect)throws IOException{
    socket=connect.open();
    try{
-    identify(socket,null,Long.MAX_VALUE,1000,true);
+    connect.verifyIdentity(identify(socket,null,Long.MAX_VALUE,1000,true));
     input=new DataInputStream(socket.getInputStream());
     output=socket.getOutputStream();
    }catch(IOException|RuntimeException error){
@@ -266,7 +300,7 @@ public final class Protocol {
   final boolean c8;
   final String firmware;
   final long serial;
-  private boolean crossoverNeedsPoll;
+  private boolean crossoverNeedsPoll, payloadAttempted;
   WriteSession(Socket socket,byte[] snapshot,boolean c8,String firmware,long serial)throws IOException{
    this.socket=socket;this.snapshot=snapshot;this.c8=c8;this.firmware=firmware;
    this.serial=serial;
@@ -295,6 +329,7 @@ public final class Protocol {
     }
    }
    try{
+    payloadAttempted=true;
     timing.sendPacket(output,packet.payload);
     byte[] reply=timing.reply(input,socket,packet.sequence<0?1:2,OPTIONAL_WRITE_REPLY_TIMEOUT_MS,deadline,"подтверждение записи канала");
     if(!(packet.sequence<0?reply[0]==1:WritePreview.ackMatches(reply,packet.sequence)))
@@ -346,6 +381,7 @@ public final class Protocol {
  static final class LiveChannels implements AutoCloseable {
   private final WriteSession link;
   private byte[] confirmed;
+  private byte[] resumedIdentity;
   private boolean closed;
 
   LiveChannels(Connect connect,Log logger)throws IOException{
@@ -366,6 +402,7 @@ public final class Protocol {
     byte[] model=identify(socket,logger,deadlineAfter(2500),2500,c8);
     checked.verifyIdentity(model);
     confirmed=lastConfirmed.clone();
+    resumedIdentity=model.clone();
     link=new WriteSession(socket,confirmed,c8,firmware,serial);
    }catch(IOException|RuntimeException error){
     try{socket.close();}catch(IOException ignored){}
@@ -384,6 +421,26 @@ public final class Protocol {
    requireOpen();
    return confirmed.clone();
   }
+
+  boolean reopened(){return resumedIdentity!=null;}
+  void splitChecked(){resumedIdentity=null;}
+
+  // Background meter reconnects defer this read until the first manual write.
+  byte[] checkReopened(boolean hasRemote,Log logger)throws IOException{
+   requireOpen();
+   if(resumedIdentity==null||!hasRemote)return null;
+   try{
+    byte[] actual=settings(link.socket,resumedIdentity,logger,deadlineAfter(SETTINGS_TOTAL_TIMEOUT_MS),
+     SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS);
+    Snapshot.requireWritableMap(actual,link.c8);
+    resumedIdentity=null;
+    if(Arrays.equals(actual,confirmed))return null;
+    confirmed=actual.clone();
+    return actual;
+   }catch(IOException error){throw closeOnFailure(error);}
+  }
+
+  boolean payloadAttempted(){return link.payloadAttempted;}
 
   byte[] verifySnapshot(Log logger)throws IOException{
    requireOpen();
@@ -414,6 +471,7 @@ public final class Protocol {
   byte[] apply(ChannelChanges changes,WriteCancelled cancelled)throws IOException{
    requireOpen();
    link.timing.reset();
+   link.payloadAttempted=false;
    if(changes.base!=confirmed)throw new IOException("Настройки изменились после подготовки команды");
    if(changes.packets.isEmpty())return snapshot();
    try{
@@ -795,6 +853,23 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   }
  }
 
+ // Read a stored slot directly. Do not select the slot, fetch live settings or poll meters.
+ static byte[] exportSlot(Connect connect,byte[] displayed,boolean c8,int slot,String name,Log logger)throws IOException{
+  if(slot<1||slot>PresetArchive.SLOT_COUNT)throw new IOException("Нет такого слота");
+  try(Socket socket=connect.open()){
+   long deadline=deadlineAfter(DOWNLOAD_TOTAL_TIMEOUT_MS);
+   byte[] model=identify(socket,logger,deadline,IDENTIFY_TIMEOUT_MS,c8);
+   connect.verifyIdentity(model);
+   if(c8Model(model)!=c8)throw new IOException("Изменился процессор");
+   byte[] result=transferSettings(socket,model,logger,SETTINGS_HEADER_TIMEOUT_MS,
+    SETTINGS_BLOCK_TIMEOUT_MS,earlier(deadline,deadlineAfter(SETTINGS_TOTAL_TIMEOUT_MS)),0x41,new byte[]{(byte)slot,0});
+   requireSameSlot(displayed,result);
+   if(name==null||!Snapshot.name(result,2,32).equals(name.trim()))
+    throw new IOException("Имя пресета изменилось. Обнови список.");
+   return Arrays.copyOfRange(result,2,result.length);
+  }
+ }
+
  static byte[] exportPresets(Connect connect, byte[] displayed, Log logger)throws IOException{
   String[] names=presets(connect,logger);
   byte[][] results=new byte[PresetArchive.SLOT_COUNT][];
@@ -890,7 +965,15 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   return after;
  }
 
+ static final class BackupFailure extends IOException {
+  BackupFailure(Exception cause){super("Не удалось сохранить копию ASW. Команда не отправлена. Проверьте память телефона.",cause);}
+ }
+
  static void backupPreset(byte[] snapshot,String label,File directory,Log logger)throws IOException{
+  try{writePresetCopy(snapshot,label,directory,logger);}
+  catch(IOException|SecurityException error){throw new BackupFailure(error);}
+ }
+ private static void writePresetCopy(byte[] snapshot,String label,File directory,Log logger)throws IOException{
   File backup=File.createTempFile("Kontur-"+label+"-", ".asw",directory);
   try(FileOutputStream file=new FileOutputStream(backup)){
    file.write(snapshot,2,SIZE-2);
@@ -1586,6 +1669,14 @@ private static void requireOnlyRange(byte[] before,byte[] after,int offset,int s
   final String firmware;
   final long serial;
   ReadSnapshot(byte[] data,boolean c8,String firmware,long serial){this.data=data;this.c8=c8;this.firmware=firmware;this.serial=serial;}
+ }
+ // The fallback device expects identification and settings on separate sockets.
+ // A lost ACK permits a single read, never the retry loop used for initial discovery.
+ static byte[] readSplitRecovery(Connect connect,Log logger,boolean c8,long serial,String firmware)throws IOException{
+  ReadSnapshot result=downloadSnapshot(forDevice(connect,c8,serial,firmware),logger,IDENTIFY_TIMEOUT_MS,
+   SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS,DOWNLOAD_TOTAL_TIMEOUT_MS,1,true);
+  Snapshot.requireWritableMap(result.data,c8);
+  return result.data;
  }
  static ReadSnapshot downloadForDisplay(Connect connect,Log log)throws IOException{
   return downloadSnapshot(connect,log,IDENTIFY_TIMEOUT_MS,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,

@@ -8,11 +8,13 @@ public final class MeterUiRetryTest {
  }
  public static void main(String[] args){
   MeterUiRetry p=new MeterUiRetry();
+  for(long elapsed:new long[]{0,1,44,49,50,51,106,222,531,739,1200})
+   equal(Math.max(50,elapsed),elapsed+MeterUiRetry.afterSample(elapsed));
   equal(2000,p.failedDelay()); equal(350,p.skippedDelay());
-  equal(4000,p.failedDelay()); equal(8000,p.failedDelay()); equal(MeterUiRetry.PAUSED,p.failedDelay());
-  for(int i=0;i<10000;i++){equal(MeterUiRetry.PAUSED,p.failedDelay());equal(350,p.skippedDelay());}
-  p.succeeded(); equal(2000,p.failedDelay()); p.succeeded();
-  equal(2000,p.failedDelay()); equal(4000,p.failedDelay()); equal(8000,p.failedDelay()); equal(MeterUiRetry.PAUSED,p.failedDelay());
-  System.out.println("Meter UI retry: "+assertions+" assertions passed; repeated failures pause optional refresh");
+  equal(2000,p.failedDelay()); equal(2000,p.failedDelay()); equal(2000,p.failedDelay());
+  for(int i=0;i<10000;i++){equal(2000,p.failedDelay());equal(350,p.skippedDelay());}
+  equal(2000,p.failedDelay());
+  equal(2000,p.failedDelay()); equal(2000,p.failedDelay()); equal(2000,p.failedDelay()); equal(2000,p.failedDelay());
+  System.out.println("Meter UI retry: "+assertions+" assertions passed; repeated failures keep automatic recovery");
  }
 }

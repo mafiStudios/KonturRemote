@@ -83,7 +83,43 @@ public class MainActivity extends Activity {
  }
  private String ip,firmware="";
  private long deviceSerial;
- private ExchangeTrace exchangeTrace;
+ private volatile ExchangeTrace exchangeTrace;
+ private ExchangeTrace selectedLog;
+ private File traceRoot(){return new File(getNoBackupFilesDir(),"kontur-traces");}
+ private ExchangeTrace createTrace()throws IOException{
+  File root=traceRoot();
+  if(!root.isDirectory()&&!root.mkdirs()&&!root.isDirectory())throw new IOException("Нет доступа к журналам");
+  return new ExchangeTrace(root);
+ }
+ private static final class TraceEntry {
+  final File dir;
+  final long time;
+  TraceEntry(File dir){this.dir=dir;time=ExchangeTrace.lastActivity(dir);}
+ }
+ private void chooseTrace(){
+  ExchangeTrace current=exchangeTrace;
+  fileJob(()->{
+   File root=traceRoot();
+   File[] dirs=root.listFiles(f->ExchangeTrace.sessionFolder(root,f)&&
+    (new File(f,"exchange.bin").length()>0||new File(f,"journal.txt").length()>0)&&(current==null||!f.equals(current.directory())));
+   TraceEntry[] entries=new TraceEntry[dirs==null?0:dirs.length];
+   for(int i=0;i<entries.length;i++)entries[i]=new TraceEntry(dirs[i]);
+   java.util.Arrays.sort(entries,(a,b)->Long.compare(b.time,a.time));
+   return entries;
+  },entries->{
+   if(entries.length==0){exportTrace(current);return;}
+   String[] labels=new String[entries.length+1];labels[0]="Текущий сеанс";
+   for(int i=0;i<entries.length;i++)labels[i+1]=android.text.format.DateFormat.format("dd.MM.yyyy HH:mm:ss",entries[i].time).toString();
+   new android.app.AlertDialog.Builder(this).setTitle("Экспорт диагностики").setItems(labels,(dialog,i)->{
+    if(i==0){exportTrace(current);return;}
+    fileJob(()->ExchangeTrace.archived(entries[i-1].dir),this::exportTrace,this::fileError);
+   }).show();
+  },this::fileError);
+ }
+ private void exportTrace(ExchangeTrace trace){
+  if(trace==null){toast("Журнал недоступен");return;}
+  selectedLog=trace;createFile("application/zip","KonturRemote-diagnostics.zip",SAVE_FULL_LOG);
+ }
  private FriendlyUi.Colors colors;
  private interface DeviceTarget {Protocol.Connect connect(boolean meters)throws IOException;}
  private volatile DeviceTarget settingsTarget,c8Target;
@@ -190,14 +226,14 @@ public class MainActivity extends Activity {
 
  public void onCreate(Bundle state){
   super.onCreate(state);
-  try{exchangeTrace=new ExchangeTrace(getCacheDir());}
+  try{exchangeTrace=createTrace();}
   catch(IOException error){line("Полный журнал недоступен: "+error.getMessage());}
   writesBlocked=getPreferences(MODE_PRIVATE).getBoolean(WRITE_BLOCKED,false);
   String interruptedWrite=getPreferences(MODE_PRIVATE).getString(PENDING_WRITE,"");
   if(state!=null)rulesTarget=state.getString("rulesTarget");
   colors=FriendlyUi.colors(this);
   deviceWorker.setRemoveOnCancelPolicy(true);
-  if(state!=null){logToSave=state.getString("logToSave");kapaToSave=state.getByteArray("kapaToSave");restoreSlot=state.getInt("restoreSlot",-1);backupToSave=state.getString("backupToSave");demoFileToSave=state.getBoolean("demoFileToSave");}
+  if(state!=null){paExport=state.getByteArray("paExport");logToSave=state.getString("logToSave");kapaToSave=state.getByteArray("kapaToSave");restoreSlot=state.getInt("restoreSlot",-1);backupToSave=state.getString("backupToSave");demoFileToSave=state.getBoolean("demoFileToSave");}
   LinearLayout root=FriendlyUi.column(this);
   root.setPadding(dp(20),dp(14),dp(20),dp(20));
   root.setBackgroundColor(colors.paper);
@@ -341,7 +377,7 @@ public class MainActivity extends Activity {
    }
    if(settings!=null){status.setText(c8Connected?"C8 подключён · настройки считаны":demo==null?"Настройки считаны. Можно менять звук.":"Можно пробовать настройки и следить за уровнем тестового сигнала.");setPresetControls(true);}
   }
-  try{Backup.load(backupFolder(demo!=null));original.setEnabled(true);}catch(IOException ignored){}
+  try{if(demo!=null){Backup.load(backupFolder(true));original.setEnabled(true);}}catch(IOException ignored){}
   options.setOnClickListener(v->showTools(options));
   refreshHome();
   if(!interruptedWrite.isEmpty()){
@@ -538,22 +574,48 @@ public class MainActivity extends Activity {
   },result->saved.run(),this::fileError);
  }
 
+ private String externalRemoteKey(){
+  String profile=rulesProfile();
+  return profile==null||deviceSerial==0xffffffffL?null:"external-remote-"+profile;
+ }
+
+ private void externalRemoteChoice(boolean first){
+  String key=externalRemoteKey();
+  SharedPreferences prefs=getPreferences(MODE_PRIVATE);
+  if(key==null||(first&&prefs.contains(key))){
+   if(first)offerLinkMigration();
+   return;
+  }
+  android.content.DialogInterface.OnClickListener save=(dialog,button)->{
+   if(!key.equals(externalRemoteKey()))return;
+   prefs.edit().putBoolean(key,button==android.content.DialogInterface.BUTTON_POSITIVE).apply();
+   if(first)offerLinkMigration();
+  };
+  new android.app.AlertDialog.Builder(this).setTitle("Есть внешний пульт DSP, который переключает пресеты?")
+   .setMessage("С пультом после обрыва проверим настройки перед первой командой. Без пульта подключение восстановится быстрее, но смену пресета другим устройством можно пропустить. Ответ можно изменить в «Ещё».")
+   .setPositiveButton("Да",save).setNegativeButton("Нет",save).setCancelable(!first).show();
+ }
+
  private void showTools(android.view.View anchor){
   PopupMenu menu=new PopupMenu(this,anchor);
   String[] labels={"Экспорт логов ZIP","Журнал диагностики","Адрес процессора","Оформление",
-    "Режим планшета","Полная проверка записи","Запускать с плеера","Держать экран включённым на пульте","Перенос связей"};
+    "Режим планшета","Полная проверка записи A8/C8","Запускать с плеера","Держать экран включённым на пульте","Перенос связей"};
   for(int i=0;i<labels.length;i++)menu.getMenu().add(0,i,i,labels[i]);
-  menu.getMenu().findItem(0).setEnabled(exchangeTrace!=null);
+  // Archived logs remain available even if opening a new trace failed.
   menu.getMenu().findItem(2).setEnabled(demo==null);
   menu.getMenu().findItem(3).setEnabled(read.isEnabled());
   menu.getMenu().findItem(4).setCheckable(true).setChecked(tabletMode());
-  menu.getMenu().findItem(5).setCheckable(true).setChecked(fullWriteVerification()).setEnabled(!channelWrite);
+  menu.getMenu().findItem(5).setCheckable(true).setChecked(pa==null&&fullWriteVerification()).setEnabled(pa==null&&!channelWrite);
   menu.getMenu().findItem(6).setCheckable(true).setChecked(startWithPlayer());
   menu.getMenu().findItem(7).setCheckable(true).setChecked(playerStayAwake());
   menu.getMenu().findItem(8).setEnabled(rulesProfile()!=null);
+  String remoteKey=externalRemoteKey();
+  if(remoteKey!=null)menu.getMenu().add(0,9,9,"Внешний пульт DSP")
+    .setCheckable(true).setChecked(getPreferences(MODE_PRIVATE).getBoolean(remoteKey,false));
   menu.setOnMenuItemClickListener(item->{
    switch(item.getItemId()){
-    case 0:createFile("application/zip","KonturRemote-diagnostics.zip",SAVE_FULL_LOG);break;
+    case 9:externalRemoteChoice(false);break;
+    case 0:chooseTrace();break;
     case 1:showJournal();break;
     case 2:showAddress();break;
     case 3:showAppearance();break;
@@ -608,8 +670,8 @@ public class MainActivity extends Activity {
   try{version=getPackageManager().getPackageInfo(getPackageName(),0).versionName+" ";}
   catch(android.content.pm.PackageManager.NameNotFoundException ignored){}
   return "Kontur Remote "+version+"· Android "+android.os.Build.VERSION.RELEASE+"\n"
-   +(pa!=null?pa.label():demo!=null?"Демо":c8Connected?"Контур C8":settingsTarget!=null?"Контур A8":"Подключение не установлено")
-   +(firmware.isEmpty()?"":" · ПО "+firmware);
+   +(pa!=null?pa.label()+" · "+PaProtocol.describe(pa.state.identity):demo!=null?"Демо":c8Connected?"Контур C8":settingsTarget!=null?"Контур A8":"Подключение не установлено")
+   +(pa!=null||firmware.isEmpty()?"":" · HW / выходной протокол "+firmware);
  }
 
  private void shareDiagnostics(){
@@ -699,12 +761,20 @@ public class MainActivity extends Activity {
   state.putString("rulesTarget",rulesTarget);
   state.putString("logToSave",logToSave);
   state.putByteArray("kapaToSave",kapaToSave);
+  state.putByteArray("paExport",paExport);
   state.putInt("restoreSlot",restoreSlot);
   state.putString("backupToSave",backupToSave);
   state.putBoolean("demoFileToSave",demoFileToSave);
   state.putBoolean("volumeOpen",volumeDialog!=null&&volumeDialog.isShowing());
  }
  private synchronized String journalText(){return journal.toString();}
+ private synchronized void startTrace(){
+  ExchangeTrace previous=exchangeTrace;
+  exchangeTrace=null;
+  if(previous!=null)previous.close();
+  try{exchangeTrace=createTrace();}
+  catch(IOException error){line("Полный журнал недоступен: "+error.getMessage());}
+ }
  private synchronized void clearJournal(){journal.setLength(0);}
  private synchronized void line(String entry){
   String stamp=new SimpleDateFormat("HH:mm:ss.SSS",Locale.getDefault()).format(new Date());
@@ -835,11 +905,20 @@ public class MainActivity extends Activity {
  }
 
  private android.app.Dialog paScreen;
- private static final int SAVE_PA_ASW=55;
+ private static final int SAVE_PA_ASW=55,OPEN_PA_ASW=56;
+ private PaProtocol.State importingPa;
+ private void openPaAsw(){
+  importingPa=pa.state;
+  try{startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),OPEN_PA_ASW);}
+  catch(ActivityNotFoundException e){importingPa=null;toast("Нет приложения для выбора файла");}
+ }
  private byte[] paExport;
- private void exportPa(byte[] asw){
+ private void exportPa(byte[] asw,int slot){
+  exportAsw(asw,(asw.length==17121?"PA8":"PA6")+(slot==0?"-preset":"-slot-"+slot));
+ }
+ private void exportAsw(byte[] asw,String base){
   paExport=asw;
-  try{createFile("application/octet-stream",(asw.length==17121?"PA8":"PA6")+"-preset.asw",SAVE_PA_ASW);}
+  try{createFile("application/octet-stream",base+".asw",SAVE_PA_ASW);}
   catch(ActivityNotFoundException e){paExport=null;toast("Нет приложения для сохранения файла");}
  }
 
@@ -847,8 +926,47 @@ public class MainActivity extends Activity {
  private void enterPa(PaProtocol.State state,Protocol.Connect link,Protocol.Connect liveLink,PaDemoDevice local){
   settings=null;settingsTarget=null;c8Connected=false;c8Target=null;demo=null;presetNames=null;
   mixerMemory.clear();
-  pa=new PaChannelPanel(this,state,local,this::refreshPa,link,liveLink,deviceWorker,this::exportPa,this::line);
+  pa=new PaChannelPanel(this,state,local,this::refreshPa,link,liveLink,deviceWorker,this::exportPa,this::openPaAsw,this::line);
+  PaChannelPanel session=pa;
+  session.slotChanged=(current,lostAck)->refreshPaSession(session,paScreen,current,lostAck);
+  session.exportFolder=this::chooseAswFolder;
   refreshPa();
+ }
+ private void refreshPaSession(PaChannelPanel session,android.app.Dialog screen,PaProtocol.State snapshot,boolean lostAck){
+  if(closing||session!=pa||session.busy)return;
+  boolean visible=screen!=null&&screen.isShowing();
+  boolean volume=visible&&screen==volumeDialog;
+  boolean levels=visible&&screen!=paScreen;
+  session.busy=true;session.uncertain=true;reopenRemotePreset=0;
+  if(screen!=null)screen.dismiss();
+  if(paScreen!=null&&paScreen!=screen)paScreen.dismiss();
+  refreshPa();
+  String reason=lostAck?"Нет подтверждения записи. Команду не повторяем.":"Проверяем активный пресет PA.";
+  status.setText(reason+" Обновляем настройки…");
+  deviceWorker.execute(()->{
+   if(closing||session!=pa)return;
+   try{
+    PaProtocol.State actual=snapshot!=null?snapshot:session.refreshActive();
+    runOnUiThread(()->{
+     if(closing||session!=pa)return;
+     session.state=actual;session.busy=false;session.uncertain=false;
+     mixerMemory.clear();
+     refreshPa();
+     String message=reason+" Прочитан пресет "+(actual.settings[0]&255)+".";
+     line(message);toast(message);
+     if(visible&&foreground){
+      if(levels)showLevels();else sharedPa(volume,null,-1);
+     }
+    });
+   }catch(IOException|RuntimeException failure){
+    line("PA: обновление не удалось. "+failure.getMessage());
+    runOnUiThread(()->{
+     if(closing||session!=pa)return;
+     session.close();pa=null;setPresetControls(false);allowSessionChoice();refreshHome();
+     status.setText(reason+" Не удалось обновить настройки. Подключитесь снова.");
+    });
+   }
+  });
  }
  private void refreshPa(){
   boolean enabled=!pa.busy;
@@ -878,7 +996,8 @@ public class MainActivity extends Activity {
    state.serial>0&&state.serial!=0xffffffffL?state.model+"-"+state.serial:"session-"+System.identityHashCode(session)+state.model;
   ChannelPanel panel=new ChannelPanel(this,state.settings,Snapshot.paChannels(state.settings,14+state.outputs),
     session.writable()?session::write:null,screen::dismiss,session.demo(),"Настройка звука",mixerMemory,key,tabletMode(),false,state);
-  if(volume){volumeDialog=screen;panel.setVolumePresets(()->showQuickPresets(screen));panel.openVolume(key+"-volume",state.firmware);}
+  panel.setVolumeScope(key+"-volume",state.firmware);
+  if(volume){volumeDialog=screen;panel.setVolumePresets(()->showQuickPresets(screen));panel.openVolume();}
   else panel.restoreLocation(place);
   if(offset>=0)panel.setReturnToLevels(()->{screen.dismiss();if(pa==session)showLevels(offset);});
   if(!session.demo())panel.setDisconnectAction(()->leavePa(screen::dismiss));
@@ -896,12 +1015,11 @@ public class MainActivity extends Activity {
   View view=screen.getWindow().getDecorView();
   if(session.live!=null&&screen!=paScreen)screen.setOnDismissListener(dialog->session.release());
   view.post(new Runnable(){
-   long interval=350;
    final MeterUiRetry retry=new MeterUiRetry();
    public void run(){
     if(!screen.isShowing()||session!=pa||closing)return;
     PaProtocol.State s=session.state;
-    if(s.meters.length==0&&session.live==null){updates.update(null);return;}
+    if(!PaProtocol.supportedMeters(s.identity,s.outputs)||s.meters.length==0&&session.live==null){updates.update(null);return;}
     if(session.live!=null){
      if(!foreground||!view.hasWindowFocus()||session.busy||session.uncertain){view.postDelayed(this,350);return;}
      deviceWorker.execute(()->{
@@ -915,6 +1033,11 @@ public class MainActivity extends Activity {
        java.nio.ByteBuffer data=java.nio.ByteBuffer.wrap(meters);
        for(int i=0;i<sample.levels.length;i++)
         sample.levels[i]=20*Math.log10((data.getInt()&0xffffffffL)/16777216.0)+24.11;
+      }catch(PaProtocol.SlotChanged changed){
+       session.uncertain=true;
+       line(changed.getMessage());
+       runOnUiThread(()->refreshPaSession(session,screen,changed.current,false));
+       return;
       }catch(IOException error){line("Индикаторы PA: "+error.getMessage());}
       Protocol.MeterReading result=sample;
       long elapsed=android.os.SystemClock.elapsedRealtime()-start;
@@ -923,14 +1046,10 @@ public class MainActivity extends Activity {
        if(!session.busy&&!skipped&&session.state==s)updates.update(result);
        if(skipped){view.postDelayed(this,retry.skippedDelay());return;}
        if(result==null){
-        interval=700;
         long delay=retry.failedDelay();
-        if(delay==MeterUiRetry.PAUSED){line("Индикаторы PA: автообновление приостановлено после повторных ошибок; откройте экран снова.");return;}
         view.postDelayed(this,delay);return;
        }
-       retry.succeeded();
-       interval=meterInterval(interval,elapsed);
-       view.postDelayed(this,Math.max(0,interval-elapsed));
+       view.postDelayed(this,MeterUiRetry.afterSample(elapsed));
       });
      });
      return;
@@ -980,9 +1099,10 @@ public class MainActivity extends Activity {
    ChannelPanel panel=new ChannelPanel(this,snapshot,channels,apply,screen::dismiss,demo!=null&&target!=null,
     c8?"Каналы C8":title,mixerMemory,
     demo!=null?(c8?"demo-c8":"demo"):deviceSerial==0?"session-"+System.identityHashCode(target):channelProfile(c8,deviceSerial),tabletMode(),c8);
-   if(volume){panel.setVolumePresets(()->showQuickPresets(screen));panel.openVolume(demo!=null?(c8?"demo-c8-volume":"demo-volume"):
+   panel.setVolumeScope(demo!=null?(c8?"demo-c8-volume":"demo-volume"):
     deviceSerial==0?"session-volume-"+System.identityHashCode(target):(c8?"c8":"a8")+"-volume-"+deviceSerial,
-    demo!=null?"demo":deviceSerial==0?null:firmware);}
+    demo!=null?"demo":deviceSerial==0?null:firmware);
+   if(volume){panel.setVolumePresets(()->showQuickPresets(screen));panel.openVolume();}
    else panel.restoreLocation(place);
    if(levelsPosition>=0)panel.setReturnToLevels(()->{
     screen.dismiss();if(viewTarget()==target)showLevels(levelsPosition);
@@ -1071,9 +1191,6 @@ public class MainActivity extends Activity {
   });
  }
 
- private static long meterInterval(long previous,long elapsed){
-  return Math.max(previous/2,Math.max(50,Math.min(1200,2*elapsed)));
- }
  private final class MeterMonitor {
    private final android.app.Dialog screen;
   private volatile ScheduledFuture<?> ticks;
@@ -1087,7 +1204,6 @@ public class MainActivity extends Activity {
   private long resumeSerial;
   private String resumeFirmware;
   private boolean resumeC8;
-  private long pollInterval=350;
   private volatile boolean paused,stopped;
   private boolean unavailable;
   private int consecutiveFailures;
@@ -1113,7 +1229,6 @@ public class MainActivity extends Activity {
     if(live==null&&resumeSnapshot!=null&&!paused&&!stopped){
      live=new Protocol.LiveChannels(target.connect(true),MainActivity.this::line,resumeSnapshot,resumeC8,resumeSerial,resumeFirmware);
      liveTarget=target;
-     legacyTarget=null;
      line("Индикаторы: восстановление соединения "+(android.os.SystemClock.elapsedRealtime()-started)+" мс");
     }
     if(live!=null&&liveTarget==target){
@@ -1137,21 +1252,13 @@ public class MainActivity extends Activity {
      receivedSample=true;
     publish(reading);
     long elapsed=android.os.SystemClock.elapsedRealtime()-started;
-    pollInterval=simulated?350:meterInterval(pollInterval,elapsed);
-    schedulePoll(Math.max(0,pollInterval-elapsed));
+    schedulePoll(simulated?Math.max(0,350-elapsed):MeterUiRetry.afterSample(elapsed));
    }catch(IOException|RuntimeException error){
     if(liveTarget==target)closeLive();
     disconnect();
     if(!simulated)line("Индикаторы: "+error.getClass().getSimpleName()+": "+error.getMessage());
-     if(receivedSample&&!simulated&&++consecutiveFailures>=3){
-      paused=true;
-      runOnUiThread(()->{
-       if(!closing&&!stopped&&monitor==this&&viewTarget()==target)disconnectDevice(screen,true,panel);
-      });
-      return;
-     }
-    pollInterval=700;
-    schedulePoll(receivedSample?700:1800);
+    if(consecutiveFailures<3)consecutiveFailures++;
+    schedulePoll(consecutiveFailures>=3?2000:receivedSample?700:1800);
     if(!unavailable){
      unavailable=true;
      publish(null);
@@ -1223,7 +1330,7 @@ public class MainActivity extends Activity {
     String message=lost?"Связь с процессором потеряна.":"Соединение с процессором закрыто.";
     status.setText(writeUnconfirmed?message+" Последняя запись не подтверждена.":message);
     if(keepVolume)openVolume();
-    if(lost&&(keepVolume||reconnectDialog!=null&&reconnectDialog.isShowing()))start();
+    if(lost&&(keepVolume||reconnectDialog!=null&&reconnectDialog.isShowing()))start(false);
    });
   });
  }
@@ -1233,6 +1340,8 @@ public class MainActivity extends Activity {
   boolean c8=target==c8Target;
   boolean verify=demo==null&&fullWriteVerification();
   boolean preview=demo!=null;
+  String remoteKey=externalRemoteKey();
+  boolean hasRemote=remoteKey!=null&&getPreferences(MODE_PRIVATE).getBoolean(remoteKey,false);
   long serial=deviceSerial,requestedAt=android.os.SystemClock.elapsedRealtime();
   String expectedFirmware=firmware;
   channelWrite=true;
@@ -1241,24 +1350,37 @@ public class MainActivity extends Activity {
   status.setText("Запись параметра…");
   MeterMonitor active=monitor;
   Runnable work=()->{
+   boolean markedC8=false,unknownResult=false;
    try{
     if(channelWriteCancelled(target))throw new IOException("Команда не отправлена · сеанс завершён");
     long queued=android.os.SystemClock.elapsedRealtime()-requestedAt;
     line("Запись параметра: ожидание в очереди "+queued+" мс");
+    boolean splitCheck=!preview&&!verify&&hasRemote&&legacyTarget==target
+      &&(live==null||liveTarget!=target||live.reopened());
+    if(splitCheck){
+     closeLive();
+     byte[] observed=Protocol.readSplitRecovery(target.connect(false),this::line,c8,serial,expectedFirmware);
+     if(!Arrays.equals(before,observed)){
+      displayRecovered(panel,target,active,before,observed,false);
+      return;
+     }
+     if(channelWriteCancelled(target))throw new IOException("Сеанс завершён до отправки");
+    }
     if(!preview&&!verify&&(live==null||liveTarget!=target)){
      closeLive();
-     line("Быстрая запись: восстановление соединения без чтения настроек");
+     line("Быстрая запись: восстановление соединения");
      long started=android.os.SystemClock.elapsedRealtime();
      live=new Protocol.LiveChannels(target.connect(false),this::line,before,c8,serial,expectedFirmware);
      line("Запись параметра: соединение и идентификация "+(android.os.SystemClock.elapsedRealtime()-started)+" мс");
      liveTarget=target;
-     legacyTarget=null;
+     if(splitCheck)live.splitChecked();
     }
     Protocol.LiveChannels session=preferredSession(target,c8);
     if(channelWriteCancelled(target))throw new IOException("Команда не отправлена · сеанс завершён");
     if(session==null){
       if(c8){
        beginDeviceWrite("Запись параметра C8");
+       markedC8=true;
        byte[] result=Protocol.applyC8Changes(target.connect(false),before,fast::prepare,backupFolder(false),
         this::line,()->channelWriteCancelled(target),serial,expectedFirmware);
        finishChannelWrite(panel,result,active);
@@ -1276,35 +1398,60 @@ public class MainActivity extends Activity {
       if(channelWriteCancelled(target))throw new IOException("Запись отменена");
       Protocol.Connect connect=target.connect(false);
       beginDeviceWrite("Запись параметра A8");
-      Protocol.Connect checked=()->{
-       if(channelWriteCancelled(target))throw new IOException("Запись отменена");
-       return connect.open();
-      };
+      Protocol.Connect checked=Protocol.guardOpen(connect,()->channelWriteCancelled(target),"Запись отменена");
       finishChannelWrite(panel,operation.write(preview?checked:Protocol.forDevice(checked,c8,serial,expectedFirmware),this::line),active);
      return;
     }
     if(!preview)requireChannelIdentity(c8,serial,expectedFirmware,session.isC8(),session.serial(),session.firmware());
+    if(!verify&&hasRemote){
+     byte[] observed=session.checkReopened(true,this::line);
+     if(observed!=null){
+      displayRecovered(panel,target,active,before,observed,false);
+      return;
+     }
+    }
     byte[] fresh=session.snapshot();
     if(!Arrays.equals(before,fresh))throw new IOException("Настройки изменились перед записью");
     Protocol.ChannelChanges edits=session.edit();
     fast.prepare(edits);
     if(verify)session.verifySnapshot(this::line);
     if(edits.isBatch()||edits.rewritesBlock()){
-     Protocol.backupPreset(fresh,"active",backupFolder(demo!=null),this::line);
+     long backupStart=System.nanoTime();
+     try{Protocol.backupPreset(fresh,"active",backupFolder(demo!=null),this::line);}
+     finally{line("Копия ASW до отправки: "+(System.nanoTime()-backupStart)/1000000+" мс");}
     }
     beginDeviceWrite("Запись параметра "+(c8?"C8":"A8"));
     long sentAt=android.os.SystemClock.elapsedRealtime();
     line("Запись параметра: до отправки "+(sentAt-requestedAt)+" мс");
     byte[] result;
     try{result=session.apply(edits,()->channelWriteCancelled(target));}
+    catch(IOException failure){unknownResult=session.payloadAttempted();throw failure;}
     finally{line(session.timing());}
     line("Запись параметра: до подтверждения "+(android.os.SystemClock.elapsedRealtime()-sentAt)+" мс");
     if(verify)result=session.verifySnapshot(this::line);
     finishChannelWrite(panel,result,active,verify);
    }catch(IOException|RuntimeException error){
+    if(localChannelFailure(error,panel,target,active,markedC8))return;
     closeLive();
     line("Запись параметра: "+error.getMessage());
-    if(error instanceof Protocol.C8WriteFailure&&recoverC8(panel,target,active,(Protocol.C8WriteFailure)error))return;
+    if(!preview&&!verify&&unknownResult&&!channelWriteCancelled(target)){
+     try{
+      byte[] observed;
+      if(legacyTarget==target){
+       observed=Protocol.readSplitRecovery(target.connect(false),this::line,c8,serial,expectedFirmware);
+      }else{
+       Protocol.LiveChannels reopened=new Protocol.LiveChannels(
+        target.connect(false),this::line,before,c8,serial,expectedFirmware);
+       live=reopened;liveTarget=target;
+       reopened.checkReopened(true,this::line);
+       observed=reopened.snapshot();
+      }
+      try{completeDeviceWrite();}catch(IOException local){line(local.getMessage());}
+      displayRecovered(panel,target,active,before,observed,true);
+      return;
+     }catch(IOException recovery){closeLive();line("Не удалось прочитать состояние DSP: "+recovery.getMessage());}
+    }
+    if(verify&&error instanceof Protocol.C8WriteFailure&&recoverC8(panel,target,active,(Protocol.C8WriteFailure)error))return;
     runOnUiThread(()->{
      if(closing)return;
      channelWrite=false;
@@ -1317,6 +1464,43 @@ public class MainActivity extends Activity {
   else deviceWorker.execute(work);
  }
 
+ private void displayRecovered(ChannelPanel panel,DeviceTarget target,MeterMonitor active,
+                               byte[] before,byte[] observed,boolean sent){
+  boolean switched=Protocol.activeSlot(before)!=Protocol.activeSlot(observed);
+  String message=(switched?"Сменился пресет. ":"Настройки обновлены. ")+
+   (sent?"Подтверждение потеряно. Команду не повторяли.":"Команда не отправлена.");
+  line(message);
+  runOnUiThread(()->{
+   if(closing)return;
+   channelWrite=false;
+   if(disconnecting||target!=viewTarget())return;
+   writeUnconfirmed=false;
+   if(switched)mixerMemory.clear();
+   settings=observed;
+   try{
+    panel.showRecovered(observed,null,message);
+    status.setText(message);toast(message);setPresetControls(true);
+    if(foreground&&active!=null)active.resume();
+   }catch(IOException invalid){channelError(panel,invalid);}
+  });
+ }
+
+ private boolean localChannelFailure(Exception error,ChannelPanel panel,DeviceTarget target,MeterMonitor active,boolean marked){
+  if(!(error instanceof LocalWriteFailure||error instanceof Protocol.BackupFailure))return false;
+  if(marked){
+   try{completeDeviceWrite();}catch(IOException failure){line(failure.getMessage());}
+  }
+  line(error.getMessage());
+  runOnUiThread(()->{
+   if(closing)return;
+   channelWrite=false;writeUnconfirmed=false;
+   if(disconnecting||target!=viewTarget())return;
+   panel.showNotSent(error.getMessage());
+   status.setText(error.getMessage());setPresetControls(true);
+   if(foreground&&active!=null)active.resume();
+  });
+  return true;
+ }
  private void applyC8Changes(ChannelPanel panel,DeviceTarget target,byte[] before,ChannelPanel.FastEdit fast){
    if(demo!=null||!fullWriteVerification()){
     writeOutput(panel,target,before,null,fast);
@@ -1347,6 +1531,7 @@ public class MainActivity extends Activity {
    }catch(IOException|RuntimeException error){
     closeLive();
     line("Запись C8: "+error.getMessage());
+    if(localChannelFailure(error,panel,target,active,started))return;
     if(!started&&(disconnecting||closing)){
      line("Команда C8 не отправлялась: сеанс уже закрывается");
      return;
@@ -1415,8 +1600,14 @@ public class MainActivity extends Activity {
  }
 
  private void finishChannelWrite(ChannelPanel panel,byte[] result,MeterMonitor active,boolean verified)throws IOException{
-  completeDeviceWrite();
   line(verified?"Запись подтверждена обратным чтением":"Процессор подтвердил приём команды (ACK)");
+  String warning=null;
+  try{completeDeviceWrite();}
+  catch(IOException storage){
+   warning="DSP подтвердил команду. Телефон не сохранил отметку. Не повторяйте команду.";
+   line(warning);
+  }
+  final String localWarning=warning;
   runOnUiThread(()->{
    if(closing)return;
     writeUnconfirmed=false;
@@ -1424,7 +1615,8 @@ public class MainActivity extends Activity {
      if(disconnecting)return;
     panel.showResult(result,verified);
     settings=result;
-    status.setText(verified?"Готово · изменение проверено":"Готово · команда принята");
+    if(localWarning!=null){status.setText(localWarning);toast(localWarning);}
+    else status.setText(verified?"Готово · изменение проверено":"Готово · команда принята");
     setPresetControls(true);
    }catch(IOException error){
     channelError(panel,error);
@@ -1476,10 +1668,7 @@ public class MainActivity extends Activity {
   if(closing||disconnecting||target!=viewTarget())throw new IOException("Сеанс завершён");
   closeLive();
   Protocol.Connect connect=target.connect(false);
-  Protocol.Connect checked=()->{
-   if(closing||disconnecting||target!=viewTarget())throw new IOException("Сеанс завершён");
-   return connect.open();
-  };
+  Protocol.Connect checked=Protocol.guardOpen(connect,()->closing||disconnecting||target!=viewTarget(),"Сеанс завершён");
   return demo==null?Protocol.forDevice(checked,c8Connected,deviceSerial,firmware):checked;
  }
 
@@ -1499,17 +1688,25 @@ public class MainActivity extends Activity {
 
  // Store this on the device worker before transmission so a killed process
  // cannot make an uncertain write look like a fresh session on restart.
+ private static final class LocalWriteFailure extends IOException{
+  LocalWriteFailure(String message,Throwable cause){super(message+". Команда не отправлена. Проверьте память телефона.",cause);}
+ }
  private void beginDeviceWrite(String operation)throws IOException{
   if(cancelWrite())throw new IOException("Сеанс записи завершён");
   if(demo!=null)return;
   String destination=settingsAddress==null?"": " · "+settingsAddress.getHostAddress();
-  if(!getPreferences(MODE_PRIVATE).edit().putString(PENDING_WRITE,operation+destination).commit())
-   throw new IOException("Не удалось сохранить отметку о начале записи");
+  long start=System.nanoTime();
+  boolean saved=getPreferences(MODE_PRIVATE).edit().putString(PENDING_WRITE,operation+destination).commit();
+  line("Сохранение отметки до команды: "+(System.nanoTime()-start)/1000000+" мс");
+  if(!saved)throw new LocalWriteFailure("Не удалось сохранить отметку о начале записи",null);
  }
 
  private void completeDeviceWrite()throws IOException{
-  if(demo==null&&!getPreferences(MODE_PRIVATE).edit().remove(PENDING_WRITE).commit())
-   throw new IOException("Не удалось сохранить подтверждение записи");
+  if(demo!=null)return;
+  long start=System.nanoTime();
+  boolean saved=getPreferences(MODE_PRIVATE).edit().remove(PENDING_WRITE).commit();
+  line("Сохранение отметки после ответа: "+(System.nanoTime()-start)/1000000+" мс");
+  if(!saved)throw new IOException("Не удалось сохранить подтверждение записи");
  }
 
  private void stopWrites(String operation,Exception error){
@@ -1538,14 +1735,9 @@ public class MainActivity extends Activity {
   String message=recoverable?"Последняя команда не отправлена. Подключись снова, чтобы обновить настройки и восстановить управление."
    :"Запись в этом сеансе остановлена. Подключись снова, чтобы считать текущее состояние процессора.";
   status.setText(message);
-  boolean copied=false;
-  try{
-   ClipboardManager clipboard=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
-   if(clipboard!=null){clipboard.setPrimaryClip(ClipData.newPlainText("Диагностика Kontur Remote",report));copied=true;}
-  }catch(RuntimeException clipboardError){line("Буфер обмена: "+clipboardError.getMessage());}
   new android.app.AlertDialog.Builder(this).setTitle("Операция остановлена")
-   .setMessage(operation+". "+message+(copied?" Диагностика скопирована.":" Диагностика сохранена в журнале."))
-   .setNeutralButton("Поделиться диагностикой",(dialog,which)->shareDiagnostics())
+   .setMessage(operation+". "+message+" Диагностика сохранена в журнале.")
+   .setNeutralButton("Поделиться текстом диагностики",(dialog,which)->shareDiagnostics())
    .setPositiveButton("Понятно",null).show();
  }
 
@@ -1632,7 +1824,17 @@ public class MainActivity extends Activity {
   }
   if(c8Connected){
    new android.app.AlertDialog.Builder(this).setTitle("Пресеты C8")
-    .setItems(slots,(dialog,index)->{if(index+1!=active)confirmActivation(index+1);})
+    .setItems(slots,(dialog,index)->{
+     int slot=index+1;
+     String[] options=slot==active?new String[]{"Сохранить ячейку в ASW","Сохранить текущие настройки в ASW"}:
+       new String[]{"Сохранить ячейку в ASW","Активировать"};
+     new android.app.AlertDialog.Builder(this).setTitle(slots[index]).setItems(options,(choice,which)->{
+      if(which==0)saveStoredSlot(slot);
+      else if(slot==active)saveCurrentAsw();
+      else confirmActivation(slot);
+     }).setNegativeButton("Отмена",null).show();
+    })
+    .setNeutralButton("Все ячейки в папку ASW",(d,w)->chooseAswFolder())
     .setNegativeButton("Закрыть",null).show();
    return;
   }
@@ -1646,11 +1848,15 @@ public class MainActivity extends Activity {
      if(slot>=2){labels.add("Записать из файла");actions.add(()->pickPresetFile(slot));}
     }
     if(slot==active){labels.add("Загрузить в активные настройки");actions.add(()->pickPresetFile(0));}
+    labels.add("Сохранить ячейку в ASW");actions.add(()->saveStoredSlot(slot));
+    if(slot==active){labels.add("Сохранить текущие настройки в ASW");actions.add(this::saveCurrentAsw);}
     labels.add("Переименовать");actions.add(()->showPresetRename(slot));
     new android.app.AlertDialog.Builder(this).setTitle(slots[index])
      .setItems(labels.toArray(new String[0]),(action,which)->actions.get(which).run())
      .setNegativeButton("Отмена",null).show();
-   }).setNeutralButton("Экспорт KAPA",(dialog,which)->exportPresets())
+   }).setNeutralButton("Экспорт",(dialog,which)->new android.app.AlertDialog.Builder(this)
+    .setTitle("Экспорт всех ячеек").setItems(new String[]{"Один файл KAPA","Отдельные ASW в папку"},
+     (d,i)->{if(i==0)exportPresets();else chooseAswFolder();}).setNegativeButton("Отмена",null).show())
    .setPositiveButton("Импорт KAPA",(dialog,which)->pickArchive())
    .setNegativeButton("Закрыть",null).show();
  }
@@ -1825,7 +2031,7 @@ public class MainActivity extends Activity {
      if(closing||disconnecting||target!=viewTarget())return;
      presetNames=updated;
      settings=active;
-     if(slot==0)mixerMemory.clear();
+     mixerMemory.clear();
      setPresetControls(true);
      status.setText(slot==0?"Активные настройки проверены чтением":"Слот "+slot+" записан и проверен чтением");
     });
@@ -1909,6 +2115,105 @@ public class MainActivity extends Activity {
     runOnUiThread(()->{
      if(closing||disconnecting||target!=viewTarget())return;
      stopWrites("Переименование пресета не подтверждено",error);
+    });
+   }
+  });
+ }
+
+ private static final int ASW_DIRECTORY=57;
+ private Object folderOwner;
+ private void chooseAswFolder(){
+  folderOwner=pa!=null?pa:viewTarget();
+  try{startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),ASW_DIRECTORY);}
+  catch(ActivityNotFoundException e){folderOwner=null;toast("Нет приложения для выбора папки");}
+ }
+
+ private void exportToFolder(android.net.Uri folder){
+  Object owner=folderOwner;folderOwner=null;
+  if(folder==null)return;
+  if(owner==null||owner!=(pa!=null?pa:viewTarget())){
+   toast("Сеанс изменился. Выбери папку повторно.");return;
+  }
+  if(pa!=null){
+   String model=pa.state.outputs==12?"PA8":"PA6";
+   pa.exportAll(files->writeAswFiles(folder,model,files));
+   return;
+  }
+  DeviceTarget target=viewTarget();
+  byte[] displayed=settings;
+  boolean c8=c8Connected;
+  if(displayed==null||presetNames==null||!read.isEnabled()){toast("Повтори экспорт после подключения");return;}
+  String[] names=presetNames.clone();
+  setPresetControls(false);status.setText("Чтение ячеек для экспорта…");
+  deviceWorker.execute(()->{
+   try{
+    Protocol.Connect connect=exclusiveConnection(target);
+    byte[][] files=PresetArchive.collect(names.length,slot->
+     Protocol.exportSlot(connect,displayed,c8,slot,names[slot-1],this::line));
+    runOnUiThread(()->{
+     if(closing||disconnecting||target!=viewTarget())return;
+     setPresetControls(true);status.setText("Ячейки прочитаны");
+     writeAswFiles(folder,c8?"C8":"A8",files);
+    });
+   }catch(IOException|RuntimeException error){
+    runOnUiThread(()->{
+     if(closing||disconnecting||target!=viewTarget())return;
+     setPresetControls(true);status.setText("Ошибка чтения ячеек. "+error.getMessage());
+    });
+   }
+  });
+ }
+
+ private void writeAswFiles(android.net.Uri tree,String model,byte[][] files){
+  fileJob(()->{
+   int saved=0;
+   try{
+    android.net.Uri folder=android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,
+     android.provider.DocumentsContract.getTreeDocumentId(tree));
+    String prefix=model+"-"+new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.ROOT).format(new Date());
+    for(byte[] bytes:files){
+     String name=String.format(Locale.ROOT,"%s-%02d.asw",prefix,saved+1);
+     android.net.Uri file=android.provider.DocumentsContract.createDocument(getContentResolver(),folder,"application/octet-stream",name);
+     if(file==null)throw new IOException("Не удалось создать "+name);
+     try(OutputStream output=getContentResolver().openOutputStream(file)){
+      if(output==null)throw new IOException("Нет доступа к "+name);
+      output.write(bytes);
+     }
+     saved++;
+    }
+   }catch(IOException|RuntimeException error){
+    throw new IOException("Сохранено ASW "+saved+" из "+files.length+". "+error.getMessage(),error);
+   }
+   return saved;
+  },count->toast("Сохранено файлов ASW — "+count),this::fileError);
+ }
+
+ private void saveCurrentAsw(){
+  if(settings==null||settings.length!=Protocol.SIZE||viewTarget()==null)return;
+  exportAsw(java.util.Arrays.copyOfRange(settings,2,settings.length),(c8Connected?"C8":"A8")+"-current");
+ }
+
+ private void saveStoredSlot(int slot){
+  byte[] displayed=settings;
+  DeviceTarget target=viewTarget();
+  boolean c8=c8Connected;
+  if(!read.isEnabled()||target==null||displayed==null||presetNames==null||slot<1||slot>presetNames.length)return;
+  String name=presetNames[slot-1];
+  setPresetControls(false);
+  status.setText("Чтение ячейки "+slot+"…");
+  deviceWorker.execute(()->{
+   try{
+    byte[] asw=Protocol.exportSlot(exclusiveConnection(target),displayed,c8,slot,name,this::line);
+    runOnUiThread(()->{
+     if(closing||disconnecting||target!=viewTarget())return;
+     setPresetControls(true);status.setText("Ячейка "+slot+" прочитана");
+     exportAsw(asw,(c8?"C8":"A8")+"-slot-"+slot);
+    });
+   }catch(IOException|RuntimeException error){
+    line("Экспорт ASW: "+error.getMessage());
+    runOnUiThread(()->{
+     if(closing||disconnecting||target!=viewTarget())return;
+     setPresetControls(true);status.setText("Не удалось прочитать ячейку "+slot+". "+error.getMessage());
     });
    }
   });
@@ -2002,6 +2307,7 @@ public class MainActivity extends Activity {
     runOnUiThread(()->{
      if(closing||disconnecting||target!=viewTarget())return;
      settings=result;
+     mixerMemory.clear();
      status.setText("Активен пресет "+slot);
      setPresetControls(true);
      if(reopenRemotePreset==slot){reopenRemotePreset=0;openVolume();}
@@ -2042,8 +2348,13 @@ public class MainActivity extends Activity {
   return connection(target,meters,null);
  }
  private Protocol.Connect connection(InetAddress target,boolean meters,ConnectionAttempt attempt)throws IOException{
+    return connection(target,meters,attempt,meters?700:Protocol.TCP_CONNECT_TIMEOUT_MS);
+ }
+ private Protocol.Connect connection(InetAddress target,boolean meters,ConnectionAttempt attempt,int connectTimeout)throws IOException{
     ConnectivityManager cm=(ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
-    final Network network=target.isLoopbackAddress()?null:selectWifiNetwork(cm,target,meters);
+    final Network network;
+    try{network=target.isLoopbackAddress()?null:selectWifiNetwork(cm,target,meters);}
+    catch(SecurityException denied){throw new IOException(ConnectionNotice.describe(denied),denied);}
     if(!meters)line(network==null?"Локальное подключение":"Для соединений с DSP выбрана сеть "+network);
     return ()->{
      if(!meters)line("TCP: подключение к "+target.getHostAddress()+":7001");
@@ -2051,18 +2362,15 @@ public class MainActivity extends Activity {
      try{
       s=network==null?new Socket():network.getSocketFactory().createSocket();
       if(attempt!=null)attempt.track(s);
-      s.setTcpNoDelay(true);s.connect(new InetSocketAddress(target,7001),meters?700:Protocol.TCP_CONNECT_TIMEOUT_MS);
+      s.setTcpNoDelay(true);s.connect(new InetSocketAddress(target,7001),connectTimeout);
       if(!meters)line("TCP: соединение с "+target.getHostAddress()+":7001 установлено");
-      return exchangeTrace==null?s:exchangeTrace.attach(s);
+      ExchangeTrace trace=exchangeTrace;return trace==null?s:trace.attach(s);
      }catch(IOException|SecurityException e){
       if(!meters)line("TCP: соединение не установлено: "+e.getClass().getSimpleName()+": "+e.getMessage());
       if(s!=null)try{s.close();}catch(IOException ignored){}
-      Network active=cm.getActiveNetwork();NetworkCapabilities activeCaps=active==null?null:cm.getNetworkCapabilities(active);
-      if(network!=null&&activeCaps!=null&&activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)){
-       throw new IOException("Не удалось подключиться по Wi-Fi при включённом VPN. Проверь разрешение локальной сети в VPN и подключение к Контуру.",e);
-      }
+      // VPN guidance is added by connectionFailureText without hiding the socket error.
       if(e instanceof IOException)throw (IOException)e;
-      throw new IOException("Android не разрешил соединение с Wi-Fi процессора",e);
+      throw new IOException(ConnectionNotice.describe(e),e);
      }
     };
  }
@@ -2146,13 +2454,14 @@ public class MainActivity extends Activity {
   presetNames=null;
   clearJournal();
   original.setEnabled(false);
-  try{Backup.load(getFilesDir());original.setEnabled(true);}catch(IOException ignored){}
+  original.setEnabled(false);
   status.setText("Телефон и процессор должны быть в одной Wi‑Fi сети.");
   setPresetControls(false);
   allowSessionChoice();
  }
 
- private void start(){
+ private void start(){start(true);}
+ private void start(boolean manual){
    if(disconnecting||connectingDevice!=null||channelWrite)return;
    writeUnconfirmed=false;
   String host=ip;
@@ -2161,16 +2470,31 @@ public class MainActivity extends Activity {
   ConnectionAttempt attempt=new ConnectionAttempt();
   connectingDevice=attempt;
   if(!target.equals(settingsAddress))mixerMemory.clear();
-  DeviceTarget device=meters->connection(target,meters,attempt);
+  final boolean previousC8=c8Connected;
+  final byte[] previousSettings=settings;
+  final String previousFirmware=firmware;
+  Protocol.SessionIdentity identity=new Protocol.SessionIdentity();
+  DeviceTarget device=meters->identity.bind(connection(target,meters,attempt));
   getPreferences(MODE_PRIVATE).edit().putString("address",host).apply();
   settings=null;presetNames=null;settingsTarget=null;c8Target=null;settingsAddress=null;c8Connected=false;writableLayout=false;firmware="";clearJournal();setPresetControls(false);
   connecting.setVisibility(View.VISIBLE);status.setText("Подключаемся к Контуру…");updateReconnect();
   deviceWorker.execute(()->{
    boolean presetsAvailable=false;
    String[] names=null;
-   String detectedPa=null, detectedPaFirmware="";
+   String detectedPa=null, detectedPaFirmware="", detectedPaDetails="";
    try{
     if(connectingDevice!=attempt||closing)return;
+    startTrace();
+    if(manual){
+     long now=System.currentTimeMillis();
+     ExchangeTrace owner=exchangeTrace;
+     fileWorker.execute(()->{
+      int remaining=ExchangeTrace.expire(traceRoot(),now);
+      if(remaining>0)synchronized(MainActivity.this){
+       if(owner==exchangeTrace&&!closing)line("Диагностика: не удалось очистить старые сеансы ("+remaining+"). Повтор при следующем ручном подключении.");
+      }
+     });
+    }
     line("========== НОВОЕ ЧТЕНИЕ КОНТУР ==========");
     line("Цель: "+host+":7001; тайм-аут TCP "+Protocol.TCP_CONNECT_TIMEOUT_MS+" мс");
     closeLive();
@@ -2184,10 +2508,12 @@ public class MainActivity extends Activity {
      if(connectingDevice!=attempt||closing)return;
      detectedPa=pa.getMessage();
      detectedPaFirmware=Protocol.firmwareVersion(pa.identity);
+     detectedPaDetails=PaProtocol.describe(pa.identity);
      line(detectedPa+" · чтение настроек PA");
-     Protocol.Connect paLink=device.connect(false);
+     // Every PA transfer identifies the DSP again, including an interrupted initial read.
+     Protocol.Connect paLink=identity.bind(()->connection(target,false,attempt).open());
      line(PaProtocol.describe(pa.identity));
-     PaProtocol.State state=PaProtocol.download(paLink,pa.identity,this::line);
+     PaProtocol.State state=PaProtocol.download(paLink,()->device.connect(true).open(),pa.identity,this::line);
      line("PA: настройки "+state.settings.length+" байт, уровни "+state.meters.length+
        " байт, карта адресов "+(PaProtocol.canControl(state)?"подтверждена":"не подтверждена"));
      if(state.meters.length==0)line("Показания индикаторов PA пока недоступны");
@@ -2196,7 +2522,13 @@ public class MainActivity extends Activity {
       if(reconnectDialog!=null)reconnectDialog.dismiss();
       status.setText(state.model+" · "+state.firmware+" · Снимок прочитан");
       allowSessionChoice();updateReconnect();
-      enterPa(state,paLink,()->device.connect(true).open(),null);
+      enterPa(state,paLink,new Protocol.Connect(){
+       public Socket open()throws IOException{return device.connect(true).open();}
+       public Socket openForEdit()throws IOException{
+        return connection(target,true,attempt,PaProtocol.EDIT_CONNECT_MS).open();
+       }
+       public void verifyIdentity(byte[] id)throws IOException{identity.accept(id);}
+      },null);
      });
      return;
     }
@@ -2230,17 +2562,19 @@ public class MainActivity extends Activity {
      final String[] c8Names=readNames;
      runOnUiThread(()->{
       if(!finishConnection(attempt))return;
-      c8Connected=true;writableLayout=allowWrites;settings=result;settingsAddress=target;c8Target=device;presetNames=c8Names;firmware=observed.firmware;deviceSerial=observed.serial;
+      if(!MixerRouting.samePreset(previousC8&&deviceSerial==observed.serial&&observed.serial!=0
+        &&java.util.Objects.equals(previousFirmware,observed.firmware),previousSettings,result))mixerMemory.clear();
+     c8Connected=true;writableLayout=allowWrites;settings=result;settingsAddress=target;c8Target=device;presetNames=c8Names;firmware=observed.firmware;deviceSerial=observed.serial;
       rememberDevice(true,deviceSerial,target);
       status.setText(c8Names==null?"C8 подключён · список пресетов не считан":"C8 подключён · настройки считаны");
-      setPresetControls(true);showConnectedVolume();showReconnectedChannels();offerLinkMigration();
+      setPresetControls(true);showConnectedVolume();showReconnectedChannels();externalRemoteChoice(true);
      });
      return;
     }
     line("Основные настройки считаны: "+result.length+" байт");
     File folder=getFilesDir();
     byte[] initial=null;
-    try{initial=Backup.preserveRead(folder,result);line("Исходный снимок доступен; SHA-256 "+Protocol.hash(initial));}
+    try{initial=Backup.preserveRead(Backup.originalFolder(folder,observed.serial),result);line("Исходный снимок доступен; SHA-256 "+Protocol.hash(initial));}
     catch(IOException backupError){line("Исходный снимок недоступен для сравнения: "+backupError.getMessage());}
     if(initial!=null){
      int differences=0;for(int i=0;i<result.length;i++)if(result[i]!=initial[i])differences++;
@@ -2261,11 +2595,13 @@ public class MainActivity extends Activity {
     final String[] presetResultNames=names;
     runOnUiThread(()->{
      if(!finishConnection(attempt))return;
-     writableLayout=allowWrites;settings=result;settingsAddress=target;settingsTarget=device;
+     if(!MixerRouting.samePreset(!previousC8&&deviceSerial==observed.serial&&observed.serial!=0
+       &&java.util.Objects.equals(previousFirmware,observed.firmware),previousSettings,result))mixerMemory.clear();
+    writableLayout=allowWrites;settings=result;settingsAddress=target;settingsTarget=device;
      presetNames=presetResultNames;firmware=observed.firmware;deviceSerial=observed.serial;
      rememberDevice(false,deviceSerial,target);
      status.setText(ConnectionNotice.readComplete(presetResult));
-     original.setEnabled(backupAvailable);setPresetControls(true);showConnectedVolume();showReconnectedChannels();offerLinkMigration();
+     original.setEnabled(backupAvailable);setPresetControls(true);showConnectedVolume();showReconnectedChannels();externalRemoteChoice(true);
     });
     line("========== ИТОГ: ЧТЕНИЕ НАСТРОЕК УСПЕШНО ==========");
    }catch(Exception e){
@@ -2273,7 +2609,7 @@ public class MainActivity extends Activity {
     String message=e.getClass().getSimpleName()+": "+(e.getMessage()==null?"без дополнительной информации":e.getMessage());
     line("========== ИТОГ: НАСТРОЙКИ НЕДОСТУПНЫ ==========");
     line(message);
-    String compatibilityNotice=PaCompatibilityNotice.forError(detectedPa,detectedPaFirmware,e.getMessage());
+    String compatibilityNotice=PaCompatibilityNotice.forError(detectedPa,detectedPaFirmware,e.getMessage(),detectedPaDetails);
     if(compatibilityNotice!=null)line(compatibilityNotice);
      runOnUiThread(()->{if(finishConnection(attempt)){
       status.setText(connectionFailureText(e,compatibilityNotice));allowSessionChoice();updateReconnect();
@@ -2298,7 +2634,7 @@ public class MainActivity extends Activity {
     }
    }catch(RuntimeException unavailable){/* OS may restrict network visibility; retain original error. */}
   }
-  return ConnectionNotice.readFailed(error.getMessage(),error.getClass().getSimpleName(),compatibilityNotice,mobile,vpn);
+  return ConnectionNotice.readFailed(ConnectionNotice.describe(error),error.getClass().getSimpleName(),compatibilityNotice,mobile,vpn);
  }
 
  private boolean finishConnection(ConnectionAttempt attempt){
@@ -2330,6 +2666,21 @@ public class MainActivity extends Activity {
  @Override protected void onActivityResult(int request,int result,Intent data){
   super.onActivityResult(request,result,data);
   android.net.Uri uri=result==RESULT_OK&&data!=null?data.getData():null;
+  if(request==ASW_DIRECTORY){exportToFolder(uri);return;}
+  if(request==OPEN_PA_ASW){
+   PaProtocol.State before=importingPa;importingPa=null;
+   if(uri==null)return;
+   PaChannelPanel owner=pa;
+   if(before==null||owner==null||owner.state!=before){toast("Сеанс изменился. Выберите файл повторно.");return;}
+   fileJob(()->{
+    try(InputStream input=getContentResolver().openInputStream(uri)){
+     if(input==null)throw new IOException("Не удалось открыть ASW");
+     PaEditor editor=new PaEditor(before);
+     return editor.recall(editor.readAsw(input));
+    }catch(IllegalArgumentException error){throw new IOException("Некорректные параметры ASW",error);}
+   },change->{if(pa==owner)owner.offerRecall(before,change,"ASW · "+before.model);},this::fileError);
+   return;
+  }
   if(request==SAVE_PA_ASW){
    byte[] asw=paExport;paExport=null;
    if(uri!=null&&asw!=null)saveBytes(uri,asw,()->toast("Пресет ASW сохранён"));
@@ -2361,15 +2712,16 @@ public class MainActivity extends Activity {
    return;
   }
   if(request==SAVE_FULL_LOG){
-   if(uri!=null&&exchangeTrace!=null){
-    String report=diagnosticHeader();
+   ExchangeTrace trace=selectedLog;selectedLog=null;
+   if(uri!=null&&trace==null){toast("Повторите выбор журнала");return;}
+   if(uri!=null){
+    String report=trace==exchangeTrace?diagnosticHeader():"Kontur Remote · предыдущий сеанс";
     fileJob(()->{
      try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
       if(out==null)throw new IOException("Не удалось открыть файл");
-      exchangeTrace.export(out,report);
+      return trace.export(out,report);
      }
-     return null;
-    },saved->toast("Полный отчёт сохранён"),this::fileError);
+    },saved->toast(saved?"Полный отчёт сохранён":"Сохранён неполный отчёт. Запись журнала прерывалась."),this::fileError);
    }
    return;
   }
@@ -2407,8 +2759,10 @@ public class MainActivity extends Activity {
     break;
    case ORIGINAL:
     File folder=backupFolder(demoFileToSave);
+    long originalSerial=deviceSerial;
+    boolean demoOriginal=demoFileToSave;
     fileJob(()->{
-     byte[] initial=Backup.load(folder);
+     byte[] initial=Backup.load(demoOriginal?folder:Backup.originalFolder(folder,originalSerial));
      try(OutputStream out=getContentResolver().openOutputStream(uri)){
       if(out==null)throw new IOException("Не удалось открыть файл");
       Backup.export(out,initial);
@@ -2449,6 +2803,7 @@ public class MainActivity extends Activity {
   foreground=false;
   if(pa!=null)pa.release();
   if(monitor!=null)monitor.pause();
+  ExchangeTrace trace=exchangeTrace;if(trace!=null)deviceWorker.execute(trace::flushLog);
   super.onStop();
  }
  @Override protected void onDestroy(){

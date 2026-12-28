@@ -18,6 +18,16 @@ public final class DemoProfilesTest {
    try(Protocol.LiveChannels wrong=new Protocol.LiveChannels(device::open,noDownload,snapshot,isC8,serial+1,firmware)){
     throw new AssertionError("Wrong serial accepted");
    }catch(IOException expected){}
+   byte[] previous=snapshot.clone();
+   previous[0]=(byte)(snapshot[0]==1?2:1);
+   try(Protocol.LiveChannels check=new Protocol.LiveChannels(device::open,null,previous,isC8,serial,firmware)){
+    if(check.checkReopened(false,noDownload)!=null)throw new AssertionError("Unexpected read");
+    if(!Arrays.equals(snapshot,check.checkReopened(true,null)))throw new AssertionError("Missed changed slot");
+    if(check.checkReopened(true,noDownload)!=null||check.payloadAttempted())throw new AssertionError("Repeated read or write");
+   }
+   try(Protocol.LiveChannels check=new Protocol.LiveChannels(device::open,null,snapshot,isC8,serial,firmware)){
+    if(check.checkReopened(true,null)!=null)throw new AssertionError("Unchanged snapshot rejected");
+   }
    try(Protocol.LiveChannels restored=new Protocol.LiveChannels(device::open,noDownload,snapshot,isC8,serial,firmware)){
     Protocol.ChannelChanges edits=restored.edit();
     edits.mute(8,!Snapshot.channels(snapshot)[8].isMuted());

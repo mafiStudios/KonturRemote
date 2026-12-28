@@ -3,6 +3,7 @@ import java.io.*;
 import java.net.*;
 import java.nio.*;
 import java.util.*;
+import java.util.concurrent.FutureTask;
 public class PaAdaptiveTest {
  static class Wire extends Socket {
   final InputStream in;
@@ -57,9 +58,48 @@ public class PaAdaptiveTest {
    long start=System.nanoTime();
    try{live.edit(s,new PaEditor(s).mute(14,true),()->false);throw new AssertionError();}
    catch(PaProtocol.NotSent expected){
+    if(!expected.getMessage().contains("Слот PA не подтверждён"))throw new AssertionError("Missing slot warning");
     long ms=(System.nanoTime()-start)/1000000;
     if(ms>2000)throw new AssertionError("Reconnect blocked queue: "+ms);
     System.out.println("Silent peer, no write: "+ms+" ms");
+   }
+  }
+ }
+ static void writeAck(int model,boolean delayedAck)throws Exception{
+  PaProtocol.State s=new PaDemoDevice(new FileInputStream("app/src/main/assets/demo/pa"+model+".bin")).state();
+  try(ServerSocket server=new ServerSocket(0,1,InetAddress.getLoopbackAddress());
+      Socket client=new Socket(server.getInetAddress(),server.getLocalPort());
+      Socket peer=server.accept()){
+   int[] opens={0};
+   try(PaProtocol.Live live=new PaProtocol.Live(()->{opens[0]++;return client;},null)){
+    peer.setSoTimeout(2000);
+    OutputStream out=peer.getOutputStream();
+    out.write(s.identity);out.write(frame(10,model==6?123:133,model==6?96:104));
+    live.poll(s);
+    DataInputStream rx=new DataInputStream(peer.getInputStream());
+    rx.readFully(new byte[69]); // identify, meter request, final service ACK
+    PaEditor.Change change=new PaEditor(s).mute(14,!s.muted(14));
+    FutureTask<byte[]> peerCommand=new FutureTask<>(()->{
+     byte[] cmd=new byte[32];
+     rx.readFully(cmd);
+     if(delayedAck){
+      Thread.sleep(739);
+      out.write(ack(8,cmd[6]&255,0));
+     }
+     return cmd;
+    });
+    new Thread(peerCommand,"PA test peer").start();
+    long start=System.nanoTime();
+    try{
+     PaProtocol.State result=live.edit(s,change,()->false);
+     if(!delayedAck||!Arrays.equals(result.settings,change.data))throw new AssertionError("Unexpected write result");
+    }catch(SocketTimeoutException expected){if(delayedAck)throw expected;}
+    long ms=(System.nanoTime()-start)/1000000;
+    byte[] cmd=peerCommand.get();
+    if(!delayedAck && (ms<950||ms>1800))throw new AssertionError("Lost ACK timeout "+ms);
+    if(delayedAck)live.close();
+    if(opens[0]!=1||cmd[1]!=0x20||cmd[19]!=0x11||rx.read()!=-1)throw new AssertionError("Expected one mute command");
+    System.out.println("PA"+model+(delayedAck?" delayed":" lost")+" ACK: "+ms+" ms, one command");
    }
   }
  }
@@ -103,6 +143,39 @@ public class PaAdaptiveTest {
  }
  static void restartInitialRead()throws Exception{
   PaProtocol.State s=new PaDemoDevice(new FileInputStream("app/src/main/assets/demo/pa6.bin")).state();
+  PaEditor ed=new PaEditor(s);
+  PaEditor.Batch all=new PaEditor.Batch(s,true);
+  for(int j=0;j<s.bands(14);j++){
+   all.equalizer(14,new Protocol.PeqEdit(j+1,100+j*50,1,1,PeqPreview.Type.PEQ,true));
+  }
+  if(all.finish().packets.length!=15)throw new AssertionError("Missing linked EQ commands");
+  byte[] asw=ed.asw("roundtrip");
+  if(ed.recall(ed.readAsw(new ByteArrayInputStream(asw))).packets.length!=0)throw new AssertionError("Unexpected commands");
+  asw[32]^=1;
+  try{ed.readAsw(new ByteArrayInputStream(asw));throw new AssertionError("Changed map");}
+  catch(IOException expected){}
+  byte[] partial=s.settings.clone();
+  ByteBuffer.wrap(partial).putInt(s.gainTag(14)+944,1<<23);
+  if(!new PaEditor(s).copy(partial).routed(0,14))throw new AssertionError("Low mixer gain lost");
+  Protocol.SessionIdentity guard=new Protocol.SessionIdentity();
+  guard.accept(s.identity);
+  byte[] updated=s.identity.clone();updated[20]^=1;
+  try{guard.accept(updated);throw new AssertionError("FW change ignored");}
+  catch(IOException expected){}
+  new Protocol.SessionIdentity().accept(updated);
+  byte[] unknown=s.identity.clone();unknown[66]=88;
+  PaProtocol.State changed=new PaProtocol.State(unknown,s.settings,s.slots,new byte[0]);
+  if(PaProtocol.supportedMeters(unknown,changed.outputs))throw new AssertionError("Unknown format accepted");
+  PaProtocol.requireMap(changed);
+  byte[] revised=s.identity.clone();revised[8]++;revised[20]++;
+  PaProtocol.State newer=new PaProtocol.State(revised,s.settings,s.slots,s.meters);
+  byte[] packed=new PaEditor(s).pack("revision");
+  PaEditor current=new PaEditor(newer);
+  current.recall(current.unpack(packed));
+  revised[4]^=1;
+  PaProtocol.State foreign=new PaProtocol.State(revised,s.settings,s.slots,s.meters);
+  try{new PaEditor(foreign).unpack(packed);throw new AssertionError("Wrong serial");}
+  catch(IOException expected){}
   // Simulate a disconnected first read. A second failure must not loop.
   int[] opens={0};
   try{
@@ -118,7 +191,262 @@ public class PaAdaptiveTest {
   }catch(IOException expected){}
   if(opens[0]!=1)throw new AssertionError("Identity mismatch must stop reconnect");
  }
+ static int transfer(ByteArrayOutputStream rx,int seq,byte[] data)throws IOException{
+  rx.write(ack(5,seq,0));
+  byte[] size=ByteBuffer.allocate(5).order(ByteOrder.LITTLE_ENDIAN).putInt(data.length).array();
+  size[4]=(byte)(size[0]+size[1]+size[2]+size[3]);rx.write(size);
+  int n=0;
+  for(int pos=0;pos<data.length;){
+   if(n>0)rx.write(ack(5,seq,10+n));
+   int count=Math.min(data.length-pos,n==0?498:503);
+   byte[] block=new byte[count+4];System.arraycopy(data,pos,block,4,count);
+   ByteBuffer.wrap(block).order(ByteOrder.LITTLE_ENDIAN).putInt((int)Protocol.crc(block,4));
+   rx.write(block);pos+=count;seq++;n++;
+  }
+  rx.write(ack(7,seq,0));return seq+1;
+ }
+ static void retryExtended(int model)throws Exception{
+  PaProtocol.State s=new PaDemoDevice(new FileInputStream("app/src/main/assets/demo/pa"+model+".bin")).state();
+  long[] time={0};
+  Wire[] sockets=new Wire[2];
+  for(int i=0;i<2;i++){
+   ByteArrayOutputStream input=new ByteArrayOutputStream();input.write(s.identity);
+   input.write(frame(10,model==6?123:133,model==6?96:104));
+   if(i==1)input.write(frame(12,model==6?138:148,model==6?96:104));
+   sockets[i]=new Wire(input.toByteArray());
+  }
+  int[] count={0};
+  try(PaProtocol.Live live=new PaProtocol.Live(()->sockets[count[0]++],null,()->time[0])){
+   live.poll(s);
+   time[0]+=3000000000L;
+   try{live.poll(s);throw new AssertionError("Missing transfer");}catch(EOFException expected){}
+   live.poll(s);
+   time[0]+=3000000000L;
+   live.poll(s);
+   for(Wire wire:sockets){
+    byte[] sent=wire.out.toByteArray();
+    if(sent[33]!=0x24||sent[70]!=0x25)throw new AssertionError("Extended polling not restored");
+   }
+  }
+ }
+ static void optionalTelemetry(int model)throws Exception{
+  PaProtocol.State s=new PaDemoDevice(new FileInputStream("app/src/main/assets/demo/pa"+model+".bin")).state();
+  for(int mode=0;mode<5;mode++){
+   int fault=mode;
+   int[] opens={0,0};
+   Protocol.Connect settings=()->{
+    ByteArrayOutputStream reply=new ByteArrayOutputStream();
+    reply.write(s.identity);
+    try{transfer(reply,10,opens[0]++==0?s.settings:s.slots);}
+    catch(Exception e){throw new IOException(e);}
+    return new Wire(reply.toByteArray());
+   };
+   Protocol.Connect levels=()->{
+    opens[1]++;
+    byte[] id=s.identity.clone();
+    if(fault==4)id[4]^=1;
+    ByteArrayOutputStream reply=new ByteArrayOutputStream();
+    reply.write(id);
+    byte[] frame;
+    try{frame=frame(10,model==6?123:133,model==6?96:104);}
+    catch(Exception e){throw new IOException(e);}
+    frame[new int[]{0,5,15,frame.length-1,0}[fault]]^=1;
+    reply.write(frame);
+    return new Wire(reply.toByteArray());
+   };
+   try{
+    PaProtocol.State result=PaProtocol.download(settings,levels,s.identity,null);
+    if(mode==4||result.meters.length!=0||!Arrays.equals(result.settings,s.settings))throw new AssertionError("Optional meter failure "+mode);
+    PaProtocol.requireMap(result);
+   }catch(IOException e){if(mode!=4||!e.getMessage().contains("идентификации"))throw e;}
+   if(opens[0]!=2||opens[1]!=1)throw new AssertionError("Unexpected reread");
+  }
+ }
+ static void switchAndInterrupt(int model)throws Exception{
+  PaProtocol.State s=new PaDemoDevice(new FileInputStream("app/src/main/assets/demo/pa"+model+".bin")).state();
+  ByteArrayOutputStream rx=new ByteArrayOutputStream();rx.write(s.identity);
+  byte[] selected=s.settings.clone();selected[0]=2;
+  byte[] levels=new byte[model==6?123:133];levels[model==6?96:104]=2;
+  ByteArrayOutputStream changed=new ByteArrayOutputStream();changed.write(s.identity);
+  transfer(changed,10,levels);
+  Wire changedSlot=new Wire(changed.toByteArray());
+  try(PaProtocol.Live live=new PaProtocol.Live(()->changedSlot,null)){
+   try{live.edit(s,new PaEditor(s).mute(14,true),()->false);throw new AssertionError("Stale slot");}
+   catch(PaProtocol.SlotChanged expected){}
+   if(changedSlot.out.size()!=69)throw new AssertionError("Wrote to changed slot");
+  }
+  int next=transfer(rx,10,selected);transfer(rx,next,s.slots);
+  Wire w=new Wire(rx.toByteArray());
+  PaProtocol.State result=PaProtocol.switchSlot(()->w,s,2,()->false);
+  byte[] sent=w.out.toByteArray();
+  int list=64+(next-11)*5;
+  if(!Arrays.equals(result.settings,selected)||sent[33]!=0x45||sent[39]!=2||
+     sent[list+1]!=0x43||sent.length!=list+37||w.in.available()!=0)throw new AssertionError("Unexpected slot traffic");
+  rx.reset();rx.write(s.identity);rx.write(frame(10,model==6?123:133,model==6?96:104));
+  rx.write(ack(8,12,0));
+  Wire batch=new Wire(rx.toByteArray());
+  int[] opens={0};
+  try(PaProtocol.Live live=new PaProtocol.Live(()->{opens[0]++;return batch;},null)){
+   live.poll(s);
+   PaEditor.Batch edits=new PaEditor.Batch(s,true);
+   for(int i=14;i<17;i++)edits.mute(i,!s.muted(i));
+   try{live.edit(s,edits.finish(),()->false);throw new AssertionError("Partial commit");}
+   catch(EOFException expected){}
+   if(!live.consumePendingWrite()||live.consumePendingWrite())throw new AssertionError("Lost batch acknowledgement");
+   if(opens[0]!=1||batch.out.size()!=69+64)throw new AssertionError("Wrong partial batch length");
+  }
+  System.out.println("PA"+model+" slot switch and interrupted batch OK");
+ }
+ static void lostSlotReply(int model)throws Exception{
+  PaProtocol.State before=new PaDemoDevice(new FileInputStream("app/src/main/assets/demo/pa"+model+".bin")).state();
+  byte[] selected=before.settings.clone();
+  selected[0]=2;
+  ByteArrayOutputStream reply=new ByteArrayOutputStream();
+  reply.write(before.identity);
+  int next=transfer(reply,10,selected);
+  byte[] complete=reply.toByteArray();
+  int listOffset=64+(next-11)*5;
+  // No initial ACK, no final ACK, or no names after a successful selection.
+  for(int received:new int[]{128,complete.length-5,complete.length}){
+   Wire wire=new Wire(Arrays.copyOf(complete,received));
+   int[] opens={0};
+   try{
+    PaProtocol.switchSlot(()->{opens[0]++;return wire;},before,2,()->false);
+    throw new AssertionError("Unconfirmed selection accepted");
+   }catch(PaProtocol.SlotChanged recovery){
+    if(recovery.current!=null||!(recovery.getCause() instanceof EOFException))
+     throw new AssertionError("Expected active preset recovery",recovery);
+   }
+   byte[] sent=wire.out.toByteArray();
+   int expected=received==128?64:listOffset;
+   if(received==complete.length)expected+=32;
+   if(opens[0]!=1||sent.length!=expected||sent[33]!=0x45||sent[39]!=2||
+      (received==complete.length&&sent[listOffset+1]!=0x43))throw new AssertionError("Unexpected selection retry");
+  }
+  byte[] foreign=before.identity.clone();
+  foreign[4]^=1;
+  Wire refused=new Wire(foreign);
+  try{
+   PaProtocol.switchSlot(()->refused,before,2,()->false);
+   throw new AssertionError("Foreign PA accepted");
+  }catch(IOException failure){
+   if(failure instanceof PaProtocol.SlotChanged||refused.out.size()!=32)
+    throw new AssertionError("Recovery or selection before identity check",failure);
+  }
+ }
+ static void manualReconnect(int model)throws Exception{
+  PaProtocol.State s=new PaDemoDevice(new FileInputStream("app/src/main/assets/demo/pa"+model+".bin")).state();
+  int pos=model==6?96:104,size=model==6?142:133;
+  PaEditor.Change change=new PaEditor(s).mute(14,!s.muted(14));
+  int[] attempts={0};
+  try(PaProtocol.Live live=new PaProtocol.Live(()->{attempts[0]++;throw new IOException("Wi-Fi unavailable");},null)){
+   try{live.edit(s,change,()->false);throw new AssertionError("Offline edit accepted");}
+   catch(PaProtocol.NotSent expected){
+    if(attempts[0]!=1)throw new AssertionError("Retried offline edit");
+   }
+  }
+  for(boolean noInitialMeters:new boolean[]{false,true})for(int mode=0;mode<4;mode++){
+   PaProtocol.State initial=noInitialMeters?new PaProtocol.State(s.identity,s.settings,s.slots,new byte[0]):s;
+   ByteArrayOutputStream data=new ByteArrayOutputStream();
+   data.write(s.identity);data.write(frame(10,pos+1,pos));
+   byte[] snapshot=s.settings.clone();
+   if(mode==1)snapshot[0]=(byte)(snapshot[0]==1?2:1);
+   if(mode==2)snapshot[s.gainTag(14)+4]^=1;
+   int seq=transfer(data,12,snapshot);
+   if(mode==3)data.reset();
+   if(mode==3){data.write(s.identity);data.write(frame(10,pos+1,pos));}
+   if(mode==0){data.write(ack(8,seq,0));data.write(ack(8,seq+1,0));}
+   Wire wire=new Wire(data.toByteArray());
+   int[] calls={0};
+   Protocol.Connect connect=new Protocol.Connect(){
+    public Socket open()throws IOException{
+     if(!noInitialMeters)throw new AssertionError("Unexpected background connection");
+     ByteArrayOutputStream first=new ByteArrayOutputStream();
+     first.write(s.identity);
+     try{first.write(frame(10,pos+1,pos));}catch(Exception e){throw new IOException(e);}
+     return new Wire(first.toByteArray());
+    }
+    public Socket openForEdit(){calls[0]++;return wire;}
+   };
+   try(PaProtocol.Live live=new PaProtocol.Live(connect,null)){
+    try{
+     if(noInitialMeters){
+      if(live.poll(initial).length!=0)throw new AssertionError("Unexpected slot");
+      try{live.poll(initial);throw new AssertionError("Expected disconnect");}catch(EOFException expected){}
+     }
+     PaProtocol.State edited=live.edit(initial,new PaEditor(initial).mute(14,!s.muted(14)),()->false);
+     if(mode!=0)throw new AssertionError("Unconfirmed slot or changed map");
+     int length=wire.out.size();
+     live.edit(edited,new PaEditor(edited).mute(14,s.muted(14)),()->false);
+     if(wire.out.size()!=length+32)throw new AssertionError("Repeated snapshot");
+    }catch(PaProtocol.SlotChanged changed){
+     if(mode!=1||changed.current==null)throw changed;
+    }catch(PaProtocol.NotSent blocked){
+     if(mode!=3)throw blocked;
+    }catch(IOException invalid){
+     if(mode!=2)throw invalid;
+    }
+    if(live.consumePendingWrite())throw new AssertionError("Unexpected write recovery");
+    byte[] sent=wire.out.toByteArray();
+    if(calls[0]!=1||sent[70]!=0x41)throw new AssertionError("Missing recovery snapshot");
+    int expected=69+32+(mode==3?0:(seq-13)*5)+(mode==0?64:0);
+    if(sent.length!=expected)throw new AssertionError("Unexpected traffic "+sent.length+" vs "+expected);
+   }
+  }
+  for(int mode=0;mode<3;mode++){
+   ByteArrayOutputStream data=new ByteArrayOutputStream();
+   byte[] id=s.identity.clone(),snapshot=s.settings.clone();
+   snapshot[0]=(byte)(snapshot[0]==1?2:1);
+   if(mode==1)id[4]^=1;
+   if(mode==2)snapshot[s.gainTag(14)+4]^=1;
+   data.write(id);
+   int seq=transfer(data,10,snapshot);
+   Wire wire=new Wire(data.toByteArray());
+   int[] calls={0};
+   try{
+    PaProtocol.State actual=PaProtocol.refreshActive(()->{calls[0]++;return wire;},s);
+    if(mode!=0||!Arrays.equals(actual.settings,snapshot))throw new AssertionError("Invalid PA refresh");
+   }catch(IOException invalid){if(mode==0)throw invalid;}
+   if(calls[0]!=1||wire.out.size()!=(mode==1?32:64+5*(seq-11)))throw new AssertionError("Repeated read or possible replay");
+  }
+  // Connection time is separate from the shared identity + meter deadline.
+  try(ServerSocket server=new ServerSocket(0,1,InetAddress.getLoopbackAddress());
+      Socket client=new Socket(server.getInetAddress(),server.getLocalPort());
+      Socket peer=server.accept()){
+   Protocol.Connect delayed=new Protocol.Connect(){
+    public Socket open(){throw new AssertionError("Wrong connect path");}
+    public Socket openForEdit()throws IOException{
+     try{Thread.sleep(340);}catch(InterruptedException e){throw new IOException(e);}
+     return client;
+    }
+   };
+   peer.setSoTimeout(3000);
+   java.util.concurrent.FutureTask<Void> dsp=new java.util.concurrent.FutureTask<>(()->{
+    DataInputStream in=new DataInputStream(peer.getInputStream());
+    OutputStream out=peer.getOutputStream();
+    in.readFully(new byte[32]);Thread.sleep(739);out.write(s.identity);
+    in.readFully(new byte[32]);out.write(frame(10,size,pos));
+    in.readFully(new byte[5]);byte[] cmd=new byte[32];in.readFully(cmd);
+    if(cmd[1]!=0x20)throw new AssertionError("Wrong command");
+    out.write(ack(8,12,0));return null;
+   });
+   new Thread(dsp).start();
+   try(PaProtocol.Live live=new PaProtocol.Live(delayed,null)){
+    live.edit(s,change,()->false);dsp.get();
+   }
+   if(peer.getInputStream().read()!=-1)throw new AssertionError("Repeated write");
+  }
+ }
  public static void main(String[] args)throws Exception{
+  retryExtended(6);retryExtended(8);
+  optionalTelemetry(6);optionalTelemetry(8);
+  switchAndInterrupt(6);switchAndInterrupt(8);
+  for(int model:new int[]{6,8}){
+    lostSlotReply(model);
+   manualReconnect(model);
+   writeAck(model,true);
+   writeAck(model,false);
+  }
   restartInitialRead();
   interruptedReadAndAck();
   feedbackAndSchedule();

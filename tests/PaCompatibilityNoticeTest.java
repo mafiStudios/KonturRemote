@@ -3,7 +3,7 @@ package local.kontur.remote;
 public final class PaCompatibilityNoticeTest {
  public static void main(String[] args){
   String known=PaCompatibilityNotice.forError("Обнаружен Kontur Audio PA6","40020101_11","Неизвестная конфигурация PA");
-  if(!known.contains("ПО: 40020101_11")||!known.contains("запись не разрешена")||known.contains("Проверьте версию"))throw new AssertionError(known);
+  if(!known.contains("HW / выходной протокол 40020101_11")||!known.contains("запись не разрешена")||known.contains("Проверьте версию"))throw new AssertionError(known);
   String malformed=PaCompatibilityNotice.forError("Обнаружен Kontur Audio PA6","invalid","Неизвестная конфигурация PA");
   if(malformed.contains("invalid")||!malformed.contains("Версия ПО не определена"))throw new AssertionError(malformed);
   for(String model:new String[]{"PA6","PA8"}){
