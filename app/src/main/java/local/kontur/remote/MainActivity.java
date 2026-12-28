@@ -1124,8 +1124,15 @@ public class MainActivity extends Activity {
    LinearLayout layout=new LinearLayout(this);
    android.app.Dialog screen=fullScreen(layout);
    ChannelPanel.Apply apply=null;
-   if(canWrite()&&c8)apply=(view,before,operation,fast)->applyC8Changes(view,target,before,fast);
-   else if(canWrite()&&target!=null)apply=(view,before,operation,fast)->writeOutput(view,target,before,operation,fast);
+   if(canWrite()&&target!=null)apply=(view,before,operation,fast)->{
+    // One connection may survive a preset change. Old panels must never enqueue edits.
+    if(!screen.isShowing()||before!=settings||target!=viewTarget()){
+     view.showNotSent("Настройки изменились. Команда не отправлена. Открой экран заново.");
+     return;
+    }
+    if(c8)applyC8Changes(view,target,before,fast);
+    else writeOutput(view,target,before,operation,fast);
+   };
    ChannelPanel panel=new ChannelPanel(this,snapshot,channels,apply,screen::dismiss,demo!=null&&target!=null,
     c8?"Каналы C8":title,mixerMemory,
     demo!=null?(c8?"demo-c8":"demo"):deviceSerial==0?"session-"+System.identityHashCode(target):channelProfile(c8,deviceSerial),tabletMode(),c8);

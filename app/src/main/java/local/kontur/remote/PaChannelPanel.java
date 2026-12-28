@@ -74,7 +74,7 @@ final class PaChannelPanel {
 
     }
     void write(ChannelPanel panel,byte[] before,ChannelPanel.Operation ignored,ChannelPanel.FastEdit fast){
-        if(busy||!writable()||before!=state.settings||fast==null){
+        if(busy||!writable()||before!=state.settings||!panel.isAttachedToWindow()||fast==null){
             panel.showWriteRejected();return;
         }
         try{
