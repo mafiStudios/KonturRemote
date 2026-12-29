@@ -29,11 +29,14 @@ public final class PeqPreview {
   return coefficients(Type.PEQ,frequency,q,gain);
  }
 
- static int[] coefficients(Type type,double frequency,double q,double gain){
+ static void validate(Type type,double frequency,double q,double gain){
   if(type==null||!Double.isFinite(frequency)||frequency<MIN_HZ||frequency>MAX_HZ
    ||!Double.isFinite(q)||!Double.isFinite(gain)
    ||(type.usesQuality()&&(q<MIN_Q||q>MAX_Q))||(type.usesGain()&&(gain<MIN_GAIN||gain>MAX_GAIN)))
    throw new IllegalArgumentException("EQ: 5–22 000 Гц, Q 0,182–72,134, усиление −40…+15 дБ");
+ }
+ static int[] coefficients(Type type,double frequency,double q,double gain){
+  validate(type,frequency,q,gain);
   if(type.usesGain()&&gain==0)return IDENTITY.clone();
   double w = 2 * Math.PI * frequency / SAMPLE_RATE;
   double sin=Math.sin(w),cos=Math.cos(w);

@@ -408,6 +408,7 @@ final class PaProtocol {
     }
 
     static final class NotSent extends IOException {
+        NotSent(String message,IOException cause){super(message,cause);}
         NotSent(IOException cause){super("Слот PA не подтверждён. Команда не отправлена.",cause);}
     }
 
@@ -588,13 +589,7 @@ final class PaProtocol {
             byte[] canonical=editor.named(title);
             for(int i=2;i<34;i++)if(canonical[i]!=saved.settings[i]||Snapshot.u(canonical,i)<32&&canonical[i]!=0)
                 throw new IOException("Некорректное имя пресета PA");
-            for(int i=0;i<14+saved.outputs;i++){
-                int tag=saved.gainTag(i);
-                if(Snapshot.value(saved.settings,tag+5)>Snapshot.encode(ControlBounds.maxGain(true)))
-                    throw new IOException("Усиление пресета PA выше допустимого");
-                if((i<8||i>=14)&&Snapshot.value(saved.settings,tag+16)>Math.round(ControlBounds.delayMax(true,i>=14)*96))
-                    throw new IOException("Задержка пресета PA вне диапазона");
-            }
+            requireSafeValues(saved);
             // Simulate all changes including their encoders, without sending any.
             // recall requires a byte-for-byte match outside the slot and title.
             editor.recall(saved);
@@ -697,6 +692,52 @@ final class PaProtocol {
         }
     }
 
+    static void requireSafeValues(State saved)throws IOException{
+        PaEditor editor=new PaEditor(saved);
+        try{
+            for(int i=0;i<14+saved.outputs;i++){
+                int tag=saved.gainTag(i);
+                if(Snapshot.value(saved.settings,tag+5)>Snapshot.encode(ControlBounds.maxGain(true)))
+                    throw new IOException("Усиление пресета PA выше допустимого");
+                if((i<8||i>=14)&&Snapshot.value(saved.settings,tag+16)>Math.round(ControlBounds.delayMax(true,i>=14)*96))
+                    throw new IOException("Задержка пресета PA вне диапазона");
+                if(i>=14){
+                    for(int j=0;j<14;j++)if(Snapshot.value(saved.settings,tag+944+4*j)>(1L<<24))
+                        throw new IOException("Уровень микшера PA вне диапазона");
+                    for(boolean hp:new boolean[]{true,false}){
+                        int p=editor.filterPosition(i,hp);
+                        double hz=saved.crossoverHz(i,hp);
+                        if(!(hz>=5&&hz<=22000)||!OutputControl.supportedFilterType(saved.settings[p+81],saved.settings[p+82]))
+                            throw new IOException("Недопустимый срез PA");
+                    }
+                }
+                for(int j=0;j<saved.bands(i);j++){
+                    int p=editor.eqPosition(i,j);
+                    PeqPreview.validate(PeqPreview.Type.fromCode(saved.settings[p+21]),saved.eq(i,j,0),saved.eq(i,j,1),saved.eq(i,j,2));
+                }
+            }
+        }catch(IllegalArgumentException ex){throw new IOException("Недопустимый параметр пресета PA. "+ex.getMessage(),ex);}
+    }
+
+    private State candidate(byte[] id,byte[] names,int slot,int active)throws IOException{
+        int size=Protocol.identificationModel(id).equals("Kontur Audio PA8")?17123:15031;
+        byte[] raw=transfer(request(0x41,slot),size);
+        State result=new State(id,raw,names,new byte[0]);
+        if(active!=0&&(raw[0]&255)!=active)throw new SlotChanged();
+        if(!name(raw,2).equals(result.names[slot-1]))throw new IOException("Название пресета изменилось. Обновите список.");
+        requireMap(result);
+        requireSafeValues(result);
+        return result;
+    }
+
+    private byte[] activate(State target,int slot)throws IOException{
+        byte[] expected=target.settings.clone();
+        expected[0]=(byte)slot;
+        byte[] result=transfer(request(0x45,slot),expected.length);
+        if(!Arrays.equals(expected,result))throw new IOException("Ответ PA отличается от проверенного пресета");
+        return result;
+    }
+
     static State switchSlot(Protocol.Connect link,State before,int slot,Protocol.WriteCancelled cancelled) throws IOException {
         requireMap(before);
         if(bench(before)||slot<1||slot>before.names.length||cancelled==null||cancelled.requested())
@@ -732,11 +773,13 @@ final class PaProtocol {
                 return new State(id,change.data,before.slots,meters);
             }
             if(saveAs==null){
-                // Once 0x45 is attempted, even a failed reply can leave another slot active.
-                byte[] request=pa.request(0x45,slot);
+                State checked;
+                try{checked=pa.candidate(id,before.slots,slot,before.settings[0]&255);}
+                catch(SlotChanged changed){throw changed;}
+                catch(IOException invalid){throw new NotSent("Пресет не выбран. "+invalid.getMessage(),invalid);}
+                if(cancelled!=null&&(cancelled.requested()||Thread.currentThread().isInterrupted()))throw new IOException("Выбор отменён");
                 try{
-                    byte[] selected=pa.transfer(request,n);
-                    if((selected[0]&255)!=slot)throw new IOException("Смена пресета PA не подтверждена");
+                    byte[] selected=pa.activate(checked,slot);
                     State result=new State(id,selected,pa.readData(0x43,0),meters.length==0?meters:pa.readData(0x24,0));
                     if(direct)requireMap(result);
                     return result;
@@ -836,15 +879,10 @@ final class PaProtocol {
             String[] labels=new String[10];
             for(int i=0;i<10;i++)labels[i]=name(names,i*32);
             if(slot==0)return labels;
-            int n=Protocol.identificationModel(id).equals("Kontur Audio PA8")?17123:15031;
-            byte[] candidate=pa.transfer(pa.request(0x41,slot),n);
-            if(!labels[slot-1].equals(expected)||!name(candidate,2).equals(expected))
-                throw new IOException("Название пресета изменилось. Обновите список.");
-            requireMap(new State(actual,candidate,names,new byte[0]));
-            if(cancelled.requested())throw new IOException("Переключение отменено");
-            byte[] result=pa.transfer(pa.request(0x45,slot),n);
-            candidate[0]=(byte)slot;
-            if(!Arrays.equals(candidate,result))throw new IOException("Смена пресета PA не подтверждена");
+            if(!labels[slot-1].equals(expected))throw new IOException("Название пресета изменилось. Обновите список.");
+            State checked=pa.candidate(actual,names,slot,0);
+            if(cancelled.requested()||Thread.currentThread().isInterrupted())throw new IOException("Выбор отменён");
+            pa.activate(checked,slot);
             return null;
         }
     }
@@ -853,6 +891,7 @@ final class PaProtocol {
         byte[] settings=fetch(link,previous.identity,0x41,previous.settings.length);
         State current=new State(previous.identity,settings,previous.slots,new byte[0]);
         requireMap(current);
+        requireSafeValues(current);
         return current;
     }
 

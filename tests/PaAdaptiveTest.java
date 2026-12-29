@@ -275,12 +275,15 @@ public class PaAdaptiveTest {
    catch(PaProtocol.SlotChanged expected){}
    if(changedSlot.out.size()!=69)throw new AssertionError("Wrote to changed slot");
   }
-  int next=transfer(rx,10,selected);transfer(rx,next,s.slots);
+  byte[] target=s.settings.clone();System.arraycopy(s.slots,32,target,2,32);
+  selected=target.clone();selected[0]=2;
+  int start=transfer(rx,10,target),select=64+(start-11)*5;
+  int next=transfer(rx,start,selected);transfer(rx,next,s.slots);
   Wire w=new Wire(rx.toByteArray());
   PaProtocol.State result=PaProtocol.switchSlot(()->w,s,2,()->false);
   byte[] sent=w.out.toByteArray();
-  int list=64+(next-11)*5;
-  if(!Arrays.equals(result.settings,selected)||sent[33]!=0x45||sent[39]!=2||
+  int list=select+32+(next-start-1)*5;
+  if(!Arrays.equals(result.settings,selected)||sent[33]!=0x41||sent[39]!=2||sent[select+1]!=0x45||sent[select+7]!=2||
      sent[list+1]!=0x43||sent.length!=list+37||w.in.available()!=0)throw new AssertionError("Unexpected slot traffic");
   rx.reset();rx.write(s.identity);rx.write(frame(10,model==6?123:133,model==6?96:104));
   rx.write(ack(8,12,0));
@@ -303,11 +306,15 @@ public class PaAdaptiveTest {
   selected[0]=2;
   ByteArrayOutputStream reply=new ByteArrayOutputStream();
   reply.write(before.identity);
-  int next=transfer(reply,10,selected);
+  byte[] target=before.settings.clone();System.arraycopy(before.slots,32,target,2,32);
+  selected=target.clone();selected[0]=2;
+  int start=transfer(reply,10,target),select=64+(start-11)*5;
+  int preflight=reply.size();
+  int next=transfer(reply,start,selected);
   byte[] complete=reply.toByteArray();
-  int listOffset=64+(next-11)*5;
+  int listOffset=select+32+(next-start-1)*5;
   // No initial ACK, no final ACK, or no names after a successful selection.
-  for(int received:new int[]{128,complete.length-5,complete.length}){
+  for(int received:new int[]{preflight,complete.length-5,complete.length}){
    Wire wire=new Wire(Arrays.copyOf(complete,received));
    int[] opens={0};
    try{
@@ -318,9 +325,9 @@ public class PaAdaptiveTest {
      throw new AssertionError("Expected active preset recovery",recovery);
    }
    byte[] sent=wire.out.toByteArray();
-   int expected=received==128?64:listOffset;
+   int expected=received==preflight?select+32:listOffset;
    if(received==complete.length)expected+=32;
-   if(opens[0]!=1||sent.length!=expected||sent[33]!=0x45||sent[39]!=2||
+   if(opens[0]!=1||sent.length!=expected||sent[33]!=0x41||sent[39]!=2||sent[select+1]!=0x45||sent[select+7]!=2||
       (received==complete.length&&sent[listOffset+1]!=0x43))throw new AssertionError("Unexpected selection retry");
   }
   if(!(Protocol.settingsSizeError(15117,15005,"unknown") instanceof Protocol.ProtectedPresetHint)
@@ -339,13 +346,22 @@ public class PaAdaptiveTest {
   try{
    PaProtocol.switchSlot(()->{attempts[0]++;return unknown;},before,2,()->false);
    throw new AssertionError("Extended slot accepted as normal");
-  }catch(PaProtocol.SlotChanged changed){
-   if(changed.current!=null||!(changed.getCause() instanceof IOException)
-      ||changed.getCause() instanceof EOFException)throw new AssertionError("Unexpected slot failure",changed);
-  }
+  }catch(PaProtocol.NotSent expected){if(!(expected.getCause() instanceof Protocol.ProtectedPresetHint))throw expected;}
   byte[] commands=unknown.out.toByteArray();
-  if(attempts[0]!=1||commands.length!=64||commands[33]!=0x45||commands[39]!=2)
+  if(attempts[0]!=1||commands.length!=64||commands[33]!=0x41||commands[39]!=2)
    throw new AssertionError("Unexpected commands after extended slot header");
+  for(int off:new int[]{5,16,944,53,836}){
+   byte[] malformed=target.clone();
+   int at=before.gainTag(14)+off;
+   if(off==53||off==836)ByteBuffer.wrap(malformed).putDouble(at,Double.NaN);
+   else ByteBuffer.wrap(malformed).putInt(at,-1);
+   ByteArrayOutputStream data=new ByteArrayOutputStream();data.write(before.identity);
+   transfer(data,10,malformed);
+   Wire invalid=new Wire(data.toByteArray());
+   try{PaProtocol.switchSlot(()->invalid,before,2,()->false);throw new AssertionError("Accepted invalid field "+off);}
+   catch(IOException rejected){if(rejected instanceof PaProtocol.SlotChanged||rejected instanceof EOFException)throw rejected;}
+   if(invalid.out.size()!=select||invalid.out.toByteArray()[33]!=0x41)throw new AssertionError("Sent 0x45 on invalid preset "+off);
+  }
   byte[] foreign=before.identity.clone();
   foreign[4]^=1;
   Wire refused=new Wire(foreign);
@@ -468,7 +484,7 @@ public class PaAdaptiveTest {
   byte[] names=state.slots.clone(), preset=state.settings.clone();
   System.arraycopy(preset,2,names,32,32);
   String title=PaProtocol.name(names,32);
-  for(String mode:new String[]{"list","ok","cancel","protected","lost","changed","map"}){
+  for(String mode:new String[]{"list","ok","cancel","protected","lost","changed","map","gain","mismatch"}){
    ByteArrayOutputStream rx=new ByteArrayOutputStream();
    byte[] replyId=id.clone();
    if(mode.equals("changed"))replyId[4]^=1;
@@ -477,7 +493,9 @@ public class PaAdaptiveTest {
    byte[] data=preset.clone();
    if(mode.equals("protected"))data=Arrays.copyOf(data,model==6?15163:17265);
    if(mode.equals("map"))data[34]^=1;
+   if(mode.equals("gain"))ByteBuffer.wrap(data).putInt(state.gainTag(14)+5,-1);
    seq=transfer(rx,seq,data);
+   if(mode.equals("mismatch"))data[2]^=1;
    if(!mode.equals("lost")){data[0]=2;transfer(rx,seq,data);}
    Wire wire=new Wire(rx.toByteArray());
    int[] opens={0};
@@ -502,7 +520,7 @@ public class PaAdaptiveTest {
     else if(op!=0x30&&op!=0x41&&op!=0x43)throw new AssertionError("Unexpected write");
     k+=32;
    }
-   if(opens[0]!=1||count!=(mode.equals("ok")||mode.equals("lost")?1:0))throw new AssertionError(mode);
+   if(opens[0]!=1||count!=(mode.equals("ok")||mode.equals("lost")||mode.equals("mismatch")?1:0))throw new AssertionError(mode);
   }
  }
  static void classicExit(boolean c8)throws Exception{
