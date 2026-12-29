@@ -50,9 +50,56 @@ final class ChannelLinks {
  }
 
  final List<Link> sync=new ArrayList<>();
+ private final int inputCount;
+ private final int[] groups;
+
+ int group(int channel){return groups[channel];}
+ int members(int source){
+  int group=groups[source],mask=0;
+  if(group==0)return 0;
+  for(int c=0;c<groups.length;c++)
+   if(c!=source&&groups[c]==group&&(c<inputCount)==(source<inputCount))mask|=1<<c;
+  return mask;
+ }
+
+ List<Integer> conflicts(int channel){
+  List<Integer> result=new ArrayList<>();
+  for(int i=0;i<sync.size();i++){
+   Link rule=sync.get(i);
+   if(rule.enabled&&rule.parameters!=0&&(rule.channels&(1<<channel))!=0)result.add(i);
+  }
+  return result;
+ }
+
+ int grouped(int mask){
+  int result=0;
+  for(int c=0;c<groups.length;c++)if(groups[c]!=0)result|=1<<c;
+  return result&mask;
+ }
+
+ void assign(int channel,int group){
+  if(group<0||group>3)throw new IllegalArgumentException("Линк группы 1–3");
+  if(group!=0&&!conflicts(channel).isEmpty())throw new IllegalArgumentException("Конфликт синхронизации");
+  groups[channel]=group;
+ }
+
+ static double shiftedGain(boolean pa,double from,double to,double requested){
+  if(!Double.isFinite(from)||!Double.isFinite(to)||!Double.isFinite(requested))
+   throw new IllegalArgumentException("Усиление канала не распознано");
+  double value=(Math.round(to*100)+Math.round(requested*100)-Math.round(from*100))/100.0;
+  return Math.max(ControlBounds.minGain(pa),Math.min(ControlBounds.maxGain(pa),value));
+ }
+
+ static int shiftedDelay(boolean pa,boolean output,long from,long to,int samples){
+  long max=Math.round(ControlBounds.delayMax(pa,output)*96);
+  if(from<0||to<0||from>max||to>max)throw new IllegalArgumentException("Задержка канала вне диапазона");
+  return (int)Math.max(0,Math.min(max,to+samples-from));
+ }
+
 
  ChannelLinks(String stored){this(stored,8,18);}
  ChannelLinks(String stored,int inputs,int count){
+  inputCount=inputs;groups=new int[count];
   int mask=(1<<count)-1;
   String[] rows=stored.split(";");
   // First field is the legacy group record. Keep the file format, ignore old gain groups.
@@ -66,6 +113,7 @@ final class ChannelLinks {
  }
 
  int synchronizedChannels(int source,Parameter parameter){
+  if(groups[source]!=0)return members(source);
   int result=1<<source,previous;
   do{
    previous=result;

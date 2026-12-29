@@ -29,7 +29,11 @@ test "$actual_api" = "$ANDROID_API"
 sha256sum -c "$RUNNER_TEMP/candidate.sha256"
 if [ "${PRESET_MENU_ONLY:-0}" = 1 ]; then
   timeout 120 adb install --no-streaming app/build/outputs/apk/debug/app-debug.apk
-  python3 -u tests/android-preset-menu.py
+  if [ "${TEST_LINKS:-0}" = 1 ]; then
+    python3 -u tests/android-link.py
+  else
+    python3 -u tests/android-preset-menu.py
+  fi
   exit 0
 fi
 if [ "$ANDROID_API" = 35 ]; then

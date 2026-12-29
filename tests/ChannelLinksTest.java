@@ -17,7 +17,23 @@ public final class ChannelLinksTest {
   if(links.synchronizedChannels(0,ChannelLinks.Parameter.MUTE)!=0)throw new AssertionError("Disabled link propagated");
   if(!new ChannelLinks(links.encode()).encode().equals(links.encode()))throw new AssertionError("Rules round trip");
   for(int[] model:new int[][]{{8,18},{8,18},{14,24},{14,26}}){
+   ChannelLinks quick=new ChannelLinks("",model[0],model[1]);
    int first=model[0],count=model[1],a=1<<first,b=1<<(count-1),outside=1<<count;
+   quick.assign(0,1);quick.assign(1,1);
+   quick.assign(first,1);quick.assign(first+1,1);
+   if(quick.members(0)!=2||quick.members(first)!=(1<<(first+1)))throw new AssertionError("Group leakage");
+   quick.assign(first+1,2);
+   if(quick.members(first)!=0)throw new AssertionError("Old group retained");
+   quick.assign(first+1,1);
+   for(ChannelLinks.Parameter p:ChannelLinks.Parameter.values())
+    if(quick.synchronizedChannels(first,p)!=(1<<(first+1)))throw new AssertionError(p);
+   quick.assign(first+1,0);
+   if(quick.members(first)!=0)throw new AssertionError("Did not detach");
+   ChannelLinks mixed=new ChannelLinks("0,0,0;3,2,1",model[0],model[1]);
+   if(mixed.conflicts(1).size()!=1)throw new AssertionError("No conflict");
+   try{mixed.assign(0,1);throw new AssertionError("Conflict accepted");}catch(IllegalArgumentException expected){}
+   mixed.sync.get(0).enabled=false;mixed.assign(0,1);
+   if(mixed.grouped(3)!=1)throw new AssertionError("Reverse conflict");
    for(ChannelLinks.Parameter parameter:ChannelLinks.Parameter.values()){
     int bit=1<<parameter.ordinal();
     ChannelLinks perModel=new ChannelLinks("0,0,0;"+(a|b|outside)+","+bit+",1;malformed",first,count);
@@ -26,6 +42,15 @@ public final class ChannelLinksTest {
     if(!new ChannelLinks(perModel.encode(),first,count).encode().equals(perModel.encode()))throw new AssertionError("Round trip");
    }
   }
+  if(ChannelLinks.shiftedGain(true,-3.48,-5.01,-3.73)!=-5.26||
+     ChannelLinks.shiftedGain(true,0,-1.4,-8)!=-9.4||
+     ChannelLinks.shiftedGain(true,0,-1.4,-40)!=-40||
+     ChannelLinks.shiftedGain(false,0,14.9,1)!=15||
+     ChannelLinks.shiftedGain(true,0,11.9,1)!=12||
+     ChannelLinks.shiftedDelay(true,true,1993,1981,1992)!=1980||
+     ChannelLinks.shiftedDelay(true,true,1993,1981,0)!=0||
+     ChannelLinks.shiftedDelay(false,false,1,979,10)!=980)
+   throw new AssertionError("Linked offsets or bounds");
   System.out.println("Channel links test passed");
  }
 }

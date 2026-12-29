@@ -857,6 +857,34 @@ final class ChannelPanel extends LinearLayout {
   });
  }
 
+ private boolean showGroups;
+ private static int groupColor(int number){
+  return number==1?0xff007468:number==2?0xff6941b8:0xffa64609;
+ }
+
+ private void selectGroup(int c,int group){
+  byte[] before=snapshot;
+  if(!sameChannelView(before))return;
+  int choice=links.group(c)==group?0:group;
+  List<Integer> conflicts=links.conflicts(c);
+  Runnable applyGroup=()->{
+   if(!sameChannelView(before))return;
+   if(choice!=0&&!conflicts.isEmpty()){
+    for(int rule:conflicts)links.sync.get(rule).enabled=false;
+    saveLinks();
+   }
+   links.assign(c,choice);
+   render(scroll.getScrollY());
+  };
+  if(choice==0||conflicts.isEmpty()){applyGroup.run();return;}
+  List<String> numbers=new ArrayList<>();
+  for(int i:conflicts)numbers.add("№"+(i+1));
+  new AlertDialog.Builder(getContext()).setTitle("Включить Г"+group+"?")
+   .setMessage(channelLabel(c)+" входит в синхронизацию "+android.text.TextUtils.join(", ",numbers)+
+    ". Эти связи будут выключены для всех их участников. Настройки звука не изменятся.")
+   .setNegativeButton("Отмена",null).setPositiveButton("Отключить и связать",(d,n)->applyGroup.run()).show();
+ }
+
  private void showChannels(){
   groups.setPadding(dp(12),0,dp(12),dp(group==1?14:8));
   style(inputs,group==0);style(outputs,group==1);
@@ -870,6 +898,9 @@ final class ChannelPanel extends LinearLayout {
     toolbarSize.bottomMargin=dp(12);
     body.addView(tools,toolbarSize);
    }
+   Button linkToggle=action(tools,showGroups?"Линк ▴":"Линк ▾",showGroups,wide?0.86f:0.72f);
+   linkToggle.setContentDescription("Линк");
+   linkToggle.setOnClickListener(v->{if(editable()){showGroups=!showGroups;render(scroll.getScrollY());}});
    action(tools,"Синхронизация",false,wide?1.45f:1).setOnClickListener(v->{if(editable())showLinks();});
   }
   int start=group==0?0:inputCount,end=group==0?inputCount:channels.length;
@@ -879,10 +910,15 @@ final class ChannelPanel extends LinearLayout {
    LinearLayout host=wide?columns[c-start<(end-start+1)/2?0:1]:body;
    LinearLayout card=card(host);
    LinearLayout top=row();card.addView(top);
-   TextView badge=label(channelLabel(c),12,colors.accent,true);
+   TextView badge=label(channelLabel(c)+(links.group(c)==0?"":" · Г"+links.group(c)),12,colors.accent,true);
    int badgePad=wide?2:7;
    badge.setPadding(dp(badgePad),dp(badgePad),dp(badgePad),dp(badgePad));
-   if(!wide)badge.setBackground(FriendlyUi.surface(getContext(),colors.tint,7,colors.line));
+   if(links.group(c)!=0){
+    int color=groupColor(links.group(c));
+    badge.setBackground(FriendlyUi.surface(getContext(),color,7,color));
+    badge.setTextColor(FriendlyUi.WHITE);
+    if(wide)badge.setPadding(dp(6),dp(4),dp(6),dp(4));
+   }else if(!wide)badge.setBackground(FriendlyUi.surface(getContext(),colors.tint,7,colors.line));
    top.addView(badge);
    TextView name=label(displayName(c),wide?13:16,colors.ink,true);
    channelNames[c]=name;
@@ -918,6 +954,17 @@ final class ChannelPanel extends LinearLayout {
    if(wide)top.addView(meter,new LayoutParams(dp(narrow(780)?100:180),dp(20)));
    else card.addView(meter,new LayoutParams(-1,dp(25)));
    meter.show(sample,c);
+   if(showGroups&&apply!=null){
+    LinearLayout groupRow=row();addSpaced(card,groupRow,-1,-2,4);
+    for(int i=1;i<=3;i++){
+     final int number=i;
+     Button b=action(groupRow,"Г"+i,links.group(c)==i,1);
+     if(links.group(c)==i)FriendlyUi.paintButton(b,groupColor(i),groupColor(i),FriendlyUi.WHITE,groupColor(i));
+     b.setSelected(links.group(c)==i);
+     b.setContentDescription(channelLabel(c)+" · Г"+i);
+     b.setOnClickListener(v->selectGroup(c,number));
+    }
+   }
    LinearLayout links=row();addSpaced(card,links,-1,-2,4);
    if(c>=inputCount)action(links,"Микшер",true,1).setOnClickListener(v->open(c,Page.MIXER));
    Button configure=action(links,c<inputCount?"Настроить":"Настройка",true,1.08f);
@@ -1042,8 +1089,20 @@ final class ChannelPanel extends LinearLayout {
     android.widget.Toast.makeText(getContext(),"Выбери минимум два канала и один параметр",android.widget.Toast.LENGTH_SHORT).show();
     return;
    }
-   if(exists)links.sync.set(index,draft);else links.sync.add(draft);
-   saveLinks();dialog.dismiss();
+   int conflict=draft.enabled?links.grouped(draft.channels):0;
+   Runnable save=()->{
+    if(!editable()||!isAttachedToWindow())return;
+    for(int c=0;c<channels.length;c++)if((conflict&(1<<c))!=0)links.assign(c,0);
+    if(exists)links.sync.set(index,draft);else links.sync.add(draft);
+    saveLinks();dialog.dismiss();
+    if(conflict!=0)render(scroll.getScrollY());
+   };
+   if(conflict==0){save.run();return;}
+   List<String> affected=new ArrayList<>();
+   for(int c=0;c<channels.length;c++)if((conflict&(1<<c))!=0)affected.add(channelLabel(c)+" · Г"+links.group(c));
+   new AlertDialog.Builder(getContext()).setTitle("Отключить линк?")
+    .setMessage("Для включения синхронизации из групп будут удалены: "+android.text.TextUtils.join(", ",affected))
+    .setNegativeButton("Отмена",null).setPositiveButton("Отключить линк",(d,n)->save.run()).show();
   }));
   dialog.show();
  }
@@ -1500,13 +1559,20 @@ final class ChannelPanel extends LinearLayout {
     changes.add((conn,base,log)->Protocol.setChannelGain(conn,base,channel,db,log));
     int synced=links.synchronizedChannels(channel,Parameter.GAIN);
     multi|=synced!=0;
-    fast.add(batch->forChannels(batch,synced|(1<<channel),(items,target)->items.gain(target,db)));
+    boolean relative=links.group(channel)!=0;
+    fast.add(batch->forChannels(batch,synced|(1<<channel),(items,target)->{
+     double value=relative&&target!=channel?ChannelLinks.shiftedGain(pa,currentChannels[channel].gainDb,
+       currentChannels[target].gainDb,db):db;
+     items.gain(target,value);
+    }));
    }
    if(delay!=null&&delay.wasEdited()&&Math.round(delay.value()*96)!=channels[channel].delayRaw){
     int samples=(int)Math.round(delay.value()*96);
     changes.add((conn,base,log)->Protocol.setChannelDelay(conn,base,channel,samples,log));
+    boolean relative=links.group(channel)!=0;
     multi|=linked(channel,Parameter.DELAY,(batch,target)->{
-     if(currentChannels[target].hasDelay)batch.delay(target,samples);
+     if(currentChannels[target].hasDelay)batch.delay(target,relative&&target!=channel?
+      ChannelLinks.shiftedDelay(pa,target>=inputCount,currentChannels[channel].delayRaw,currentChannels[target].delayRaw,samples):samples);
     },fast);
    }
    if(polarity!=null&&(boolean)polarity.getTag()!=channels[channel].inverted){
