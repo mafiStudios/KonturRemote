@@ -40,12 +40,52 @@ def export_asw(model, label):
     print(model, 'ASW exact match', len(data), flush=True)
 
 
+def export_folder(model):
+    smoke.tap('Пресеты: сохранённые настройки звука', 'content-desc', scroll=True)
+    if model == 'A8':
+        smoke.tap('Экспорт')
+        smoke.tap('Отдельные ASW в папку')
+    else:
+        smoke.tap('Все ячейки в папку ASW')
+    smoke.find('Use this folder')
+    folder = 'KonturTest' + model
+    create = next(n for n in smoke.hierarchy().iter('node')
+                  if 'documentsui' in n.get('package', '') and
+                  ('create_dir' in n.get('resource-id', '') or 'new folder' in n.get('content-desc', '').lower()))
+    smoke.adb('shell', 'input', 'tap', *map(str, smoke.bounds(create)))
+    smoke.find('android.widget.EditText', 'class')
+    smoke.adb('shell', 'input', 'text', folder)
+    smoke.tap('OK')
+    smoke.find(folder)
+    smoke.tap('Use this folder')
+    smoke.tap('Allow')
+    smoke.find('Демо-режим')
+    for _ in range(30):
+        paths = smoke.adb('shell','find','/sdcard/', '-name', model+'-*-??.asw',check=False).decode().splitlines()
+        files = [name for name in paths if '/'+folder+'/' in name]
+        if len(files) == 10:
+            break
+        time.sleep(.5)
+    if len(files) != 10:
+        raise AssertionError((model, paths))
+    for slot, path in enumerate(sorted(files),1):
+        expected = (Path(os.environ['ASW_REFERENCE']) / f'{model}-slot-{slot}.asw').read_bytes()
+        if not path.endswith(f'-{slot:02}.asw') or smoke.adb('exec-out','cat',path) != expected:
+            raise AssertionError((model,slot,path))
+    print(model, '10 ASW exact matches', flush=True)
+
+
 def check(model):
     smoke.tap('Попробовать демо · без процессора')
     smoke.tap(model)
     smoke.find('Демо-режим')
     if {'A8','C8','PA6','PA8','Отмена'} <= {n.get('text') for n in smoke.hierarchy().iter('node')}:
         smoke.tap(model)
+    if os.environ.get('ASW_BATCH'):
+        export_folder(model)
+        smoke.tap('Выйти из демо',scroll=True)
+        smoke.find('Попробовать демо · без процессора')
+        return
     names = cells(model)
     label = next(t for t in names if t.startswith(('2 · ', '3 · ', '4 · '))
                  and 'Активен' not in t and '✓' not in t)
