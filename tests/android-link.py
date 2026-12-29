@@ -30,6 +30,8 @@ def run(wide):
     ui.adb('shell','wm','dismiss-keyguard',check=False)
     ui.adb('shell','input','keyevent','82')
     ui.adb('shell','am','start','-W','-n','local.kontur.remote/.MainActivity')
+    if wide:
+        ui.appearance('Тёмное')
     ui.tap('Попробовать демо · без процессора')
     ui.tap('PA8')
     ui.find('Демо-режим')
@@ -38,17 +40,24 @@ def run(wide):
     ui.tap('Настроить каналы  ›',scroll=True)
     ui.tap('Выходы')
     ui.find('Синхронизация')
-    ui.find('Выход 2')
+    if wide:
+        # New process and a different theme, same PA8 demo profile.
+        for c in (1,2):
+            ui.find(f'Выход {c} · Г5')
+        print('Group 5 survived process restart',flush=True)
+    else:
+        ui.find('Выход 2')
     before = muted()
     ui.tap('Линк','content-desc')
-    for c in (1,2):
-        ui.tap(f'Выход {c} · Г1','content-desc')
-        ui.find(f'Выход {c} · Г1')
+    pairs = [(3,1),(7,2),(8,3),(9,4)] if wide else [(1,5),(2,5)]
+    for c,g in pairs:
+        ui.tap(f'Выход {c} · Г{g}','content-desc')
+        ui.find(f'Выход {c} · Г{g}')
     if before != muted():
         raise AssertionError('Assigning a group changed Mute')
     ui.screenshot(shots,device+'-open')
     ui.tap('Линк','content-desc')
-    ui.find('Выход 2 · Г1')
+    ui.find('Выход 2 · Г5')
     if any(n.get('text') == 'Г1' for n in ui.hierarchy().iter('node')):
         raise AssertionError('Link controls not hidden')
     ui.screenshot(shots,device+'-closed')
@@ -58,6 +67,9 @@ def run(wide):
     time.sleep(1)
     if muted() != [not before[0]]*2:
         raise AssertionError('Hidden group did not apply Mute')
+    if not wide:
+        print('phone saved hidden group 5 and linked mute OK',flush=True)
+        return
     ui.tap('Линк','content-desc')
     ui.tap('Выход 2 · Г2','content-desc')
     ui.find('Выход 2 · Г2')

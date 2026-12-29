@@ -858,9 +858,10 @@ final class ChannelPanel extends LinearLayout {
  }
 
  private boolean showGroups;
- private static int groupColor(int number){
-  return number==1?0xff007468:number==2?0xff6941b8:0xffa64609;
- }
+ private static final int[] LIGHT_GROUPS={0xff007468,0xff6947a5,0xff99500d,0xff225eb0,0xffa33565};
+ private static final int[] DARK_GROUPS={0xff65d6bd,0xffbca2f3,0xfff7b86a,0xff82bbfb,0xfff698be};
+ private int groupColor(int number){return (activeColors().dark?DARK_GROUPS:LIGHT_GROUPS)[number-1];}
+ private int groupInk(){return activeColors().dark?0xff101f36:FriendlyUi.WHITE;}
 
  private void selectGroup(int c,int group){
   byte[] before=snapshot;
@@ -871,9 +872,9 @@ final class ChannelPanel extends LinearLayout {
    if(!sameChannelView(before))return;
    if(choice!=0&&!conflicts.isEmpty()){
     for(int rule:conflicts)links.sync.get(rule).enabled=false;
-    saveLinks();
    }
    links.assign(c,choice);
+   saveLinks();
    render(scroll.getScrollY());
   };
   if(choice==0||conflicts.isEmpty()){applyGroup.run();return;}
@@ -916,7 +917,7 @@ final class ChannelPanel extends LinearLayout {
    if(links.group(c)!=0){
     int color=groupColor(links.group(c));
     badge.setBackground(FriendlyUi.surface(getContext(),color,7,color));
-    badge.setTextColor(FriendlyUi.WHITE);
+    badge.setTextColor(groupInk());
     if(wide)badge.setPadding(dp(6),dp(4),dp(6),dp(4));
    }else if(!wide)badge.setBackground(FriendlyUi.surface(getContext(),colors.tint,7,colors.line));
    top.addView(badge);
@@ -956,10 +957,10 @@ final class ChannelPanel extends LinearLayout {
    meter.show(sample,c);
    if(showGroups&&apply!=null){
     LinearLayout groupRow=row();addSpaced(card,groupRow,-1,-2,4);
-    for(int i=1;i<=3;i++){
+    for(int i=1;i<=ChannelLinks.GROUP_COUNT;i++){
      final int number=i;
      Button b=action(groupRow,"Г"+i,links.group(c)==i,1);
-     if(links.group(c)==i)FriendlyUi.paintButton(b,groupColor(i),groupColor(i),FriendlyUi.WHITE,groupColor(i));
+     if(links.group(c)==i)FriendlyUi.paintButton(b,groupColor(i),groupColor(i),groupInk(),groupColor(i));
      b.setSelected(links.group(c)==i);
      b.setContentDescription(channelLabel(c)+" · Г"+i);
      b.setOnClickListener(v->selectGroup(c,number));

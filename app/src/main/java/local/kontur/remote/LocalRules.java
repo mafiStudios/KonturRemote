@@ -22,10 +22,17 @@ final class LocalRules {
   ChannelLinks decoded=new ChannelLinks(rows[2]);
   int firstEnd=rows[2].indexOf(';');
   String header=firstEnd<0?rows[2]:rows[2].substring(0,firstEnd);
-  if(!header.matches("[0-9]+,[0-9]+,[0-9]+"))throw new IOException("Некорректный архив связей");
-  try{for(String item:header.split(",")){int old=Integer.parseInt(item);if((old&~0x3ff00)!=0||!Integer.toString(old).equals(item))throw new NumberFormatException();}}
-  catch(NumberFormatException e){throw new IOException("Некорректный архив связей",e);}
-  String normalized="0,0,0"+(firstEnd<0?"":rows[2].substring(firstEnd));
+  String normalized=rows[2];
+  if(header.split(",",-1).length==3){
+   // Older exports carried three obsolete output masks, ignored on import.
+   try{
+    for(String item:header.split(",",-1)){
+     int old=Integer.parseInt(item);
+     if((old&~0x3ff00)!=0||!Integer.toString(old).equals(item))throw new NumberFormatException();
+    }
+   }catch(NumberFormatException ex){throw new IOException("Некорректный архив связей",ex);}
+   normalized="0,0,0"+(firstEnd<0?"":rows[2].substring(firstEnd));
+  }
   if(!decoded.encode().equals(normalized))throw new IOException("Некорректные связи каналов");
   for(ChannelLinks.Link link:decoded.sync)
    if(link.enabled&&(Integer.bitCount(link.channels)<2||link.parameters==0))throw new IOException("Некорректная связь каналов");

@@ -50,6 +50,7 @@ final class ChannelLinks {
  }
 
  final List<Link> sync=new ArrayList<>();
+ static final int GROUP_COUNT=5;
  private final int inputCount;
  private final int[] groups;
 
@@ -78,7 +79,7 @@ final class ChannelLinks {
  }
 
  void assign(int channel,int group){
-  if(group<0||group>3)throw new IllegalArgumentException("Линк группы 1–3");
+  if(group<0||group>GROUP_COUNT)throw new IllegalArgumentException("Линк группы 1–5");
   if(group!=0&&!conflicts(channel).isEmpty())throw new IllegalArgumentException("Конфликт синхронизации");
   groups[channel]=group;
  }
@@ -102,12 +103,33 @@ final class ChannelLinks {
   inputCount=inputs;groups=new int[count];
   int mask=(1<<count)-1;
   String[] rows=stored.split(";");
-  // First field is the legacy group record. Keep the file format, ignore old gain groups.
+  // Never reactivate legacy three-mask gain links.
   for(int i=1;i<rows.length;i++)sync.add(new Link(rows[i],mask));
+  if(rows.length==0)return;
+  String[] fields=rows[0].split(",",-1);
+  if(fields.length!=GROUP_COUNT)return;
+  int[] masks=new int[GROUP_COUNT];
+  int seen=0;
+  for(int i=0;i<fields.length;i++){
+   try{masks[i]=Integer.parseInt(fields[i]);}catch(NumberFormatException malformed){return;}
+   if((masks[i]&~mask)!=0||(seen&masks[i])!=0)return;
+   seen|=masks[i];
+  }
+  for(int c=0;c<count;c++){
+   if(!conflicts(c).isEmpty())continue;
+   for(int g=0;g<GROUP_COUNT;g++)if((masks[g]&(1<<c))!=0)groups[c]=g+1;
+  }
  }
 
  String encode(){
-  StringBuilder out=new StringBuilder("0,0,0");
+  StringBuilder out=new StringBuilder();
+  if(grouped(-1)==0)out.append("0,0,0");
+  else for(int g=1;g<=GROUP_COUNT;g++){
+   int mask=0;
+   for(int c=0;c<groups.length;c++)if(groups[c]==g)mask|=1<<c;
+   if(g>1)out.append(',');
+   out.append(mask);
+  }
   for(Link link:sync)out.append(';').append(link.encode());
   return out.toString();
  }

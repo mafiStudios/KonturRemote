@@ -19,6 +19,14 @@ public final class ChannelLinksTest {
   for(int[] model:new int[][]{{8,18},{8,18},{14,24},{14,26}}){
    ChannelLinks quick=new ChannelLinks("",model[0],model[1]);
    int first=model[0],count=model[1],a=1<<first,b=1<<(count-1),outside=1<<count;
+   for(int g=1;g<=5;g++){
+    quick.assign(g-1,g);quick.assign(count-g,g);
+   }
+   quick.assign(5,5);quick.assign(count-6,5);
+   ChannelLinks reopened=new ChannelLinks(quick.encode(),first,count);
+   if(reopened.members(4)!=(1<<5)||reopened.members(count-5)!=(1<<(count-6)))throw new AssertionError("Group 5");
+   for(int c=0;c<count;c++)if(reopened.group(c)!=quick.group(c))throw new AssertionError("Persistence");
+   quick=new ChannelLinks("",first,count);
    quick.assign(0,1);quick.assign(1,1);
    quick.assign(first,1);quick.assign(first+1,1);
    if(quick.members(0)!=2||quick.members(first)!=(1<<(first+1)))throw new AssertionError("Group leakage");
