@@ -2,6 +2,7 @@
 import importlib.util
 from pathlib import Path
 import time
+import os
 
 spec = importlib.util.spec_from_file_location('smoke', Path(__file__).with_name('android-smoke.py'))
 smoke = importlib.util.module_from_spec(spec)
@@ -17,6 +18,28 @@ def cells(model):
     return [n.get('text', '') for n in smoke.hierarchy().iter('node')]
 
 
+def export_asw(model, label):
+    smoke.tap(label)
+    smoke.tap('Сохранить пресет из ячейки [2] в файл')
+    button = smoke.find('Save')
+    if 'documentsui' not in button.get('package', '').lower():
+        raise AssertionError('Expected Android document picker')
+    name = model+'-slot-2.asw'
+    expected = (Path(os.environ['ASW_REFERENCE']) / name).read_bytes()
+    smoke.tap('Save')
+    smoke.find('Демо-режим')
+    path = '/sdcard/Download/'+name
+    for _ in range(20):
+        data = smoke.adb('exec-out','cat',path,check=False)
+        if len(data) >= len(expected):
+            break
+        time.sleep(.5)
+    if data != expected:
+        listing = smoke.adb('shell','ls','/sdcard/Download').decode()
+        raise AssertionError((model,len(data),len(expected),listing))
+    print(model, 'ASW exact match', len(data), flush=True)
+
+
 def check(model):
     smoke.tap('Попробовать демо · без процессора')
     smoke.tap(model)
@@ -26,6 +49,11 @@ def check(model):
     names = cells(model)
     label = next(t for t in names if t.startswith(('2 · ', '3 · ', '4 · '))
                  and 'Активен' not in t and '✓' not in t)
+    if os.environ.get('ASW_REFERENCE'):
+        export_asw(model, next(n for n in names if n.startswith('2 · ')))
+        smoke.tap('Выйти из демо',scroll=True)
+        smoke.find('Попробовать демо · без процессора')
+        return
     slot = label.split()[0]
     save = f'Сохранить текущий пресет в ячейку [{slot}]'
     rename = f'Переименовать пресет из ячейки [{slot}]'

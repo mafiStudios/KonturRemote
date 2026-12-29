@@ -128,5 +128,11 @@ jobs:
           "$tools/apksigner" verify --print-certs "$apk"
           metadata=$("$tools/aapt" dump badging "$apk")
           echo "${metadata%%$'\n'*}"
+      - name: Prepare offline ASW reference files
+        if: contains(github.event.head_commit.message, '[asw]')
+        run: |
+          javac -encoding UTF-8 -sourcepath app/src/main/java -d "$RUNNER_TEMP/classes" tests/android/AswReference.java
+          java -cp "$RUNNER_TEMP/classes" local.kontur.remote.AswReference "$RUNNER_TEMP/reference"
+          echo "ASW_REFERENCE=$RUNNER_TEMP/reference" >> "$GITHUB_ENV"
       - name: Check four offline preset menus
         run: ANDROID_API=35 PRESET_MENU_ONLY=1 bash tests/android-candidate.sh
