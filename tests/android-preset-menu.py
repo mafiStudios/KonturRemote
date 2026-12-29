@@ -38,16 +38,21 @@ def check(model):
     smoke.tap('Отмена')
     if label not in cells(model):
         raise AssertionError('Cancelled save changed cell name')
-    smoke.tap(label)
-    smoke.tap(rename)
-    smoke.find('Переименовать')
-    smoke.adb('shell', 'input', 'keyevent', 'KEYCODE_MOVE_END', *(['KEYCODE_DEL'] * 32))
-    smoke.adb('shell', 'input', 'text', 'DemoCheck')
-    smoke.find('DemoCheck')
-    smoke.tap('Переименовать')
-    time.sleep(1)
-    if f'{slot} · DemoCheck' not in cells(model):
-        raise AssertionError('Rename did not persist')
+    for action, button, title in [(rename, 'Переименовать', 'DemoCheck'), (save, 'Сохранить', 'DemoSave')]:
+        smoke.tap(label)
+        smoke.tap(action)
+        smoke.find(button)
+        field = smoke.find('android.widget.EditText', 'class')
+        smoke.adb('shell', 'input', 'tap', *map(str, smoke.bounds(field)))
+        smoke.adb('shell', 'input', 'keyevent', 'KEYCODE_MOVE_END', *(['KEYCODE_DEL'] * 32))
+        smoke.adb('shell', 'input', 'text', title)
+        smoke.find(title)
+        smoke.tap(button)
+        time.sleep(1)
+        label = f'{slot} · {title}'
+        result = cells(model)
+        if label not in result:
+            raise AssertionError((model, label, result))
     smoke.tap('Отмена' if model.startswith('PA') else 'Закрыть')
     smoke.tap('Выйти из демо', scroll=True)
     smoke.find('Попробовать демо · без процессора')
@@ -57,6 +62,14 @@ def check(model):
 if __name__ == '__main__':
     if smoke.adb('shell', 'getprop', 'ro.kernel.qemu').strip() != b'1':
         raise RuntimeError('Emulator required')
+    smoke.adb('shell', 'wm', 'size', '864x1728')
+    smoke.adb('shell', 'wm', 'density', '384')
+    smoke.adb('shell', 'wm', 'dismiss-keyguard', check=False)
+    smoke.adb('shell', 'input', 'keyevent', '82')
     smoke.adb('shell', 'am', 'start', '-W', '-n', 'local.kontur.remote/.MainActivity')
     for model in ('A8', 'C8', 'PA6', 'PA8'):
-        check(model)
+        try:
+            check(model)
+        except Exception:
+            print([n.get('text') for n in smoke.hierarchy().iter('node') if n.get('text')])
+            raise
