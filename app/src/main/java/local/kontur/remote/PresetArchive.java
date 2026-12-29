@@ -52,7 +52,12 @@ final class PresetArchive {
  }
 
  private static byte[][] decode(byte[] file,int size,boolean withSlot)throws IOException{
-  if(file.length!=archiveSize(size))throw new IOException("Неподдерживаемый размер BIN, ASW или KAPA");
+  if(file.length!=archiveSize(size)){
+   // Size is a hint only. Reject the same unsupported files as before.
+   if(file.length==15115||file.length==15161||file.length==17263)
+    throw new IOException("Возможно, пресет защищён паролем. Открой файл в KADSP. Запись не выполнялась.");
+   throw new IOException("Неподдерживаемый размер BIN, ASW или KAPA");
+  }
   if(Protocol.crc(file,4)!=Snapshot.value(file,0)||Snapshot.u(file,HEADER_SIZE-1)!=SLOT_COUNT)
    throw new IOException("Повреждён заголовок KAPA или неверная CRC32");
   byte[][] results=new byte[SLOT_COUNT][];

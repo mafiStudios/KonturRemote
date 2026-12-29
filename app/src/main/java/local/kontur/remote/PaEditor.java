@@ -346,7 +346,7 @@ final class PaEditor {
         try{
             new java.io.DataInputStream(in).readFully(snapshot,2,snapshot.length-2);
         }catch(java.io.EOFException shortFile){throw new IOException("Неполный ASW или другая модель PA");}
-        if(in.read()!=-1)throw new IOException("Размер ASW не соответствует модели PA");
+        if(in.read()!=-1)throw new IOException("Файл не соответствует модели PA или защищён паролем. Проверь его в KADSP.");
         PaProtocol.State saved=copy(snapshot);
         PaProtocol.requireMap(saved);
         return saved;
