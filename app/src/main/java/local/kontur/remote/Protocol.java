@@ -898,6 +898,92 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   return commandFrame(0x40,new byte[]{(byte)storedSize,(byte)(storedSize>>>8),0,0,(byte)slot,0});
  }
 
+ static final class SlotNotSent extends IOException {
+  SlotNotSent(IOException cause){super("Запись в слот не отправлена. "+cause.getMessage(),cause);}
+ }
+
+ // Explicitly save the displayed settings or only rename a non-active slot.
+ // Never select the destination or retry an upload after a missing reply.
+ static String[] storeSlot(Connect connect,byte[] displayed,String[] names,int slot,String title,boolean renameOnly,
+                           File backupDir,boolean skipBackup,Log logger,WriteCancelled cancelled)throws IOException{
+  WriteSession first=null;
+  try{
+   if(displayed==null||displayed.length!=SIZE||names==null||names.length!=PresetArchive.SLOT_COUNT||
+      slot<2||slot>names.length||activeSlot(displayed)<1||activeSlot(displayed)>names.length||activeSlot(displayed)==slot)
+    throw new IOException("Выберите неактивный слот 2–10");
+   if(title==null)throw new IOException("Введите имя пресета");
+   byte[] name;
+   try{name=presetNamePacket(title);}catch(IllegalArgumentException invalid){throw new IOException(invalid.getMessage(),invalid);}
+   String[] expected=names.clone();
+   expected[slot-1]=Snapshot.name(name,4,32);
+   Connect guarded=new SessionIdentity().bind(connect);
+   checkWriteCancelled(cancelled);
+   byte[] wanted;
+   try(WriteSession session=openSlotSession(guarded,displayed,logger)){
+    first=session;
+    if(!Arrays.equals(names,slotNames(session,logger)))throw new IOException("Список пресетов изменился. Обновите настройки.");
+    byte[] original=readStoredSlot(session,slot,logger);
+    if(!Snapshot.name(original,2,32).equals(names[slot-1]))throw new IOException("Имя ячейки не совпадает со списком");
+    // Preserve the wire representation, including factory compressor Knee = 100.
+    wanted=(renameOnly?original:displayed).clone();
+    System.arraycopy(name,4,wanted,2,32);
+    if(Arrays.equals(original,wanted))return expected;
+    if(!renameOnly)Snapshot.requireSafePreset(wanted);
+    if(!skipBackup){
+     if(backupDir==null)throw new BackupFailure(new IOException("Папка копий недоступна"));
+     backupPreset(original,"slot-"+slot+"-"+(session.c8?"C8":"A8")+"-"+session.serial,backupDir,logger);
+    }
+    checkWriteCancelled(cancelled);
+    if(renameOnly){
+     send(session.output,presetNameHeader(slot));
+     if(readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"готовность к записи имени")[0]!=1)
+      throw new IOException("Контур не готов принять имя");
+     checkWriteCancelled(cancelled);
+     session.payloadAttempted=true;
+     send(session.output,name);
+     if(readFor(session.input,session.socket,1,5000,Long.MAX_VALUE,"подтверждение имени")[0]!=1)
+      throw new IOException("Имя не подтверждено");
+    }else uploadPreset(session,storedPresetHeader(slot),wanted,deadlineAfter(DOWNLOAD_TOTAL_TIMEOUT_MS),logger,cancelled,false);
+   }
+   checkWriteCancelled(cancelled);
+   try(WriteSession check=openSlotSession(guarded,displayed,logger)){
+    if(!Arrays.equals(readStoredSlot(check,slot,logger),wanted)||!Arrays.equals(slotNames(check,logger),expected))
+     throw new IOException("Результат сохранения не совпадает с выбранным пресетом. Обновите настройки.");
+    return expected;
+   }
+  }catch(BackupFailure local){throw local;}
+  catch(IOException failure){
+   if(first==null||!first.payloadAttempted)throw new SlotNotSent(failure);
+   throw new IOException("Слот "+slot+" мог измениться. Запись не подтверждена, команда не повторялась. "+failure.getMessage(),failure);
+  }
+ }
+
+ private static WriteSession openSlotSession(Connect connect,byte[] displayed,Log logger)throws IOException{
+  WriteSession session=openChannelSession(connect,logger,IDENTIFY_TIMEOUT_MS,SETTINGS_HEADER_TIMEOUT_MS,
+   SETTINGS_BLOCK_TIMEOUT_MS,SETTINGS_TOTAL_TIMEOUT_MS,DOWNLOAD_TOTAL_TIMEOUT_MS,null);
+  try{
+   Snapshot.requireWritableMap(session.snapshot,session.c8);
+   if(!Arrays.equals(displayed,session.snapshot))throw new IOException("Активные настройки изменились. Обновите настройки.");
+   return session;
+  }catch(IOException|RuntimeException error){
+   try{session.close();}catch(IOException closeError){error.addSuppressed(closeError);}
+   throw error;
+  }
+ }
+
+ private static String[] slotNames(WriteSession session,Log logger)throws IOException{
+  return session.c8?readBlockPresetNames(session.socket,logger):
+         readPresetNames(session.socket,logger,PRESET_READY_TIMEOUT_MS,PRESET_DATA_TIMEOUT_MS);
+ }
+
+ private static byte[] readStoredSlot(WriteSession session,int slot,Log logger)throws IOException{
+  byte[] stored=transferSettings(session.socket,null,logger,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,
+   deadlineAfter(SETTINGS_TOTAL_TIMEOUT_MS),0x41,new byte[]{(byte)slot,0});
+  requireSameSlot(session.snapshot,stored);
+  Snapshot.requireCompatiblePreset(session.snapshot,stored);
+  return stored;
+ }
+
  static byte[] restorePreset(Connect connect,byte[] displayed,int slot,String previousName,byte[] imported,File backupDir,Log logger)throws IOException{
   return restorePreset(connect,displayed,slot,previousName,imported,backupDir,logger,()->false);
  }
@@ -986,10 +1072,15 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
  }
 
  private static void uploadPreset(WriteSession session,byte[] header,byte[] imported,long deadline,Log logger,WriteCancelled cancelled)throws IOException{
+  uploadPreset(session,header,imported,deadline,logger,cancelled,true);
+ }
+
+ private static void uploadPreset(WriteSession session,byte[] header,byte[] imported,long deadline,Log logger,
+                                  WriteCancelled cancelled,boolean retryReady)throws IOException{
   checkWriteCancelled(cancelled);
   send(session.output,header);
   byte[] ready=readFor(session.input,session.socket,1,5000,deadline,"готовность к записи слота");
-  if(ready[0]==2){
+  if(retryReady&&ready[0]==2){
    checkWriteCancelled(cancelled);
    send(session.output,header);
    ready=readFor(session.input,session.socket,1,5000,deadline,"повтор готовности к записи слота");
@@ -1006,6 +1097,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
    System.arraycopy(payload,offset,packet,6,size);
    long checksum=crc(packet,4);
    for(int i=0;i<4;i++)packet[i]=(byte)(checksum>>>(i*8));
+   session.payloadAttempted=true;
    send(session.output,packet);
    if(readFor(session.input,session.socket,1,5000,deadline,"ACK блока "+block)[0]!=1)
     throw new IOException("Контур не подтвердил блок "+block);

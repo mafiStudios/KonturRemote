@@ -21,7 +21,7 @@ final class PaChannelPanel {
     private final Protocol.Connect link;
     interface Export { void save(byte[] asw,int slot); }
     private final Export export;
-    Runnable exportFolder;
+    Runnable exportFolder,exportBackups;
     private final Runnable openAsw;
     private final Executor worker;
     private final boolean bench;
@@ -424,6 +424,40 @@ final class PaChannelPanel {
         PaProtocol.State before=state;
         if(demo()){execute(()->{demo.select(slot);return demo.state();},false,null);return;}
         execute(()->PaProtocol.preset(link,before,slot,null),false,"Имитатор · Слот "+slot);
+    }
+
+    private void storePaSlot(PaProtocol.State before,int slot,String title,boolean renameOnly,
+                             boolean skipBackup,Runnable backupFailed){
+        if(!direct||busy||!writable()||state!=before){
+            note("Сеанс изменился. Команда не отправлена.");return;
+        }
+        busy=true;
+        render();
+        worker.execute(()->{
+            try{
+                live.close();
+                PaProtocol.State result=PaProtocol.storeSlot(link,before,slot,title,renameOnly,
+                    context.getFilesDir(),skipBackup,log,()->detached||uncertain||state!=before);
+                post(()->{
+                    busy=false;state=result;render();
+                    note("DSP · слот "+slot+(renameOnly?" переименован":" сохранён"));
+                });
+            }catch(Protocol.BackupFailure error){
+                Protocol.log(log,error.getMessage());
+                post(()->{busy=false;render();if(!skipBackup)backupFailed.run();else note(error.getMessage());});
+            }catch(IOException|RuntimeException error){
+                Protocol.log(log,"PA · слот "+slot+" · "+error.getMessage());
+                post(()->{
+                    busy=false;
+                    if(error instanceof PaProtocol.SlotChanged&&slotChanged!=null){
+                        uncertain=true;slotChanged.run(((PaProtocol.SlotChanged)error).current,false);return;
+                    }
+                    if(!(error instanceof PaProtocol.NotSent))uncertain=true;
+                    render();
+                    note(uncertain?"Результат не подтверждён. Подключись снова.":error.getMessage());
+                });
+            }
+        });
     }
 
     private void saveSlot(int slot){

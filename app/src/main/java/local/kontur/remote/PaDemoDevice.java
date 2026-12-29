@@ -22,6 +22,7 @@ final class PaDemoDevice {
                 System.arraycopy(title,0,names,i*32,title.length);
                 slots[i]=initial.clone();
                 slots[i][0]=(byte)(i+1);
+                java.util.Arrays.fill(slots[i],2,34,(byte)0);
                 System.arraycopy(title,0,slots[i],2,title.length);
             }
         }
@@ -47,7 +48,16 @@ final class PaDemoDevice {
         if(index!=96&&index!=104)throw new IOException("Размер демопрофиля PA");
         byte[] meters=new byte[index+29];
         meters[index]=(byte)slot;
-        current=new PaProtocol.State(identity,slots[slot-1].clone(),names,meters);
+        current=new PaProtocol.State(identity,slots[slot-1].clone(),names.clone(),meters);
+    }
+
+    void rename(int slot,String title)throws IOException{
+        if(slot<2||slot>slots.length||slot==(current.settings[0]&255))
+            throw new IOException("Выберите неактивный слот со второго");
+        byte[] named=new PaEditor(current).named(title);
+        System.arraycopy(named,2,slots[slot-1],2,32);
+        System.arraycopy(named,2,names,(slot-1)*32,32);
+        current=new PaProtocol.State(identity,current.settings.clone(),names.clone(),current.meters);
     }
 
     void save(int slot,String title)throws IOException{
@@ -56,6 +66,6 @@ final class PaDemoDevice {
         data[0]=(byte)slot;
         slots[slot-1]=data;
         System.arraycopy(data,2,names,(slot-1)*32,32);
-        current=new PaProtocol.State(identity,slot==current.settings[0]?data.clone():current.settings.clone(),names,current.meters);
+        current=new PaProtocol.State(identity,slot==current.settings[0]?data.clone():current.settings.clone(),names.clone(),current.meters);
     }
 }

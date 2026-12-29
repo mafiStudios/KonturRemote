@@ -1,6 +1,8 @@
 package local.kontur.remote;
 
 import java.io.DataInputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.Socket;
@@ -277,7 +279,7 @@ final class PaProtocol {
         return b;
     }
 
-    // Only the bench can use 0x40. Its intermediate ACKs are not verified on hardware.
+    // The slot ACK sequence was verified with KADSP on a simulator, not on physical PA hardware.
     private void upload(int op,int slot,byte[] payload) throws IOException {
         byte[] header=request(op,0);
         ByteBuffer v=ByteBuffer.wrap(header).order(java.nio.ByteOrder.LITTLE_ENDIAN);
@@ -545,6 +547,78 @@ final class PaProtocol {
     static State directEdit(Protocol.Connect link,State before,PaEditor.Change change,Protocol.WriteCancelled cancelled) throws IOException {
         validateEdit(before,change,cancelled);
         return transaction(link,before,change,0,null,cancelled);
+    }
+
+    private static void backupSlot(State state,int slot,byte[] stored,File folder,Protocol.Log log)throws IOException{
+        File copy=null;
+        try{
+            if(folder==null)throw new IOException("Нет папки для копии");
+            String prefix="Kontur-slot-PA"+(state.outputs==10?6:8)+"-"+state.serial+"-"+slot+"-";
+            copy=File.createTempFile(prefix,".asw",folder);
+            try(FileOutputStream file=new FileOutputStream(copy)){
+                file.write(stored,2,stored.length-2);
+                file.getFD().sync();
+            }
+        }catch(IOException|SecurityException failure){
+            if(copy!=null)try{
+                if(!copy.delete())Protocol.log(log,"Неполная резервная копия: "+copy.getName());
+            }catch(SecurityException denied){failure.addSuppressed(denied);}
+            throw new Protocol.BackupFailure(failure);
+        }
+        Protocol.log(log,"Резервная копия: "+copy.getName());
+    }
+
+    /** Explicit nonvolatile operation only. Normal live changes never enter this path. */
+    static State storeSlot(Protocol.Connect link,State before,int slot,String title,boolean renameOnly,
+                           File backupDir,boolean skipBackup,Protocol.Log log,Protocol.WriteCancelled cancelled)throws IOException{
+        requireMap(before);
+        if(slot<2||slot>before.names.length||slot==(before.settings[0]&255))
+            throw new IOException("Выберите неактивный слот со второго");
+        if(cancelled==null||cancelled.requested()||Thread.currentThread().isInterrupted())
+            throw new NotSent(new IOException("Операция отменена"));
+        byte[] named=new PaEditor(before).named(title);
+        boolean attempted=false;
+        try(Socket socket=link.open()){
+            socket.setTcpNoDelay(true);
+            PaProtocol pa=new PaProtocol(socket);
+            Protocol.send(pa.output,Protocol.frame(0x30,new byte[0]));
+            byte[] id=pa.read(128);
+            link.verifyIdentity(id);
+            sameDevice(before.identity,id);
+            int n=before.settings.length;
+            byte[] names=pa.readData(0x43,0);
+            if(!Arrays.equals(names,before.slots))throw new SlotChanged();
+            byte[] stored=pa.transfer(pa.request(0x41,slot),n);
+            if(stored[0]!=before.settings[0]||stored[1]!=0||!before.names[slot-1].equals(name(stored,2)))
+                throw new SlotChanged();
+            requireMap(new State(id,stored,names,new byte[0]));
+            if(renameOnly)System.arraycopy(stored,34,named,34,n-34);
+            boolean unchanged=Arrays.equals(named,stored);
+            if(!unchanged&&!skipBackup)backupSlot(before,slot,stored,backupDir,log);
+            // Revalidate the active slot after potentially slow local storage.
+            if(!Arrays.equals(pa.readData(0x41,n),before.settings))throw new SlotChanged();
+            if(unchanged)return before;
+            byte[] payload;
+            if(renameOnly)payload=Arrays.copyOfRange(named,2,34);
+            else{
+                payload=new byte[n+2];
+                ByteBuffer.wrap(payload).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(n+2).put(named,2,n-2);
+            }
+            if(cancelled.requested()||Thread.currentThread().isInterrupted())
+                throw new NotSent(new IOException("Операция отменена"));
+            attempted=true;
+            pa.upload(renameOnly?0x44:0x40,slot,payload);
+            same(named,pa.transfer(pa.request(0x41,slot),n));
+            same(before.settings,pa.readData(0x41,n));
+            System.arraycopy(named,2,names,32*(slot-1),32);
+            same(names,pa.readData(0x43,0));
+            return new State(id,before.settings,names,before.meters);
+        }catch(Protocol.BackupFailure|SlotChanged|NotSent failure){
+            throw failure;
+        }catch(IOException failure){
+            if(!attempted)throw new NotSent(failure);
+            throw new IOException("Слот "+slot+" мог измениться. Запись не подтверждена, команда не повторялась.",failure);
+        }
     }
 
     static State renameBenchSlot(Protocol.Connect link,State before,int slot,String title)throws IOException{

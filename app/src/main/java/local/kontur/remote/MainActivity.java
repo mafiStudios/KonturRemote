@@ -961,6 +961,7 @@ public class MainActivity extends Activity {
   PaChannelPanel session=pa;
   session.slotChanged=(current,lostAck)->refreshPaSession(session,paScreen,current,lostAck);
   session.exportFolder=this::chooseAswFolder;
+  session.exportBackups=this::showPresetBackups;
   refreshPa();
  }
  private void refreshPaSession(PaChannelPanel session,android.app.Dialog screen,PaProtocol.State snapshot,boolean lostAck){
@@ -2101,6 +2102,47 @@ public class MainActivity extends Activity {
    }).setNegativeButton("Закрыть",null).show();
  }
 
+ private void storeClassicSlot(DeviceTarget target,byte[] before,String[] names,int slot,String title,
+                               boolean renameOnly,boolean skipBackup,Runnable backupFailed){
+  if(closing||disconnecting||!canWrite()||channelWrite||!read.isEnabled()||
+     target==null||target!=viewTarget()||before!=settings||names!=presetNames){
+   toast("Сеанс изменился. Команда не отправлена.");return;
+  }
+  boolean preview=demo!=null;
+  String operation=(renameOnly?"Переименование":"Запись")+" · слот "+slot;
+  setPresetControls(false);
+  status.setText(operation+"…");
+  deviceWorker.execute(()->{
+   boolean marked=false;
+   try{
+    Protocol.Connect connection=exclusiveConnection(target);
+    beginDeviceWrite(operation);marked=true;
+    String[] updated=Protocol.storeSlot(connection,before,names,slot,title,renameOnly,
+     backupFolder(preview),skipBackup,this::line,()->channelWriteCancelled(target));
+    String warning;
+    try{completeDeviceWrite();warning="";}
+    catch(IOException local){warning=" · "+local.getMessage();line(warning);}
+    String done=(preview?"Демо":"DSP")+" · слот "+slot+(renameOnly?" переименован":" сохранён")+warning;
+    runOnUiThread(()->{
+     if(closing||disconnecting||target!=viewTarget())return;
+     presetNames=updated;setPresetControls(true);status.setText(done);toast(done);
+    });
+   }catch(IOException|RuntimeException error){
+    boolean unsent=!marked||error instanceof Protocol.BackupFailure||error instanceof Protocol.SlotNotSent;
+    if(unsent&&marked)try{completeDeviceWrite();}catch(IOException local){line(local.getMessage());}
+    line(operation+" · "+error.getMessage());
+    runOnUiThread(()->{
+     if(closing||disconnecting||target!=viewTarget())return;
+     if(!unsent){stopWrites(operation+" не подтверждена. Команда не повторялась.",error);return;}
+     setPresetControls(true);
+     status.setText("Команда не отправлена. "+error.getMessage());
+     if(error instanceof Protocol.BackupFailure&&!skipBackup)backupFailed.run();
+     else toast(status.getText().toString());
+    });
+   }
+  });
+ }
+
  private void showPresetRename(int slot){
   DeviceTarget target=viewTarget();
   byte[] before=settings;
@@ -2361,7 +2403,7 @@ public class MainActivity extends Activity {
   });
  }
  private Network selectWifiNetwork(ConnectivityManager cm,InetAddress target,boolean quiet)throws IOException{
-  Network best=null,onlyWifi=null;int wifiCount=0,bestPrefix=-1;boolean ambiguous=false;
+  Network best=null,onlyWifi=null;int wifiCount=0,bestPrefix=-1;boolean ambiguous=false,bestDirect=false;
   for(Network n:cm.getAllNetworks()){
    NetworkCapabilities caps=cm.getNetworkCapabilities(n);
    if(caps==null||!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)||caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))continue;
@@ -2372,12 +2414,17 @@ public class MainActivity extends Activity {
    for(RouteInfo route:lp.getRoutes()){
     int prefix=route.getDestination().getPrefixLength();
     if(prefix<=0||!route.matches(target))continue;
-    if(prefix>bestPrefix){best=n;bestPrefix=prefix;ambiguous=false;}
+    InetAddress gateway=route.getGateway();
+    boolean direct=gateway==null||gateway.isAnyLocalAddress();
+    if(prefix>bestPrefix){best=n;bestPrefix=prefix;ambiguous=false;bestDirect=direct;}
+    else if(prefix==bestPrefix&&best==n)bestDirect&=direct;
     else if(prefix==bestPrefix&&best!=n)ambiguous=true;
    }
   }
-  if(best!=null&&!ambiguous){if(!quiet)line("Выбрана Wi-Fi сеть с наиболее точным маршрутом к DSP: "+best+" (/ "+bestPrefix+")");return best;}
   if(ambiguous)throw new IOException("Несколько Wi-Fi сетей имеют одинаковый маршрут к "+target.getHostAddress()+". Отключи лишнюю Wi-Fi сеть.");
+  if(wifiCount>0&&!DspRoute.allowed(target,best!=null&&bestDirect))
+   throw new IOException("Внешний IP через шлюз недоступен. Укажи локальный адрес DSP.");
+  if(best!=null&&!ambiguous){if(!quiet)line("Выбрана Wi-Fi сеть с наиболее точным маршрутом к DSP: "+best+" (/ "+bestPrefix+")");return best;}
   if(wifiCount==1){if(!quiet)line("Предупреждение: точный маршрут не найден; используется единственная Wi-Fi сеть.");return onlyWifi;}
   if(wifiCount==0)throw new IOException("Wi-Fi не подключён. Подключись к точке доступа Контур.");
   throw new IOException("Не удалось выбрать Wi-Fi сеть для "+target.getHostAddress()+". Подключись к Контур и отключи другие Wi-Fi сети.");

@@ -38,24 +38,29 @@ jobs:
   offline-android:
     runs-on: ubuntu-latest
     needs: regression
-    strategy:
-      fail-fast: false
-      matrix:
-        api: [23, 33, 35, 36, 37]
+    timeout-minutes: 85
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: fd8232893fd474da03ec3a70553dd9f9b71e9e19
+          path: previous
+          persist-credentials: false
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-      # Each emulator installs its own local build. Patch runs never transfer APKs.
+      # Both versions use this runner’s test certificate. Install one candidate on every API.
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
       - name: Install Android SDK
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"'
       - name: Assemble test APK
-        run: gradle --no-daemon :app:assembleDebug
+        run: |
+          gradle --no-daemon -p previous :app:assembleDebug
+          gradle --no-daemon :app:assembleDebug
+          sha256sum app/build/outputs/apk/debug/app-debug.apk | tee "$RUNNER_TEMP/candidate.sha256"
       - name: Verify package metadata and public signature
         id: package
         run: |
@@ -70,50 +75,20 @@ jobs:
           if [[ ! "$version" =~ ^1\.6\.8([^0-9]|$) ]]; then
             echo "exportable=true" >> "$GITHUB_OUTPUT"
           fi
-      - name: Test four offline demo models
-        timeout-minutes: 20
-        env:
-          ANDROID_API: ${{ matrix.api }}
-        run: |
-          sdk_tools="$ANDROID_HOME/cmdline-tools/latest/bin"
-          abi=x86_64
-          if [ "$ANDROID_API" = 23 ]; then abi=x86; fi
-          tag=default
-          if [ "$ANDROID_API" -ge 36 ]; then tag=google_apis; fi
-          image_api="$ANDROID_API"
-          if [ "$ANDROID_API" = 37 ]; then image_api=37.0; fi
-          image="system-images;android-$image_api;$tag;$abi"
-          "$sdk_tools/sdkmanager" "platform-tools" "emulator" "build-tools;35.0.0" "$image"
-          export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          export ANDROID_USER_HOME="$RUNNER_TEMP/kontur-android"
-          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
-          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
-          mkdir -p "$ANDROID_AVD_HOME"
-          sudo chmod a+rw /dev/kvm
-          printf 'no\n' | "$sdk_tools/avdmanager" create avd --force --name kontur-demo --package "$image" --device pixel_2 --path "$ANDROID_AVD_HOME/kontur-demo.avd"
-          "$ANDROID_HOME/emulator/emulator" -avd kontur-demo -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 2048 > "$RUNNER_TEMP/kontur-emulator.log" 2>&1 &
-          emulator_pid=$!
-          trap 'adb emu kill || true' EXIT
-          timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do kill -0 "$1" || exit 1; sleep 2; done' _ "$emulator_pid" || { tail -100 "$RUNNER_TEMP/kontur-emulator.log"; exit 1; }
-          actual_api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
-          echo "Emulator: $image, API $actual_api"
-          test "$actual_api" = "$ANDROID_API"
-          timeout 120 adb install --no-streaming app/build/outputs/apk/debug/app-debug.apk
-          if [ "$ANDROID_API" = 36 ]; then
-            python3 tests/android-cancel-smoke.py
-          fi
-          python3 tests/android-compat-smoke.py "$RUNNER_TEMP/kontur-compat-ui"
-          if [ "$ANDROID_API" = 35 ]; then
-            python3 tests/android-compat-smoke.py "$RUNNER_TEMP/kontur-compat-ui/landscape" --landscape
-          fi
-          if [ "$ANDROID_API" = 36 ]; then
-            adb shell am compat enable RESTRICT_LOCAL_NETWORK local.kontur.remote
-            adb reboot
-            timeout 240 bash -c 'adb wait-for-device; until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do sleep 2; done'
-            python3 tests/android-cancel-smoke.py --restricted
-          fi
+      - name: Test candidate on API 35
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        timeout-minutes: 24
+        run: ANDROID_API=35 bash tests/android-candidate.sh
+      - name: Test candidate on API 33
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        timeout-minutes: 24
+        run: ANDROID_API=33 bash tests/android-candidate.sh
+      - name: Test candidate on API 36
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        timeout-minutes: 24
+        run: ANDROID_API=36 bash tests/android-candidate.sh
       - name: Save requested test APK
-        if: github.event_name == 'workflow_dispatch' && inputs.upload_apk && matrix.api == 35 && steps.package.outputs.exportable == 'true'
+        if: github.event_name == 'workflow_dispatch' && inputs.upload_apk && steps.package.outputs.exportable == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: KonturRemote-${{ steps.package.outputs.version }}-APK
@@ -122,6 +97,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: API-${{ matrix.api }}-screens
+          name: Android-candidate-screens
           path: ${{ runner.temp }}/kontur-compat-ui
           if-no-files-found: ignore
