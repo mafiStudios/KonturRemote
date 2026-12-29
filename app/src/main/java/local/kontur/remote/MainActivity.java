@@ -1860,43 +1860,31 @@ public class MainActivity extends Activity {
    String name=presetNames[i];
    slots[i]=(i+1)+" · "+(name==null||name.isEmpty()?"Без имени":name)+(i+1==active?" · Активен":"");
   }
-  if(c8Connected){
-   new android.app.AlertDialog.Builder(this).setTitle("Пресеты C8")
-    .setItems(slots,(dialog,index)->{
-     int slot=index+1;
-     String[] options=slot==active?new String[]{"Сохранить ячейку в ASW","Сохранить текущие настройки в ASW"}:
-       new String[]{"Сохранить ячейку в ASW","Активировать"};
-     new android.app.AlertDialog.Builder(this).setTitle(slots[index]).setItems(options,(choice,which)->{
-      if(which==0)saveStoredSlot(slot);
-      else if(slot==active)saveCurrentAsw();
-      else confirmActivation(slot);
-     }).setNegativeButton("Отмена",null).show();
-    })
-    .setNeutralButton("Все ячейки в папку ASW",(d,w)->chooseAswFolder())
-    .setNegativeButton("Закрыть",null).show();
-   return;
-  }
-  new android.app.AlertDialog.Builder(this).setTitle(demo==null?"Пресеты процессора":"Пресеты · Демо")
+  DeviceTarget owner=viewTarget();
+  byte[] before=settings;
+  String[] names=presetNames;
+  boolean c8=c8Connected;
+  android.app.AlertDialog.Builder list=new android.app.AlertDialog.Builder(this)
+   .setTitle(demo!=null?"Пресеты · Демо":c8?"Пресеты C8":"Пресеты процессора")
    .setItems(slots,(dialog,index)->{
+    if(owner!=viewTarget()||before!=settings||names!=presetNames)return;
     int slot=index+1;
-    java.util.List<String> labels=new java.util.ArrayList<>();
-    java.util.List<Runnable> actions=new java.util.ArrayList<>();
-    if(slot!=active){
-     labels.add("Активировать");actions.add(()->confirmActivation(slot));
-     if(slot>=2){labels.add("Записать из файла");actions.add(()->pickPresetFile(slot));}
-    }
-    if(slot==active){labels.add("Загрузить в активные настройки");actions.add(()->pickPresetFile(0));}
-    labels.add("Сохранить ячейку в ASW");actions.add(()->saveStoredSlot(slot));
-    if(slot==active){labels.add("Сохранить текущие настройки в ASW");actions.add(this::saveCurrentAsw);}
-    labels.add("Переименовать");actions.add(()->showPresetRename(slot));
-    new android.app.AlertDialog.Builder(this).setTitle(slots[index])
-     .setItems(labels.toArray(new String[0]),(action,which)->actions.get(which).run())
-     .setNegativeButton("Отмена",null).show();
-   }).setNeutralButton("Экспорт",(dialog,which)->new android.app.AlertDialog.Builder(this)
+    boolean available=slot>=2&&slot!=active;
+    PresetDialogs menu=new PresetDialogs(this,slot);
+    PresetDialogs.Save save=(title,skip,failed)->storeClassicSlot(owner,before,names,slot,title,false,skip,failed);
+    PresetDialogs.Save rename=(title,skip,failed)->storeClassicSlot(owner,before,names,slot,title,true,skip,failed);
+    menu.show(slots[index],slot==active?null:()->confirmActivation(slot),()->saveStoredSlot(slot),
+     available?()->menu.edit(names[index],false,demo!=null,null,save):null,
+     available&&!c8?()->pickPresetFile(slot):null,
+     available?()->menu.edit(names[index],true,demo!=null,null,rename):c8?null:()->showPresetRename(slot),
+     slot==active?this::saveCurrentAsw:null,slot==active&&!c8?()->pickPresetFile(0):null,this::showPresetBackups);
+   });
+  if(c8)list.setNeutralButton("Все ячейки в папку ASW",(d,w)->chooseAswFolder());
+  else list.setNeutralButton("Экспорт",(dialog,which)->new android.app.AlertDialog.Builder(this)
     .setTitle("Экспорт всех ячеек").setItems(new String[]{"Один файл KAPA","Отдельные ASW в папку"},
      (d,i)->{if(i==0)exportPresets();else chooseAswFolder();}).setNegativeButton("Отмена",null).show())
-   .setPositiveButton("Импорт KAPA",(dialog,which)->pickArchive())
-   .setNegativeButton("Закрыть",null).show();
+   .setPositiveButton("Импорт KAPA",(dialog,which)->pickArchive());
+  list.setNegativeButton("Закрыть",null).show();
  }
 
  private void showPresetNamesOnly(String[] names,int active){

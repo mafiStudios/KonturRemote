@@ -53,7 +53,7 @@ final class PaChannelPanel {
     String label(){return state.model+" · "+(demo()?"Демо":bench?"Имитатор":uncertain?"Подключитесь снова":direct?"Управление DSP":"Только чтение · карта не подтверждена");}
     void menu(){
         if(busy||!writable())return;
-        String[] items={"Выбрать пресет","Сохранить пресет","Источники","Сохранить ячейку в ASW","Все ячейки в папку ASW"};
+        String[] items={"Выбрать пресет",direct?"Сохранить на телефон":"Сохранить пресет","Источники","Сохранить ячейку в ASW","Все ячейки в папку ASW"};
         popup=new AlertDialog.Builder(context).setTitle(label()).setItems(
             items,(dialog,n)->{
                 if(n<2)slots(n==1);else if(n==2)inputSelection();else if(n==3)chooseExportSlot();else exportFolder.run();
@@ -374,18 +374,25 @@ final class PaChannelPanel {
 
     private void slots(boolean save){
         if(busy)return;
-        if(direct&&!save){
-            int count=state.names.length;
-            String[] deviceNames=new String[count+1];
-            deviceNames[count]="Применить пресет с телефона…";
-            for(int i=0;i<count;i++)deviceNames[i]=(i+1)+" · "+state.names[i]+((state.settings[0]&255)==i+1?"  ✓":"");
-            popup=new AlertDialog.Builder(getContext()).setTitle("Пресеты DSP")
+        if((direct||demo())&&!save){
+            PaProtocol.State before=state;
+            int count=before.names.length;
+            String[] deviceNames=new String[count+(demo()?0:1)];
+            if(!demo())deviceNames[count]="Применить пресет с телефона…";
+            int active=before.settings[0]&255;
+            for(int i=0;i<count;i++)deviceNames[i]=(i+1)+" · "+before.names[i]+(active==i+1?"  ✓":"");
+            popup=new AlertDialog.Builder(context).setTitle(demo()?"Пресеты · Демо":"Пресеты DSP")
                 .setItems(deviceNames,(dialog,n)->{
+                    if(state!=before||busy||detached)return;
                     if(n==count){recallLocal();return;}
-                    if((state.settings[0]&255)==n+1)return;
-                    PaProtocol.State before=state;
-                    confirm("Переключить DSP на пресет "+(n+1)+"? Несохранённые изменения могут быть потеряны.",
-                        ()->execute(()->{live.close();return PaProtocol.switchSlot(link,before,n+1,()->detached);},false,"Пресет DSP проверен"));
+                    int slot=n+1;
+                    boolean available=slot>=2&&slot!=active;
+                    PresetDialogs menu=new PresetDialogs(context,slot);
+                    Runnable activate=()->confirm("Переключить DSP на пресет "+slot+"? Несохранённые изменения могут быть потеряны.",
+                        ()->{if(state==before)switchRemotePreset(slot);});
+                    popup=menu.show(deviceNames[n],slot==active?null:activate,()->exportSlot(slot),
+                        available?()->editDeviceSlot(menu,before,slot,false):null,null,
+                        available?()->editDeviceSlot(menu,before,slot,true):null,null,null,demo()?null:exportBackups);
                 }).setNegativeButton("Отмена",null).show();
             return;
         }
@@ -424,6 +431,17 @@ final class PaChannelPanel {
         PaProtocol.State before=state;
         if(demo()){execute(()->{demo.select(slot);return demo.state();},false,null);return;}
         execute(()->PaProtocol.preset(link,before,slot,null),false,"Имитатор · Слот "+slot);
+    }
+
+    private void editDeviceSlot(PresetDialogs menu,PaProtocol.State before,int slot,boolean rename){
+        popup=menu.edit(before.names[slot-1],rename,demo(),before,(title,skip,failed)->{
+            if(detached||state!=before||busy||!writable())return;
+            if(demo())execute(()->{
+                if(rename)demo.rename(slot,title);else demo.save(slot,title);
+                return demo.state();
+            },dirty,"Демо · ячейка "+slot);
+            else storePaSlot(before,slot,title,rename,skip,failed);
+        });
     }
 
     private void storePaSlot(PaProtocol.State before,int slot,String title,boolean renameOnly,
