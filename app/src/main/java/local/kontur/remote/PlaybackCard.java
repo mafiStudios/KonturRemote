@@ -41,6 +41,7 @@ final class PlaybackCard extends LinearLayout {
  private final ComponentName access;
  private final boolean demo;
  private final TextView title,source,note;
+ private final LinearLayout strip,info,buttons;
  private final ImageView cover;
  private final Button previous,toggle,next,grant;
  private final Handler ui=new Handler(Looper.getMainLooper());
@@ -65,8 +66,11 @@ final class PlaybackCard extends LinearLayout {
   FriendlyUi.Colors colors=FriendlyUi.colors(context);
   setOrientation(VERTICAL);
   setBackground(FriendlyUi.gradient(context,colors.surface,colors.cardEnd,14,colors.line));
-  setPadding(dp(10),dp(8),dp(10),dp(8));
-  LinearLayout info=new LinearLayout(context);
+  setPadding(dp(6),dp(5),dp(6),dp(5));
+  strip=new LinearLayout(context);
+  strip.setGravity(Gravity.CENTER_VERTICAL);
+  addView(strip,new LayoutParams(-1,-2));
+  info=new LinearLayout(context);
   info.setGravity(Gravity.CENTER_VERTICAL);
   android.widget.FrameLayout art=new android.widget.FrameLayout(context);
   art.setBackground(FriendlyUi.surface(context,colors.surface,9,colors.line));
@@ -89,12 +93,11 @@ final class PlaybackCard extends LinearLayout {
   source.setLines(1);source.setEllipsize(TextUtils.TruncateAt.END);
   names.addView(source);
   info.addView(names,new LayoutParams(0,-2,1));
-  addView(info,new LayoutParams(-1,-2));
-  LinearLayout buttons=new LinearLayout(context);
-  LayoutParams row=new LayoutParams(-1,-2);row.topMargin=dp(6);
-  addView(buttons,row);
+  strip.addView(info,new LayoutParams(0,-2,1));
+  buttons=new LinearLayout(context);
+  strip.addView(buttons,new LayoutParams(dp(142),-2));
   previous=action(buttons,"‹","Предыдущий трек",false,1);
-  toggle=action(buttons,"Пауза","Пауза",true,1.35f);
+  toggle=action(buttons,"Ⅱ","Пауза",true,1);
   next=action(buttons,"›","Следующий трек",false,1);
   previous.setOnClickListener(v->transport(-1));
   next.setOnClickListener(v->transport(1));
@@ -118,20 +121,33 @@ final class PlaybackCard extends LinearLayout {
  private Button action(LinearLayout row,String text,String description,boolean primary,float weight){
   Button button=FriendlyUi.button(getContext(),text,primary);
   button.setContentDescription(description);
-  LayoutParams size=new LayoutParams(0,dp(43),weight);
+  button.setPadding(0,0,0,0);
+  button.setTextSize(20);
+  button.setSingleLine(true);
+  LayoutParams size=new LayoutParams(0,dp(44),weight);
   if(row.getChildCount()>0)size.setMarginStart(dp(5));
   row.addView(button,size);
   return button;
  }
 
  void setCompact(boolean compact){
-  title.setLines(compact?1:2);
-  title.setTextSize(compact?14:16);
-  for(Button button:new Button[]{previous,toggle,next}){
-   LayoutParams size=(LayoutParams)button.getLayoutParams();
-   size.height=dp(compact?32:43);
-   button.setLayoutParams(size);
+  title.setLines(1);
+  title.setTextSize(compact?14:15);
+ }
+
+ @Override protected void onMeasure(int widthSpec,int heightSpec){
+  int room=MeasureSpec.getSize(widthSpec)-getPaddingLeft()-getPaddingRight();
+  // Keep the text column and controls at a stable width while titles and play state change.
+  boolean stacked=room<dp(286)||getResources().getConfiguration().fontScale>=1.3f;
+  int orientation=stacked?VERTICAL:HORIZONTAL;
+  if(strip.getOrientation()!=orientation){
+   strip.setOrientation(orientation);
+   info.setLayoutParams(stacked?new LayoutParams(-1,-2):new LayoutParams(0,-2,1));
+   LayoutParams row=new LayoutParams(stacked?-1:dp(142),-2);
+   row.topMargin=stacked?dp(4):0;
+   buttons.setLayoutParams(row);
   }
+  super.onMeasure(widthSpec,heightSpec);
  }
 
  @Override protected void onAttachedToWindow(){super.onAttachedToWindow();refresh();}
@@ -226,7 +242,7 @@ final class PlaybackCard extends LinearLayout {
  private void empty(String message,boolean permission){
   title.setText(message);
   source.setText(sessions.isEmpty()?"": "Выбрать другой источник ▾");
-  source.setVisibility(sessions.isEmpty()?GONE:VISIBLE);
+  source.setVisibility(sessions.isEmpty()?INVISIBLE:VISIBLE);
   grant.setVisibility(permission?VISIBLE:GONE);
   controls(false,false,false,false);showArtwork(null);
  }
@@ -258,7 +274,7 @@ final class PlaybackCard extends LinearLayout {
 
  private void controls(boolean canPrevious,boolean canNext,boolean canToggle,boolean playing){
   previous.setEnabled(canPrevious);next.setEnabled(canNext);toggle.setEnabled(canToggle);
-  toggle.setText(playing?"Ⅱ  Пауза":"▶  Играть");
+  toggle.setText(playing?"Ⅱ":"▶");
   toggle.setContentDescription(playing?"Пауза":"Играть");
  }
 

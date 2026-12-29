@@ -43,7 +43,7 @@ final class SignalMeter extends LinearLayout {
 
  void update(Protocol.MeterReading sample,int channel){
   double level=sample==null||channel<0||channel>=sample.levels.length?Double.NaN:sample.levels[channel];
-  long nextKey=MeterPresentation.key(level,true);
+  long nextKey=MeterPresentation.key(level,false);
   if(nextKey!=valueKey){valueKey=nextKey;value.setText(MeterPresentation.label(nextKey,true,Locale.getDefault()));}
   bar.setLevel(level);
   if(reduction!=null)setCompressionText(sample,channel-8);
@@ -65,7 +65,7 @@ final class SignalMeter extends LinearLayout {
  private int dp(int size){return Math.round(size*getResources().getDisplayMetrics().density);}
 
  private static final class Bar extends View {
-  private static final int SEGMENTS=32;
+  private static final int SEGMENTS=MeterPresentation.SEGMENTS;
   private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
   private final PeakHold hold=new PeakHold();
   private int filled,peak;
@@ -73,7 +73,7 @@ final class SignalMeter extends LinearLayout {
 
   Bar(Context context){super(context);empty=FriendlyUi.colors(context).track;}
   void setLevel(double level){
-   int next=MeterPresentation.missing(level)?0:(int)Math.ceil(SEGMENTS*Math.max(0,Math.min(1,(level+45)/63)));
+   int next=MeterPresentation.segments(level);
    int marker=hold.update(next,MeterPresentation.missing(level),android.os.SystemClock.elapsedRealtime());
    if(filled!=next||peak!=marker){filled=next;peak=marker;invalidate();}
   }
@@ -82,7 +82,7 @@ final class SignalMeter extends LinearLayout {
    float step=getWidth()/(float)SEGMENTS;
    float gap=Math.min(step*0.25f,2*getResources().getDisplayMetrics().density);
    for(int i=0;i<SEGMENTS;i++){
-    paint.setColor(i>=filled&&i!=peak-1?empty:i>=28?0xffe65059:i>=23?0xffefa14f:SKY);
+    paint.setColor(i>=filled&&i!=peak-1?empty:MeterPresentation.color(i));
     canvas.drawRoundRect(i*step,0,(i+1)*step-gap,getHeight(),gap,gap,paint);
    }
   }

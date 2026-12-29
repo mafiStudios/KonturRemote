@@ -169,7 +169,7 @@ final class ChannelPanel extends LinearLayout {
   links=new ChannelLinks(linkPreferences.getString(linkKey,""),inputCount,channels.length);
   listTitle=apply==null||c8?title:Page.CHANNELS.label;
   setOrientation(VERTICAL);
-  setBackgroundColor(colors.paper);
+  setBackgroundColor(colors.backdrop());
   setFocusableInTouchMode(true);
   header=row();
   header.setPadding(dp(12),dp(8),dp(12),dp(8));
@@ -204,8 +204,12 @@ final class ChannelPanel extends LinearLayout {
   feedback=label("",13,colors.accent,false);
   feedback.setPadding(dp(14),dp(4),dp(14),dp(4));
   feedback.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
+  feedback.setSingleLine(true);
+  feedback.setEllipsize(android.text.TextUtils.TruncateAt.END);
   feedback.setMinHeight(dp(24));
-  feedback.setVisibility(GONE);addView(feedback);
+  feedback.setOnClickListener(v->new AlertDialog.Builder(getContext()).setMessage(feedback.getText())
+   .setPositiveButton("Закрыть",null).show());
+  feedback.setVisibility(INVISIBLE);addView(feedback,new LayoutParams(-1,-2));
 
   workspace=row();workspace.setGravity(Gravity.TOP);
   graphPane=column();graphPane.setPadding(dp(12),0,0,dp(8));
@@ -410,11 +414,12 @@ final class ChannelPanel extends LinearLayout {
   }
   if(player.getParent()!=null)((android.view.ViewGroup)player.getParent()).removeView(player);
   player.setCompact(compactVolume);
-  LayoutParams playerSize=new LayoutParams(-1,-2);playerSize.bottomMargin=dp(6);
+  LayoutParams playerSize=new LayoutParams(-1,-2);playerSize.bottomMargin=dp(2);
   primary.addView(player,playerSize);
   if(volumePresets!=null){Button presets=button("Пресеты ▾",false);presets.setContentDescription("Быстрые пресеты");
-   addSpaced(primary,presets,-1,dp(wide?30:37),2);presets.setOnClickListener(v->{if(!busy&&!volumePending())volumePresets.run();});}
+   addSpaced(primary,presets,-1,dp(compactVolume?40:44),2);presets.setOnClickListener(v->{if(!busy&&!volumePending())volumePresets.run();});}
   LinearLayout controls=card(primary);
+  controls.setPadding(dp(6),dp(4),dp(6),dp(4));
   int subwoofer=subwooferMask();
   boolean selected=confirmedSubwooferMask()!=0;
   int masterMask=masterOutputMask();
@@ -423,7 +428,7 @@ final class ChannelPanel extends LinearLayout {
    masterMode=button(masterIncludesSubwoofer()?"Общая + саб":"Общая без саба",masterIncludesSubwoofer());
    masterMode.setSelected(masterIncludesSubwoofer());
    masterMode.setContentDescription("Режим общей громкости");
-   addSpaced(controls,masterMode,-1,dp(wide?30:37),4);
+   addSpaced(controls,masterMode,-1,dp(compactVolume?40:44),2);
    refreshMasterMode();
    masterMode.setOnClickListener(v->{
     if(!canRetargetVolume())return;
@@ -444,7 +449,6 @@ final class ChannelPanel extends LinearLayout {
    volumeFader(faders[1],"Сабвуфер",1,subwoofer);
   }else{
    volumeFader(controls,"Общая громкость",0,masterMask);
-   subwooferChoice(controls,subwoofer);
   }
   refreshGlobalMute();
   LinearLayout levelCard=card(levels);
@@ -453,6 +457,9 @@ final class ChannelPanel extends LinearLayout {
   LinearLayout[] outputColumns=wide?twoColumns(rows):null;
   java.util.List<Integer> shown=volumeLayout().shown();
   int rowsPerColumn=Math.max(1,(shown.size()+1)/2);
+  // Share the remaining height across real outputs, keeping a readable minimum in short windows.
+  int levelHeight=wide?Math.max(dp(46),Math.min(dp(86),(getHeight()-dp(138))/rowsPerColumn-dp(2))):dp(34);
+  int barHeight=wide?Math.max(dp(22),levelHeight-dp(23)):dp(27);
   if(shown.isEmpty())rows.addView(label("Индикаторы скрыты · настрой пульт",12,colors.muted,false));
   for(int position=0;position<shown.size();position++){
    int channel=inputCount+shown.get(position);
@@ -460,13 +467,14 @@ final class ChannelPanel extends LinearLayout {
    line.setBackground(FriendlyUi.surface(getContext(),(subwoofer&(1<<channel))==0?colors.cardEnd:colors.tint,7,colors.line));
    line.setPadding(dp(6),0,dp(6),0);
    LinearLayout destination=wide?outputColumns[Math.min(1,position/rowsPerColumn)]:rows;
-   addSpaced(destination,line,-1,dp(wide?36:43),2);
-   TextView name=label((channel-inputCount+1)+"  "+name(channel),wide?10:13,colors.ink,true);
+   line.setGravity(Gravity.CENTER_VERTICAL);
+   addSpaced(destination,line,-1,levelHeight,2);
+   TextView name=label((channel-inputCount+1)+"  "+name(channel),wide?14:13,colors.ink,true);
    name.setSingleLine(true);name.setEllipsize(android.text.TextUtils.TruncateAt.END);
    line.addView(name,wide?new LayoutParams(-1,-2):new LayoutParams(0,-2,0.8f));
    Meter meter=new Meter(getContext(),activeColors());
    meters[channel]=meter;
-   line.addView(meter,wide?new LayoutParams(-1,dp(18)):new LayoutParams(0,dp(28),1.5f));
+   line.addView(meter,wide?new LayoutParams(-1,barHeight):new LayoutParams(0,barHeight,1.5f));
    meter.show(sample,channel);
   }
  }
@@ -595,8 +603,10 @@ final class ChannelPanel extends LinearLayout {
   host.setGravity(Gravity.CENTER_HORIZONTAL);
   host.setBackground(FriendlyUi.surface(getContext(),activeColors().cardEnd,10,activeColors().line));
   host.setPadding(dp(4),dp(compactVolume?3:6),dp(4),dp(compactVolume?3:6));
-  TextView caption=label(title,compactVolume?12:14,colors.ink,true);
-  TextView value=label("",compactVolume?15:19,colors.accent,true);
+  boolean solo=!wide&&confirmedSubwooferMask()==0;
+  TextView caption=label(title,compactVolume?13:14,colors.ink,true);
+  TextView value=label("",compactVolume||!wide&&!solo?16:19,colors.accent,true);
+  if(!wide)value.setMinHeight(dp(34));
   caption.setGravity(Gravity.CENTER);value.setGravity(Gravity.CENTER);
   if(fader==1){caption.setText(title+" ▾");caption.setContentDescription("Выходы сабвуфера");caption.setOnClickListener(v->chooseSubwoofer(subwooferMask()));}
   Button more=button("+",false),less=button("−",false);
@@ -609,19 +619,28 @@ final class ChannelPanel extends LinearLayout {
    LinearLayout top=row();top.setGravity(Gravity.CENTER_VERTICAL);host.addView(top,new LayoutParams(-1,-2));
    top.addView(caption,new LayoutParams(0,-2,1));top.addView(value,new LayoutParams(-2,-2));
    LinearLayout line=row();line.setGravity(Gravity.CENTER_VERTICAL);host.addView(line,new LayoutParams(-1,-2));
-   line.addView(less,new LayoutParams(dp(compactVolume?32:42),dp(34)));
-   line.addView(slider,new LayoutParams(0,dp(34),1));
-   line.addView(more,new LayoutParams(dp(compactVolume?32:42),dp(34)));
+   int target=dp(compactVolume?40:48);
+   line.addView(less,new LayoutParams(target,target));
+   line.addView(slider,new LayoutParams(0,target,1));
+   line.addView(more,new LayoutParams(target,target));
   }else{
-   int length=dp(204);
+   int length=dp(solo?150:164);
    LinearLayout line=row();line.setGravity(Gravity.CENTER_VERTICAL);host.addView(line,new LayoutParams(-1,-2));
    android.widget.FrameLayout track=new android.widget.FrameLayout(getContext());
    track.setClipChildren(false);track.setClipToPadding(false);
-   line.addView(track,new LayoutParams(dp(42),length));
-   slider.setRotation(-90);track.addView(slider,new android.widget.FrameLayout.LayoutParams(length,dp(42),Gravity.CENTER));
+   line.addView(track,new LayoutParams(dp(46),length));
+   slider.setRotation(-90);track.addView(slider,new android.widget.FrameLayout.LayoutParams(length,dp(46),Gravity.CENTER));
    LinearLayout right=column();right.setGravity(Gravity.CENTER);line.addView(right,new LayoutParams(0,-2,1));
    right.addView(caption,new LayoutParams(-1,-2));right.addView(value,new LayoutParams(-1,-2));
-   addSpaced(right,more,dp(58),dp(44),7);addSpaced(right,less,dp(58),dp(44),5);
+   if(solo){
+    LinearLayout steps=row();addSpaced(right,steps,-1,-2,2);
+    steps.addView(less,new LayoutParams(0,dp(44),1));
+    LayoutParams next=new LayoutParams(0,dp(44),1);next.setMarginStart(dp(6));
+    steps.addView(more,next);
+    subwooferChoice(right,subwooferMask());
+   }else{
+    addSpaced(right,more,dp(58),dp(44),3);addSpaced(right,less,dp(58),dp(44),4);
+   }
   }
   VolumeControl control=new VolumeControl(fader,mask,value,more,less,slider);
   volumeControls[fader]=control;
@@ -648,27 +667,7 @@ final class ChannelPanel extends LinearLayout {
    });
    dialog.show();
   });
-  boolean[] cancelled={false};
-  slider.setOnTouchListener(new View.OnTouchListener(){
-   float shift;
-   @Override public boolean onTouch(View view,android.view.MotionEvent event){
-    if(!view.isEnabled())return false;
-    switch(event.getActionMasked()){
-    case android.view.MotionEvent.ACTION_DOWN:
-     view.getParent().requestDisallowInterceptTouchEvent(true);
-     cancelled[0]=false;
-     // Preserve the starting volume, even if the finger lands off-centre.
-     float thumb=slider.getThumb().getBounds().exactCenterX()+slider.getPaddingLeft()-slider.getThumbOffset();
-     if(slider.getLayoutDirection()==View.LAYOUT_DIRECTION_RTL)thumb=slider.getWidth()-thumb;
-     shift=thumb-event.getX();
-     break;
-    case android.view.MotionEvent.ACTION_CANCEL:cancelled[0]=true;break;
-    }
-    event.offsetLocation(shift,0);
-    return false;
-   }
-  });
-  slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+  relativeDrag(slider,new DragListener(){
    public void onStartTrackingTouch(SeekBar bar){draggingVolume[fader]=true;refreshMasterMode();}
    public void onProgressChanged(SeekBar bar,int progress,boolean user){
     if(!user)return;
@@ -679,7 +678,7 @@ final class ChannelPanel extends LinearLayout {
    }
    public void onStopTrackingTouch(SeekBar bar){
     draggingVolume[fader]=false;
-    if(cancelled[0]){
+    if(cancelled){
      control.update();refreshMasterMode();return;
     }
     requestVolume(fader,VolumeScale.value(control.range.floor,control.range.ceiling,bar.getProgress()));
@@ -860,6 +859,7 @@ final class ChannelPanel extends LinearLayout {
  private boolean showGroups;
  private static final int[] GROUP_COLORS={0xff79b5d9,0xff52998f,0xff8586b1,0xff3c6488,0xffc5cbd2};
  private int groupColor(int number){return GROUP_COLORS[number-1];}
+ private int groupBorder(int number){return number==4&&colors.dark?0xffa4c4e0:groupColor(number);}
  private int groupInk(int number){return number==4?FriendlyUi.WHITE:0xff08101b;}
 
  private void selectGroup(int c,int group){
@@ -915,7 +915,7 @@ final class ChannelPanel extends LinearLayout {
    badge.setPadding(dp(badgePad),dp(badgePad),dp(badgePad),dp(badgePad));
    if(links.group(c)!=0){
     int color=groupColor(links.group(c));
-    badge.setBackground(FriendlyUi.surface(getContext(),color,7,color));
+    badge.setBackground(FriendlyUi.surface(getContext(),color,7,groupBorder(links.group(c))));
     badge.setTextColor(groupInk(links.group(c)));
     if(wide)badge.setPadding(dp(6),dp(4),dp(6),dp(4));
    }else if(!wide)badge.setBackground(FriendlyUi.surface(getContext(),colors.tint,7,colors.line));
@@ -959,7 +959,7 @@ final class ChannelPanel extends LinearLayout {
     for(int i=1;i<=ChannelLinks.GROUP_COUNT;i++){
      final int number=i;
      Button b=action(groupRow,"Г"+i,links.group(c)==i,1);
-     if(links.group(c)==i)FriendlyUi.paintButton(b,groupColor(i),groupColor(i),groupInk(i),groupColor(i));
+     if(links.group(c)==i)FriendlyUi.paintButton(b,groupColor(i),groupColor(i),groupInk(i),groupBorder(i));
      b.setSelected(links.group(c)==i);
      b.setContentDescription(channelLabel(c)+" · Г"+i);
      b.setOnClickListener(v->selectGroup(c,number));
@@ -1246,10 +1246,11 @@ final class ChannelPanel extends LinearLayout {
    final int route=routes[i]=MixerRouting.key(activePreset(),channels.length-inputCount,index-inputCount,inputCount,i);
    enabled[i]=levels[i]!=0;
    LinearLayout card=card(wide?columns[i/(inputCount/2)]:body),top=row();card.addView(top);
+   card.setPadding(dp(6),dp(3),dp(6),dp(4));
    TextView number=label(Integer.toString(i+1),15,colors.accent,true);
    number.setGravity(Gravity.CENTER);
    number.setBackground(FriendlyUi.surface(getContext(),colors.tint,7,colors.line));
-   top.addView(number,new LayoutParams(dp(36),dp(33)));
+   top.addView(number,new LayoutParams(dp(30),dp(24)));
    TextView name=label(name(i),14,colors.ink,true);name.setPadding(dp(8),0,dp(4),0);
    top.addView(name,new LayoutParams(0,-2,1));
    Button toggle=button(enabled[i]?"Вкл":"Выкл",enabled[i]);toggles[i]=toggle;
@@ -1268,19 +1269,22 @@ final class ChannelPanel extends LinearLayout {
    faders[i].slider.setContentDescription(channelLabel(i)+" · регулятор уровня маршрута");
    TextView unit=label("дБ",13,colors.muted,false);
    unit.setPadding(0,0,dp(6),0);
-   faders[i].line.addView(unit,2);
-   if(wide){
-    Numeric fader=faders[i];
-    fader.inlineSlider(3,true);
+   top.addView(unit);
+   boolean stacked=narrow(wide?680:390);
+   if(stacked){
+    toggle.setTextSize(12);
+    top.addView(toggle,new LayoutParams(dp(61),dp(43)));
    }
-   boolean stacked=!wide&&narrow(345);
+   faders[i].inlineSlider(1,true);
    if(!stacked){
     LayoutParams toggleSize=new LayoutParams(dp(wide?46:60),controlSize());toggleSize.setMarginStart(dp(8));
     faders[i].line.addView(toggle,toggleSize);
    }
    LinearLayout scale=row();scale.setPadding(dp(13),0,dp(13),0);card.addView(scale);
+   scale.setVisibility(INVISIBLE);
    for(int tick=(int)Protocol.MIXER_MIN_DB;tick<=0;tick+=10){
     TextView mark=label(tick==Protocol.MIXER_MIN_DB?"Выкл":Integer.toString(tick),10,colors.muted,false);
+    mark.setSingleLine(true);
     mark.setGravity(tick==Protocol.MIXER_MIN_DB?Gravity.START:tick==0?Gravity.END:Gravity.CENTER);
     scale.addView(mark,new LayoutParams(0,-2,tick==Protocol.MIXER_MIN_DB||tick==0?1:2));
    }
@@ -1288,14 +1292,18 @@ final class ChannelPanel extends LinearLayout {
    Runnable alignScale=()->{
     SeekBar bar=faders[i].slider;
     if(bar.getWidth()<=0||scale.getWidth()<=0)return;
-    int start=bar.getLeft()+(wide?faders[i].line.getLeft():0)-scale.getLeft()+bar.getPaddingLeft();
-    int end=scale.getWidth()-(bar.getRight()+(wide?faders[i].line.getLeft():0)-scale.getLeft()-bar.getPaddingRight());
+    int start=bar.getLeft()+faders[i].line.getLeft()-scale.getLeft()+bar.getPaddingLeft();
+    int end=scale.getWidth()-(bar.getRight()+faders[i].line.getLeft()-scale.getLeft()-bar.getPaddingRight());
     start=Math.max(0,start);end=Math.max(0,end);
+    int available=scale.getWidth()-start-end;
+    scale.setVisibility(VISIBLE);
+    for(int tick=0;tick<scale.getChildCount();tick++)
+     scale.getChildAt(tick).setVisibility(available<dp(200)&&tick>0&&tick<scale.getChildCount()-1?GONE:VISIBLE);
     if(start+end<scale.getWidth()&&(scale.getPaddingLeft()!=start||scale.getPaddingRight()!=end))scale.setPadding(start,0,end,0);
    };
    faders[i].slider.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->scale.post(alignScale));
    scale.post(alignScale);
-   if(stacked)addSpaced(card,toggle,-1,controlSize(),8);
+
    toggle.setOnClickListener(v->{
     if(!editable())return;
     if(enabled[i]){
@@ -1494,7 +1502,7 @@ final class ChannelPanel extends LinearLayout {
    }
    if(bandIndex>=bands.length)bandIndex=0;
    bindBand.run();
-   Button reset=button("Сбросить фильтры канала",false);
+   Button reset=button("Сбросить EQ",false);
    addSpaced(eq,reset,-1,controlSize(),8);
    reset.setEnabled(editable());
    Runnable resetBands=()->{
@@ -1618,10 +1626,9 @@ final class ChannelPanel extends LinearLayout {
   String[] names={"Время атаки, мс","Время удержания, мс","Время отпускания, мс"};
   Numeric[] timing=new Numeric[times.length];
   for(int i=0;i<times.length;i++)timing[i]=new Numeric(sliders,names[i],times[i],ControlBounds.timingMin(i),ControlBounds.timingMax(i),10,1,true,editable(),this::changed);
-  if(wide&&!narrow(365)){
-   for(Numeric control:controls)control.inlineSlider(3,false);
-   for(Numeric control:timing)control.inlineSlider(3,false);
-  }
+  boolean labelsAbove=narrow(420);
+  for(Numeric control:controls)control.inlineSlider(labelsAbove?1:2,labelsAbove);
+  for(Numeric control:timing)control.inlineSlider(labelsAbove?1:2,labelsAbove);
   commit=()->validated(()->{
    byte[] before=snapshot;
    Protocol.CompressorSettings actual=Protocol.compressorSettings(before,channel);
@@ -1747,6 +1754,59 @@ final class ChannelPanel extends LinearLayout {
   }
  }
 
+ // Native keyboard and accessibility actions still use SeekBar. Touch is relative
+ // to the drag origin, so tapping anywhere on the track cannot change a parameter.
+ private abstract static class DragListener implements SeekBar.OnSeekBarChangeListener {
+  boolean cancelled;
+ }
+ private void relativeDrag(SeekBar bar,DragListener listener){
+  int slop=android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
+  bar.setOnSeekBarChangeListener(listener);
+  bar.setOnTouchListener(new View.OnTouchListener(){
+   float origin;
+   int initial,pointer=-1;
+   boolean started;
+   private void finish(boolean cancel){
+    pointer=-1;
+    bar.setPressed(false);
+    if(!started)return;
+    started=false;
+    listener.cancelled=cancel||bar.getProgress()==initial;
+    listener.onStopTrackingTouch(bar);
+   }
+   @Override public boolean onTouch(View view,android.view.MotionEvent e){
+    int action=e.getActionMasked();
+    if(action==android.view.MotionEvent.ACTION_DOWN){
+     if(!bar.isEnabled()||!editable()||trackingSlider||draggingVolume[0]||draggingVolume[1])return true;
+     origin=e.getX();pointer=e.getPointerId(0);initial=bar.getProgress();
+     bar.getParent().requestDisallowInterceptTouchEvent(true);
+     return true;
+    }
+    int index=e.findPointerIndex(pointer);
+    if(action==android.view.MotionEvent.ACTION_CANCEL||index<0||e.getPointerCount()!=1||!bar.isEnabled()||!editable()){
+     finish(true);return true;
+    }
+    float dx=e.getX(index)-origin;
+    if(bar.getLayoutDirection()==View.LAYOUT_DIRECTION_RTL)dx=-dx;
+    if(!started&&Math.abs(dx)>slop){
+     if(trackingSlider||draggingVolume[0]||draggingVolume[1]){finish(true);return true;}
+     started=true;bar.setPressed(true);
+     listener.cancelled=false;listener.onStartTrackingTouch(bar);
+    }
+    if(started){
+     int track=Math.max(1,bar.getWidth()-bar.getPaddingLeft()-bar.getPaddingRight());
+     int next=Math.max(0,Math.min(bar.getMax(),initial+Math.round(dx*bar.getMax()/track)));
+     if(next!=bar.getProgress()){
+      bar.setProgress(next);
+      listener.onProgressChanged(bar,next,true);
+     }
+    }
+    if(action==android.view.MotionEvent.ACTION_UP)finish(false);
+    return true;
+   }
+  });
+ }
+
  private final class Numeric {
   final EditText field;
   final LinearLayout line;
@@ -1755,15 +1815,15 @@ final class ChannelPanel extends LinearLayout {
   final String label,initial;
   final double min,max,step;
   final int decimals;
-  boolean binding,edited,dragging,cancelled;
+  boolean binding,edited,dragging;
   String dragStart;
   Numeric(LinearLayout parent,String label,double value,double min,double max,double step,int decimals,boolean slider,boolean allowed,Runnable changed){
    this.label=label;this.min=min;this.max=max;this.step=step;this.decimals=decimals;
    line=row();
    TextView title=label(label,13,colors.ink,true);title.setPadding(0,dp(3),dp(4),dp(3));
-   boolean above=!label.isEmpty()&&narrow(345);
+   boolean above=!label.isEmpty()&&narrow(page==Page.COMPRESSOR?420:345);
    if(above)addSpaced(parent,title,-1,-2,8);
-   addSpaced(parent,line,-1,-2,above?4:8);
+   addSpaced(parent,line,-1,-2,page==Page.MIXER||above?2:8);
    if(!label.isEmpty()&&!above)line.addView(title,new LayoutParams(0,-2,1));
    minus=button("−",true);minus.setContentDescription("Уменьшить: "+label);
    plus=button("+",true);plus.setContentDescription("Увеличить: "+label);
@@ -1783,14 +1843,7 @@ final class ChannelPanel extends LinearLayout {
 
     this.slider.setContentDescription(label);addSpaced(parent,this.slider,-1,controlSize(),4);
     syncSlider(value);
-    this.slider.setOnTouchListener((v,e)->{
-     if(e.getActionMasked()==android.view.MotionEvent.ACTION_DOWN){
-      v.getParent().requestDisallowInterceptTouchEvent(true);
-      cancelled=false;
-     }else if(e.getActionMasked()==android.view.MotionEvent.ACTION_CANCEL)cancelled=true;
-     return false;
-    });
-    this.slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+    relativeDrag(this.slider,new DragListener(){
      @Override public void onProgressChanged(SeekBar bar,int progress,boolean user){
       if(!user||!editable())return;
       String next=format(ControlNumber.sliderValue(min,max,bar.getMax(),progress),decimals);
@@ -1839,7 +1892,8 @@ final class ChannelPanel extends LinearLayout {
   }
   void inlineSlider(int position,boolean compactField){
    LayoutParams fieldSize=(LayoutParams)field.getLayoutParams();
-   fieldSize.width=dp(compactField?49:62);fieldSize.weight=0;
+   fieldSize.width=dp(compactField&&page==Page.MIXER?56:64);fieldSize.weight=0;
+   fieldSize.setMargins(dp(3),0,dp(3),0);
    field.setLayoutParams(fieldSize);
    ((LinearLayout)slider.getParent()).removeView(slider);
    slider.setPadding(dp(6),0,dp(6),0);
@@ -1848,8 +1902,8 @@ final class ChannelPanel extends LinearLayout {
     title.setLayoutParams(new LayoutParams(0,-2,1));
    }
    LayoutParams sliderSize=new LayoutParams(0,controlSize(),2);
-   sliderSize.setMarginStart(dp(8));
-   sliderSize.setMarginEnd(dp(8));
+   sliderSize.setMarginStart(dp(5));
+   sliderSize.setMarginEnd(dp(5));
    line.addView(slider,position,sliderSize);
   }
   void allow(boolean allowed){field.setEnabled(allowed);minus.setEnabled(allowed);plus.setEnabled(allowed);if(slider!=null)slider.setEnabled(allowed);}
@@ -2002,7 +2056,7 @@ final class ChannelPanel extends LinearLayout {
  private void showFeedback(String value){
   removeCallbacks(delayedSending);
   int color=stale?colors.red:colors.accent;
-  int visibility=value.isEmpty()?(page==Page.CHANNELS?GONE:INVISIBLE):VISIBLE;
+  int visibility=value.isEmpty()?INVISIBLE:VISIBLE;
   if(!value.contentEquals(feedback.getText()))feedback.setText(value);
   if(feedback.getCurrentTextColor()!=color)feedback.setTextColor(color);
   if(feedback.getVisibility()!=visibility)feedback.setVisibility(visibility);
@@ -2047,9 +2101,9 @@ final class ChannelPanel extends LinearLayout {
    if(page==Page.CHANNELS||(!dirty&&!busy&&typing==null&&!trackingSlider))render(scroll.getScrollY());else{sizeHeader();positionGraph();}
   });
  }
- private int controlSize(){return dp(wide?36:48);}
+ private int controlSize(){return dp(!wide?48:page==Page.VOLUME?44:36);}
  private void sizeHeader(){
-  setBackgroundColor(activeColors().paper);
+  setBackgroundColor(activeColors().backdrop());
   style(back,false);
   header.setPadding(dp(12),dp(wide?4:8),dp(12),dp(wide?4:8));
   groups.setPadding(dp(12),0,dp(12),dp(wide?4:8));
@@ -2123,7 +2177,7 @@ final class ChannelPanel extends LinearLayout {
   styleCard(card);
   LayoutParams lp=new LayoutParams(-1,-2);lp.bottomMargin=dp(wide?4:7);parent.addView(card,lp);return card;
  }
- private FriendlyUi.Colors activeColors(){return wide&&colors.dark?FriendlyUi.TABLET_DARK:colors;}
+ private FriendlyUi.Colors activeColors(){return colors;}
  private void styleCard(LinearLayout card){
   FriendlyUi.Colors palette=activeColors();
   card.setBackground(FriendlyUi.gradient(getContext(),palette.surface,palette.cardEnd,11,palette.line));
@@ -2198,7 +2252,7 @@ final class ChannelPanel extends LinearLayout {
  private static final class Meter extends View {
   private final PeakHold hold=new PeakHold();
   private int peak,lit;
-  private static final int count=27;
+  private static final int count=MeterPresentation.SEGMENTS;
   private final FriendlyUi.Colors colors;
   private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
   private final float scale;
@@ -2207,7 +2261,7 @@ final class ChannelPanel extends LinearLayout {
   Meter(Context context,FriendlyUi.Colors colors){super(context);this.colors=colors;scale=context.getResources().getDisplayMetrics().density;setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);}
   void show(Protocol.MeterReading sample,int index){
    double db=sample==null||index<0||index>=sample.levels.length?Double.NaN:sample.levels[index];
-   int nextLit=Double.isFinite(db)?(int)Math.round(count*Math.max(0,Math.min(1,(db+60)/84))):0;
+   int nextLit=MeterPresentation.segments(db);
    int nextPeak=hold.update(nextLit,MeterPresentation.missing(db),android.os.SystemClock.elapsedRealtime());
    long nextKey=MeterPresentation.key(db,false);
    if(nextLit==lit&&nextPeak==peak&&nextKey==valueKey)return;
@@ -2219,8 +2273,9 @@ final class ChannelPanel extends LinearLayout {
    float right=getWidth()-Math.min(72*scale,0.53f*getWidth()),segment=right/count,gap=Math.min(2*scale,segment/3),y=getHeight()/2f;
    if(right<=0)return;
    for(int i=0;i<count;i++){
-    paint.setColor(i<lit||i==peak-1?(i>24?0xffef9852:FriendlyUi.SKY):colors.track);
-    canvas.drawRoundRect(i*segment,y-4.5f*scale,(i+1)*segment-gap,y+4.5f*scale,1.5f*scale,1.5f*scale,paint);
+    paint.setColor(i<lit||i==peak-1?MeterPresentation.color(i):colors.track);
+    float half=Math.min(getHeight()*0.32f,8*scale);
+    canvas.drawRoundRect(i*segment,y-half,(i+1)*segment-gap,y+half,1.5f*scale,1.5f*scale,paint);
    }
    paint.setColor(colors.muted);paint.setTextSize(11*scale);paint.setTextAlign(Paint.Align.RIGHT);
    canvas.drawText(caption,getWidth(),y+4*scale,paint);

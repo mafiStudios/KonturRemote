@@ -1,5 +1,6 @@
-"""Verify an in-place debug update using an address set through the actual UI."""
+"""Exercise an in-place update with the runner's shared disposable certificate."""
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -17,6 +18,18 @@ adb('shell', 'wm', 'dismiss-keyguard', check=False)
 adb('shell', 'input', 'keyevent', '82', check=False)
 adb('shell', 'am', 'start', '-W', '-n', package+'/.MainActivity')
 smoke.find('Подключиться')
+if os.environ.get('RC180') == '1':
+    if sys.argv[1] == 'seed':
+        smoke.appearance('Светлое')
+        smoke.find('Подключиться')
+    else:
+        smoke.tools_menu()
+        smoke.tap('Оформление')
+        if smoke.find('Светлое').get('checked') != 'true':
+            raise AssertionError('Explicit light appearance lost during update')
+        smoke.tap('Закрыть')
+        smoke.find('Подключиться')
+        print('Upgrade retained explicit light appearance')
 smoke.tools_menu()
 smoke.tap('Адрес процессора')
 if sys.argv[1]=='verify':

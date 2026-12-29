@@ -18,28 +18,42 @@ final class FriendlyUi {
  static final class Colors {
   final boolean dark;
   final int paper,surface,cardEnd,ink,muted,accent,line,tint,red,rose,graph,track;
-  Colors(boolean dark){this(dark,false);}
-  Colors(boolean dark,boolean tablet){
-   this.dark=dark;
-   paper=tablet?0xff0f2136:dark?0xff0f1723:0xffedf2f7;
-   surface=tablet?0xff1d3854:dark?0xff1d2b3e:0xffffffff;
-   cardEnd=tablet?0xff152c45:dark?0xff172335:0xffedf2f7;
+  final int season,primary;
+  Colors(boolean dark){
+   season=-1;this.dark=dark;primary=BLUE;
+   paper=dark?0xff0f1723:0xffedf2f7;
+   surface=dark?0xff1d2b3e:0xffffffff;
+   cardEnd=dark?0xff172335:0xffedf2f7;
    ink=dark?0xffedf4ff:0xff101f36;
    muted=dark?0xffb5c5d8:0xff4b6076;
    accent=dark?0xff83c4ff:BLUE;
-   line=tablet?0xff3d6080:dark?0xff3b506b:0xffcbd6e3;
-   tint=tablet?0xff284f75:dark?0xff233e60:0xffdceeff;
+   line=dark?0xff3b506b:0xffcbd6e3;
+   tint=dark?0xff233e60:0xffdceeff;
    red=dark?0xffffa6b0:0xffa4283b;
    rose=dark?0xff502936:0xfffde8ec;
-   graph=tablet?0xff152b45:dark?0xff142133:0xfff8fbff;
-   track=tablet?0xff35536f:dark?0xff344861:0xffd4dee8;
+   graph=dark?0xff142133:0xfff8fbff;
+   track=dark?0xff344861:0xffd4dee8;
   }
+  Colors(int season,int bg,int start,int end,int border,int text,int muted,int accent,int primary,int track){
+   this.season=season;dark=true;paper=bg;surface=start;cardEnd=end;line=border;ink=text;
+   this.muted=muted;this.accent=accent;this.primary=primary;this.track=track;
+   tint=end;graph=bg;red=0xffffa6b0;rose=0xff502936;
+  }
+  int backdrop(){return season<0?paper:Color.TRANSPARENT;}
  }
-
  private static final Colors LIGHT=new Colors(false), DARK=new Colors(true);
- static final Colors TABLET_DARK=new Colors(true,true);
+ private static final Colors[] SEASONS={
+  new Colors(0,0xff101d2a,0xff1b2c3d,0xff203447,0xff3a5368,0xffebf4fb,0xffacc4db,0xffa9d6f1,0xff0055c4,0xff3e586c),
+  new Colors(1,0xff122226,0xff1a3033,0xff223b3b,0xff3b5c5a,0xffeaf8f3,0xffabcdc5,0xff94cfc1,0xff28655e,0xff3e5855),
+  new Colors(2,0xff142c4b,0xff244366,0xff2c4b6e,0xff456184,0xffebf4fb,0xffbccfe5,0xffa2d1f8,0xff2d61a3,0xff3b5575),
+  new Colors(3,0xff1b2028,0xff2a303b,0xff303949,0xff4e5969,0xfff4f1eb,0xffc2c1ba,0xffd8b48a,0xff765839,0xff515763),
+  new Colors(4,0xff132820,0xff203b31,0xff25473b,0xff45695a,0xfff3f8ec,0xffb9d2c2,0xffe3c47c,0xff28664f,0xff436155)
+ };
+ static Colors palette(int mode,int season){return mode==1?LIGHT:mode==2?DARK:SEASONS[season];}
+ interface PaletteOwner {Colors activePalette();}
 
  static class StyledButton extends Button {
+  boolean primary;
   StyledButton(Context context){super(context);}
 
   @Override public void setEnabled(boolean enabled){
@@ -49,6 +63,11 @@ final class FriendlyUi {
  }
 
  static Colors colors(Context context){
+  Context owner=context;
+  while(owner instanceof android.content.ContextWrapper){
+   if(owner instanceof PaletteOwner)return ((PaletteOwner)owner).activePalette();
+   owner=((android.content.ContextWrapper)owner).getBaseContext();
+  }
   return (context.getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES?DARK:LIGHT;
  }
 
@@ -109,8 +128,9 @@ final class FriendlyUi {
 
  static void styleButton(Button button,boolean primary){
   Colors colors=colors(button.getContext());
-  paintButton(button,primary?SKY:colors.surface,primary?BLUE:colors.cardEnd,
-   primary?WHITE:colors.ink,primary?BLUE:colors.line);
+  if(button instanceof StyledButton)((StyledButton)button).primary=primary;
+  paintButton(button,primary?(colors.season<0?SKY:colors.primary):colors.surface,primary?colors.primary:colors.cardEnd,
+   primary?WHITE:colors.ink,primary?colors.primary:colors.line);
  }
 
  static void paintButton(Button button,int top,int bottom,int ink,int border){

@@ -89,14 +89,26 @@ def tap(value, prop='text', scroll=None):
 
 def check_mixer_input():
     field = 'Вход 1 · уровень маршрута, дБ'
+    toggle = 'Вход 1 · включение маршрута'
+    original = find(field, 'content-desc').get('text')
+    enabled = find(toggle, 'content-desc').get('text')
     slider = find('Вход 1 · регулятор уровня маршрута', 'content-desc')
     left, top, right, bottom = rectangle(slider)
     y = str((top + bottom) // 2)
-    adb('shell', 'input', 'swipe', str(right - (right-left)//5), y,
-        str(left + (right-left)//3), y, '650')
+    adb('shell', 'input', 'tap', str(left+(right-left)//3), y)
+    assert find(field,'content-desc').get('text') == original, 'Track tap changed the mixer level'
+    assert find(toggle,'content-desc').get('text') == enabled, 'Track tap changed route state'
+    # A relative drag must move away from the nearer endpoint. The full
+    # smoke reaches this step at -39 dB and a fresh demo can start at 0.
+    before = -40.0 if enabled == 'Выкл' else float(original.replace(',', '.'))
+    direction = 1 if before <= -20 else -1
+    x = left+(right-left)//5 if direction > 0 else right-(right-left)//5
+    adb('shell', 'input', 'swipe', str(x), y,
+        str(x+direction*(right-left)*2//5), y, '650')
     find('Изменения применены')
     value = find(field, 'content-desc').get('text')
-    assert -40 < float(value.replace(',', '.')) < -15, value
+    after = float(value.replace(',', '.'))
+    assert -40 < after < 0 and 10 < (after-before)*direction < 30, (before,after)
     tap(field, 'content-desc')
     adb('shell', 'input', 'keyevent', 'KEYCODE_MOVE_END', *(['KEYCODE_DEL'] * 8))
     adb('shell', 'input', 'text', '-1')
@@ -470,11 +482,11 @@ def run(directory):
     assert not any(n.get('text') == 'Применить' for n in hierarchy().iter('node'))
     scroll_to('Тип: Low-shelf ▾')
     scroll_to('Полоса выключена', 'content-desc')
-    tap('Сбросить фильтры канала', scroll=True)
+    tap('Сбросить EQ', scroll=True)
     find('Сбросить эквалайзер?')
     tap('Отмена')
     scroll_to('Полоса выключена', 'content-desc', down=False)
-    tap('Сбросить фильтры канала', scroll=True)
+    tap('Сбросить EQ', scroll=True)
     tap('Сбросить')
     scroll_to('Тип: PEQ ▾', down=False)
     scroll_to('Полоса включена', 'content-desc', down=False)
@@ -519,7 +531,7 @@ def run(directory):
     except AssertionError:
         tap('ФВЧ · Срез выключен', 'content-desc')
         find('Изменения применены')
-    tap('Сбросить фильтры канала', scroll=True)
+    tap('Сбросить EQ', scroll=True)
     tap('Сбросить')
     find('Изменения применены')
     scroll_to('ФВЧ · Срез включён', 'content-desc', down=False)
@@ -598,7 +610,7 @@ def run(directory):
         gain=find('Усиление, дБ')
         assert initial_graph[2] <= rectangle(gain)[0], (initial_graph,rectangle(gain))
         find('Уровень сигнала')
-        for label in ('Задержка, мс', 'Полярность +', 'Кроссовер', 'Добротность Q', 'Сбросить фильтры канала'):
+        for label in ('Задержка, мс', 'Полярность +', 'Кроссовер', 'Добротность Q', 'Сбросить EQ'):
             scroll_to(label)
         assert rectangle(find('Амплитудно-частотная характеристика','content-desc'))==initial_graph
         scroll_to('Полоса 15 из 15', 'content-desc', down=False)

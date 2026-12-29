@@ -1,5 +1,6 @@
 """Offline app launch and core UI navigation on older Android versions."""
 import importlib.util
+import os
 import sys
 import struct
 import time
@@ -27,12 +28,16 @@ def rotate_display(rotation, expected_size):
     raise AssertionError(f'Expected display size {expected_size} after rotation {rotation}')
 
 
-def check_master_rotation(model, expected):
+def check_master_rotation(model, expected, directory=None, theme=None):
     check_master(model, expected)
+    if directory:
+        smoke.screenshot(directory, f'{model}-{theme}-portrait')
     auto = smoke.adb('shell', 'settings', 'get', 'system', 'accelerometer_rotation').strip()
     try:
         rotate_display(1, (1728, 864))
         check_master(model, expected)
+        if directory:
+            smoke.screenshot(directory, f'{model}-{theme}-landscape')
     finally:
         try:
             rotate_display(0, (864, 1728))
@@ -40,10 +45,49 @@ def check_master_rotation(model, expected):
             if auto == b'1':
                 smoke.adb('shell', 'wm', 'user-rotation', 'free')
     check_master(model, expected)
+    if directory:
+        smoke.screenshot(directory, f'{model}-{theme}-return')
     print(model, 'master retained through landscape and portrait:', expected, flush=True)
 
 
-def check_remote(model, rotate=False):
+def sample_frames(directory, theme):
+    # Same emulator, demo, screen and master; record measurements, not pass/fail
+    # thresholds. No instrumentation or shell access to private app files.
+    package = 'local.kontur.remote'
+    smoke.adb('shell', 'dumpsys', 'gfxinfo', package, 'reset')
+    (directory/f'{theme}-memory-before.txt').write_bytes(smoke.adb('shell','dumpsys','meminfo',package))
+    time.sleep(30)
+    (directory/f'{theme}-memory-after.txt').write_bytes(smoke.adb('shell','dumpsys','meminfo',package))
+    (directory/f'{theme}-frames.txt').write_bytes(smoke.adb('shell','dumpsys','gfxinfo',package,'framestats'))
+
+
+def check_appearances(model, expected, directory):
+    for theme, label in [('light','Светлое'),('dark','Тёмное'),('season',None)]:
+        smoke.tap('Назад','content-desc')
+        smoke.tools_menu()
+        smoke.tap('Оформление')
+        smoke.find('Светлое')
+        if label is None:
+            options = [n.get('text') for n in smoke.hierarchy().iter('node')
+                       if n.get('text','').startswith('Сезонная')]
+            if len(options) != 1:
+                raise AssertionError(('Seasonal option',options))
+            label = options[0]
+        smoke.tap(label)
+        smoke.find('Демо-режим')
+        smoke.tap('Пульт',scroll=True)
+        check_master_rotation(model,expected,directory,theme)
+        if model == 'A8' and theme != 'light':
+            sample_frames(directory,theme)
+        if theme == 'season':
+            smoke.adb('shell','input','keyevent','KEYCODE_HOME')
+            time.sleep(1)
+            smoke.adb('shell','am','start','-W','--activity-single-top','-n','local.kontur.remote/.MainActivity')
+            check_master(model,expected)
+            smoke.screenshot(directory,model+'-season-resumed')
+
+
+def check_remote(model, rotate=False, themes=None):
     check_master(model, '+0.00 дБ')
     smoke.tap('Глобальный Mute', 'content-desc')
     smoke.find('Снять глобальный Mute', 'content-desc')
@@ -54,6 +98,8 @@ def check_remote(model, rotate=False):
         smoke.tap(f'{action} · Общая громкость', 'content-desc')
         if rotate and action == 'Убавить':
             check_master_rotation(model, expected)
+        if themes and action == 'Убавить':
+            check_appearances(model, expected, themes)
         # Reopen to check the retained master offset, not the slider preview.
         smoke.tap('Назад', 'content-desc')
         smoke.tap('Пульт', scroll=True)
@@ -61,11 +107,54 @@ def check_remote(model, rotate=False):
         smoke.find('Глобальный Mute', 'content-desc')
 
 
+def calendar_screens(directory):
+    # Only the disposable API 35 emulator, after functional tests have finished.
+    # No test-only date override or extra season picker is shipped in the APK.
+    import datetime
+    if smoke.adb('shell','getprop','ro.kernel.qemu').strip()!=b'1':
+        raise RuntimeError('Disposable emulator required')
+    def millis(month):
+        dt=datetime.datetime(2028,month,15 if month!=12 else 28,12,tzinfo=datetime.timezone.utc)
+        return str(int(dt.timestamp()*1000))
+    old=smoke.adb('shell','settings','get','global','auto_time').strip().decode()
+    before=int(smoke.adb('shell','date','+%s'))
+    oldscale=smoke.adb('shell','settings','get','global','animator_duration_scale').strip().decode()
+    try:
+        smoke.adb('shell','settings','put','global','auto_time','0')
+        for month,season in [(2,'Зима'),(4,'Весна'),(7,'Лето'),(10,'Осень'),(12,'Новый год')]:
+            smoke.adb('shell','cmd','alarm','set-time',millis(month),check=False)
+            if abs(int(smoke.adb('shell','date','+%s'))-int(millis(month))//1000)>60:
+                print('Calendar screenshots unavailable: emulator clock is read-only',flush=True)
+                return
+            smoke.tools_menu()
+            smoke.tap('Оформление')
+            entry=smoke.find('Сезонная · '+season)
+            if entry.get('checked')!='true':
+                raise AssertionError('Seasonal preference lost')
+            smoke.tap('Закрыть')
+            time.sleep(.5)
+            smoke.screenshot(directory,'season-'+str(month))
+        smoke.adb('shell','settings','put','global','animator_duration_scale','0')
+        smoke.tools_menu()
+        smoke.adb('shell','input','keyevent','KEYCODE_BACK')
+        time.sleep(.6)
+        smoke.screenshot(directory,'static-holiday')
+    finally:
+        smoke.adb('shell','cmd','alarm','set-time',str(before*1000),check=False)
+        for key,value in [('auto_time',old),('animator_duration_scale',oldscale)]:
+            if value=='null':
+                smoke.adb('shell','settings','delete','global',key)
+            else:
+                smoke.adb('shell','settings','put','global',key,value)
+
+
 def run(directory, landscape=False):
     smoke.adb('shell','am','force-stop','local.kontur.remote')
     smoke.adb('shell','wm','size','600x1024' if landscape else '864x1728')
     smoke.adb('shell','wm','density','160' if landscape else '384')
-    api33_phone = not landscape and smoke.adb('shell', 'getprop', 'ro.build.version.sdk').strip() == b'33'
+    api = smoke.adb('shell', 'getprop', 'ro.build.version.sdk').strip()
+    api33_phone = not landscape and api == b'33'
+    rc35 = os.environ.get('RC180') == '1' and api == b'35'
     if landscape:
         rotate_display(1, (1024, 600))
     smoke.adb('shell','wm','dismiss-keyguard',check=False)
@@ -87,7 +176,8 @@ def run(directory, landscape=False):
         smoke.tap('Пульт',scroll=True)
         smoke.find('Общая громкость','content-desc')
         smoke.find('Выходы сабвуфера','content-desc')
-        check_remote(model, rotate=api33_phone and model == 'A8')
+        themes = directory if rc35 and not landscape and model in ('A8','PA8') else None
+        check_remote(model, rotate=api33_phone and model == 'A8', themes=themes)
         smoke.screenshot(directory,f'{model}-remote')
         smoke.tap('Назад','content-desc')
         smoke.tap('Настроить каналы  ›',scroll=True)
@@ -101,16 +191,24 @@ def run(directory, landscape=False):
         smoke.tap('Микшер')
         smoke.find('Вход 1 · регулятор уровня маршрута','content-desc')
         smoke.screenshot(directory,f'{model}-mixer')
-        if api33_phone:
+        if api33_phone or rc35 and model == 'PA8':
             smoke.check_mixer_input()
             print(model, 'mixer drag, partial input and confirmation passed', flush=True)
         smoke.tap('Назад','content-desc')
+        if rc35 and model == 'A8':
+            smoke.tap('Компрессор',scroll=True)
+            smoke.find('Кривая компрессии: вход и выход','content-desc')
+            smoke.scroll_to('Порог, dBu')
+            smoke.screenshot(directory, model+'-compressor')
+            smoke.tap('Назад','content-desc')
         smoke.tap('Назад','content-desc')
         smoke.tap('Выйти из демо',scroll=True)
         if model in ('PA6', 'PA8'):
             smoke.find('Закрыть без сохранения изменений?')
             smoke.tap('Да')
         smoke.find('Попробовать демо · без процессора')
+    if rc35 and landscape:
+        calendar_screens(directory)
     print('Four offline demos: global Mute and master ±1 dB passed on Android '+smoke.adb('shell','getprop','ro.build.version.release').decode().strip())
 
 

@@ -27,8 +27,9 @@ actual_api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
 echo "Emulator: $image, API $actual_api"
 test "$actual_api" = "$ANDROID_API"
 sha256sum -c "$RUNNER_TEMP/candidate.sha256"
+candidate="${CANDIDATE_APK:-app/build/outputs/apk/debug/app-debug.apk}"
 if [ "${PRESET_MENU_ONLY:-0}" = 1 ]; then
-  timeout 120 adb install --no-streaming app/build/outputs/apk/debug/app-debug.apk
+  timeout 120 adb install --no-streaming "$candidate"
   if [ "${TEST_LINKS:-0}" = 1 ]; then
     python3 -u tests/android-link.py
   else
@@ -40,7 +41,7 @@ if [ "$ANDROID_API" = 35 ]; then
   timeout 120 adb install --no-streaming previous/app/build/outputs/apk/debug/app-debug.apk
   python3 tests/android-upgrade.py seed
 fi
-timeout 120 adb install -r --no-streaming app/build/outputs/apk/debug/app-debug.apk
+timeout 120 adb install -r --no-streaming "$candidate"
 if [ "$ANDROID_API" = 35 ]; then
   python3 tests/android-upgrade.py verify
 fi

@@ -6,6 +6,13 @@ import java.util.Locale;
 final class MeterPresentation {
  static final long MISSING=Long.MIN_VALUE,SILENT=Long.MIN_VALUE+1,BELOW=Long.MIN_VALUE+2;
  private MeterPresentation(){}
+ // Visual approximation of KADSP's continuous gradient, not a hardware clip flag.
+ static final int SEGMENTS=24,BLUE=0xff0875d8,YELLOW=0xffe4bf64,RED=0xffe06c73;
+ static int segments(double db){
+  if(!Double.isFinite(db)||db<=-40)return 0;
+  return Math.min(SEGMENTS,(int)Math.ceil((db+40)/2.5));
+ }
+ static int color(int index){return index<16?BLUE:index<22?YELLOW:RED;}
  static long key(double db,boolean floor){
   if(db==Double.NEGATIVE_INFINITY)return floor?BELOW:SILENT;
   if(!Double.isFinite(db))return MISSING;

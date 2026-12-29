@@ -22,7 +22,7 @@ import android.view.Gravity;
 import android.view.View;
 import static local.kontur.remote.FriendlyUi.*;
 
-public class MainActivity extends Activity {
+public class MainActivity extends Activity implements FriendlyUi.PaletteOwner {
  private static final int SAVE=41, ORIGINAL=42, COMPARE=43, OPEN_BIN=46, SAVE_LOG=47, SAVE_KAPA=48, OPEN_PRESET=49, SAVE_PRESET_BACKUP=50, OPEN_KAPA_BATCH=51;
  private static final int SAVE_FULL_LOG=52;
  private static final int SAVE_RULES=53, LOAD_RULES=54;
@@ -208,9 +208,9 @@ public class MainActivity extends Activity {
 
  @Override protected void attachBaseContext(Context base){
   int mode=base.getSharedPreferences(APPEARANCE,MODE_PRIVATE).getInt(THEME_MODE,0);
-  if(mode==0){super.attachBaseContext(base);return;}
+
   Configuration config=new Configuration(base.getResources().getConfiguration());
-  config.uiMode=(config.uiMode&~Configuration.UI_MODE_NIGHT_MASK)|(mode==2?Configuration.UI_MODE_NIGHT_YES:Configuration.UI_MODE_NIGHT_NO);
+  config.uiMode=(config.uiMode&~Configuration.UI_MODE_NIGHT_MASK)|(mode==1?Configuration.UI_MODE_NIGHT_NO:Configuration.UI_MODE_NIGHT_YES);
   super.attachBaseContext(base.createConfigurationContext(config));
  }
 
@@ -246,15 +246,15 @@ public class MainActivity extends Activity {
   writesBlocked=getPreferences(MODE_PRIVATE).getBoolean(WRITE_BLOCKED,false);
   String interruptedWrite=getPreferences(MODE_PRIVATE).getString(PENDING_WRITE,"");
   if(state!=null)rulesTarget=state.getString("rulesTarget");
-  colors=FriendlyUi.colors(this);
+  colors=selectedPalette();
   deviceWorker.setRemoveOnCancelPolicy(true);
   if(state!=null){paExport=state.getByteArray("paExport");logToSave=state.getString("logToSave");kapaToSave=state.getByteArray("kapaToSave");restoreSlot=state.getInt("restoreSlot",-1);backupToSave=state.getString("backupToSave");demoFileToSave=state.getBoolean("demoFileToSave");}
   LinearLayout root=FriendlyUi.column(this);
   root.setPadding(dp(20),dp(14),dp(20),dp(20));
-  root.setBackgroundColor(colors.paper);
+  homeRoot=root;
   root.setFocusableInTouchMode(true);
   ScrollView scroll=new ScrollView(this);
-  scroll.setBackgroundColor(colors.paper);
+  homeScroll=scroll;
   scroll.setFillViewport(true);
   // Reserve the system bars in the scrolling viewport, not at the end of
   // the scrolling content. Otherwise a partly visible home button can sit
@@ -262,21 +262,30 @@ public class MainActivity extends Activity {
   scroll.setClipToPadding(true);
   scroll.addView(root);
   scroll.setOnApplyWindowInsetsListener((view,insets)->{
+   insetDecor(view,insets);
    view.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),
     insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());
    return insets;
   });
-  setContentView(scroll);
+  homeFrame=new FrameLayout(this);
+  homeFrame.addView(scroll);
+  setContentView(homeFrame);
+  applyBars(getWindow());
   scroll.requestApplyInsets();
 
   LinearLayout header=new LinearLayout(this);
   header.setGravity(Gravity.CENTER_VERTICAL);
-  TextView brand=homeLabel("Kontur Remote",24,colors.ink);
-  header.addView(brand,new LinearLayout.LayoutParams(0,-2,1));
+  brand=homeLabel("Kontur Remote",24,colors.ink);
+  brand.setSingleLine(true);
+  if(android.os.Build.VERSION.SDK_INT>=26)brand.setAutoSizeTextTypeUniformWithConfiguration(14,24,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+  LinearLayout brandSpace=new LinearLayout(this);
+  brandSpace.addView(brand,new LinearLayout.LayoutParams(-2,-2));
+  header.addView(brandSpace,new LinearLayout.LayoutParams(0,-2,1));
   Button options=homeButton("Ещё",false);
   options.setContentDescription("Ещё: оформление, файлы и диагностика");
   header.addView(options,new LinearLayout.LayoutParams(-2,dp(48)));
   root.addView(header);
+  setHomeBackground();
 
   homeColumns=FriendlyUi.column(this);
   homeColumns.setGravity(android.view.Gravity.TOP);
@@ -666,13 +675,99 @@ public class MainActivity extends Activity {
   if(homeColumns!=null)layoutHomeColumns();
  }
 
+ private LinearLayout homeRoot;
+ private ScrollView homeScroll;
+ private FrameLayout homeFrame;
+ private TextView brand;
+ private SeasonDecor homeDecor;
+ private final java.util.Set<SeasonDecor> decorations=java.util.Collections.newSetFromMap(new java.util.WeakHashMap<SeasonDecor,Boolean>());
+
+ @Override public FriendlyUi.Colors activePalette(){return colors!=null?colors:selectedPalette();}
+ private FriendlyUi.Colors selectedPalette(){
+  int mode=getSharedPreferences(APPEARANCE,MODE_PRIVATE).getInt(THEME_MODE,0);
+  return FriendlyUi.palette(mode,SeasonCalendar.current());
+ }
+ private void applyBars(android.view.Window window){
+  if(window==null)return;
+  boolean light=!colors.dark;
+  int sdk=android.os.Build.VERSION.SDK_INT;
+  window.setStatusBarColor(colors.paper);
+  window.setNavigationBarColor(light&&sdk<26?0xff10243b:colors.paper);
+  View decor=window.getDecorView();
+  if(sdk>=30&&window.getInsetsController()!=null){
+   int mask=android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|
+    android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+   window.getInsetsController().setSystemBarsAppearance(light?mask:0,mask);
+  }else{
+   int mask=View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+   if(sdk>=26)mask|=View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+   decor.setSystemUiVisibility((decor.getSystemUiVisibility()&~mask)|(light?mask:0));
+  }
+ }
+ private SeasonDecor addDecor(FrameLayout frame){
+  frame.setBackgroundColor(colors.paper);
+  if(colors.season<0)return null;
+  SeasonDecor layer=new SeasonDecor(this,colors.season);
+  frame.addView(layer,0,new FrameLayout.LayoutParams(-1,-1));
+  decorations.add(layer);layer.setRunning(foreground);
+  return layer;
+ }
+ private void insetDecor(View content,android.view.WindowInsets insets){
+  if(!(content.getParent() instanceof FrameLayout))return;
+  View child=((FrameLayout)content.getParent()).getChildAt(0);
+  if(!(child instanceof SeasonDecor))return;
+  FrameLayout.LayoutParams params=(FrameLayout.LayoutParams)child.getLayoutParams();
+  params.setMargins(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),
+    insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());
+  child.setLayoutParams(params);
+ }
+ private void setHomeBackground(){
+  if(homeDecor!=null){homeDecor.setRunning(false);decorations.remove(homeDecor);homeFrame.removeView(homeDecor);}
+  homeDecor=addDecor(homeFrame);
+  brand.setCompoundDrawablePadding(dp(5));
+  brand.setCompoundDrawables(null,null,colors.season==4?SeasonDecor.hat(this):null,null);
+  brand.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+
+  homeScroll.requestApplyInsets();
+ }
+ private void recolorHome(View view,FriendlyUi.Colors old){
+  if(view instanceof FriendlyUi.StyledButton){
+   FriendlyUi.StyledButton b=(FriendlyUi.StyledButton)view;
+   FriendlyUi.styleButton(b,b.primary);
+  }else if(view instanceof TextView){
+   TextView t=(TextView)view;
+   int color=t.getCurrentTextColor();
+   t.setTextColor(color==old.muted?colors.muted:color==old.accent?colors.accent:colors.ink);
+  }else if(view instanceof android.view.ViewGroup){
+   android.view.ViewGroup group=(android.view.ViewGroup)view;
+   for(int i=0;i<group.getChildCount();i++)recolorHome(group.getChildAt(i),old);
+  }
+ }
+ // Appearance changes only touch the home views. An existing editor keeps its
+ // palette, scroll, pending text and session until it is dismissed.
+ private void applyHomeAppearance(){
+  if(homeFrame==null||homeColumns==null||closing)return;
+  FriendlyUi.Colors next=selectedPalette();
+  if(next==colors)return;
+  FriendlyUi.Colors old=colors;colors=next;
+  setHomeBackground();
+  recolorHome(homeRoot,old);
+  homeColumns.getChildAt(0).setBackground(FriendlyUi.gradient(this,colors.tint,colors.surface,12,colors.line));
+  homeActions.setBackground(FriendlyUi.gradient(this,colors.surface,colors.cardEnd,12,colors.line));
+  applyBars(getWindow());
+ }
+ @Override public void onWindowFocusChanged(boolean focused){
+  super.onWindowFocusChanged(focused);
+  if(focused&&foreground)applyHomeAppearance();
+ }
+
  private void showAppearance(){
   SharedPreferences prefs=getSharedPreferences(APPEARANCE,MODE_PRIVATE);
   int mode=prefs.getInt(THEME_MODE,0);
   new android.app.AlertDialog.Builder(this).setTitle("Оформление")
-   .setSingleChoiceItems(new String[]{"Как в системе","Светлое","Тёмное"},mode,(dialog,selected)->{
+   .setSingleChoiceItems(new String[]{SeasonCalendar.label(SeasonCalendar.current()),"Светлое","Тёмное"},mode,(dialog,selected)->{
     dialog.dismiss();
-    if(selected!=mode){prefs.edit().putInt(THEME_MODE,selected).apply();recreate();}
+    if(selected!=mode){prefs.edit().putInt(THEME_MODE,selected).apply();applyHomeAppearance();}
    }).setNegativeButton("Закрыть",null).show();
  }
 
@@ -899,12 +994,14 @@ public class MainActivity extends Activity {
  private android.app.Dialog fullScreen(LinearLayout layout){
   android.app.Dialog screen=new android.app.Dialog(this,colors.dark?android.R.style.Theme_Material_NoActionBar:android.R.style.Theme_Material_Light_NoActionBar);
   layout.setOrientation(LinearLayout.VERTICAL);
-  layout.setBackgroundColor(colors.paper);
+  layout.setBackgroundColor(colors.backdrop());
   layout.setOnApplyWindowInsetsListener((view,insets)->{
+   insetDecor(view,insets);
    view.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());
    return insets;
   });
-  screen.setContentView(layout);
+  FrameLayout frame=new FrameLayout(this);
+  addDecor(frame);frame.addView(layout);screen.setContentView(frame);
   return screen;
  }
 
@@ -912,11 +1009,7 @@ public class MainActivity extends Activity {
   screen.show();
   if(screen.getWindow()!=null){
    screen.getWindow().setLayout(-1,-1);
-   screen.getWindow().setStatusBarColor(colors.paper);
-   screen.getWindow().setNavigationBarColor(colors.dark?colors.paper:0xff10243b);
-   View decor=screen.getWindow().getDecorView();
-   int flags=decor.getSystemUiVisibility();
-   decor.setSystemUiVisibility(colors.dark?flags&~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR:flags|View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+   applyBars(screen.getWindow());
   }
  }
 
@@ -2991,10 +3084,12 @@ public class MainActivity extends Activity {
  private void toast(String message){Toast.makeText(this,message,Toast.LENGTH_SHORT).show();}
  @Override protected void onStart(){
   super.onStart();foreground=true;
+  for(SeasonDecor layer:decorations)layer.setRunning(true);
   if(monitor!=null&&!channelWrite)monitor.resume();
  }
  @Override protected void onStop(){
   foreground=false;
+  for(SeasonDecor layer:decorations)layer.setRunning(false);
   if(pa!=null)pa.release();
   if(monitor!=null)monitor.pause();
   ExchangeTrace trace=exchangeTrace;if(trace!=null)deviceWorker.execute(trace::flushLog);
