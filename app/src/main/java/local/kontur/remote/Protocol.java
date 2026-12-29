@@ -156,10 +156,15 @@ public final class Protocol {
   return info;
  }
  private static int blockNumber(byte[] b){return (b[4]&255)|((b[5]&255)<<8);}
+ static final class ProtectedPresetHint extends IOException {
+  ProtectedPresetHint(long actual,int expected){
+   super("Похоже, пресет зашифрован и защищён паролем. В Kontur Remote доступна только информация. Откройте пресет в KADSP. Размер ответа "+actual+" байт вместо "+expected+".");
+  }
+ }
  // Sizes observed on the KADSP simulator are a hint, never a compatibility decision.
  static IOException settingsSizeError(long actual,int expected,String fallback){
   if((expected==SIZE&&actual==15117)||(expected==15031&&actual==15163)||(expected==17123&&actual==17265))
-   return new IOException("Настройки недоступны. Возможно, пресет защищён паролем. Проверьте его в KADSP. Устройство объявило "+actual+" байт вместо "+expected);
+   return new ProtectedPresetHint(actual,expected);
   return new IOException(fallback);
  }
  private static int packetSize(int block){return 6+Math.min(BLOCK,SIZE-block*BLOCK);}

@@ -997,7 +997,7 @@ public class MainActivity extends Activity {
     runOnUiThread(()->{
      if(closing||session!=pa)return;
      session.close();pa=null;setPresetControls(false);allowSessionChoice();refreshHome();
-     status.setText(reason+" Не удалось обновить настройки. Подключитесь снова.");
+     status.setText(failure instanceof Protocol.ProtectedPresetHint?failure.getMessage():reason+" Не удалось обновить настройки. Подключитесь снова.");
     });
    }
   });
@@ -1772,7 +1772,7 @@ public class MainActivity extends Activity {
    state.putString(C8_RECONNECT_CHECK,reconnectKey(interrupted.serial,interrupted.firmware,interrupted.expected));
   }else state.remove(C8_RECONNECT_CHECK);
   state.apply();
-  String message=recoverable?"Последняя команда не отправлена. Подключись снова, чтобы обновить настройки и восстановить управление."
+  String message=error instanceof Protocol.ProtectedPresetHint?error.getMessage():recoverable?"Последняя команда не отправлена. Подключись снова, чтобы обновить настройки и восстановить управление."
    :"Запись в этом сеансе остановлена. Подключись снова, чтобы считать текущее состояние процессора.";
   status.setText(message);
   new android.app.AlertDialog.Builder(this).setTitle("Операция остановлена")
@@ -2739,6 +2739,7 @@ public class MainActivity extends Activity {
  }
 
  private String connectionFailureText(Exception error,String compatibilityNotice){
+  if(error instanceof Protocol.ProtectedPresetHint)return error.getMessage();
   boolean mobile=false,vpn=false;
   if(compatibilityNotice==null){
    try{

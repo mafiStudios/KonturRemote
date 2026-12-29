@@ -9,6 +9,10 @@ public final class PresetArchiveTest {
  public static void main(String[] args)throws Exception{
   byte[] bin=SnapshotTest.capturedSnapshot(Path.of(args[0]));
   byte[] asw=Arrays.copyOfRange(bin,2,bin.length);
+  for(int size:new int[]{15115,15161,17263}){
+   try{read(new byte[size]);throw new AssertionError("Unexpected import "+size);}
+   catch(IOException expected){require(expected.getMessage().contains("зашифрован"),"Missing ASW information");}
+  }
   testResponse(bin);
   testEditing(bin);
   require(Arrays.equals(read(bin)[0],bin),"BIN");
