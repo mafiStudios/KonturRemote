@@ -21,7 +21,7 @@ final class PaChannelPanel {
     private final Protocol.Connect link;
     interface Export { void save(byte[] asw,int slot); }
     private final Export export;
-    Runnable exportFolder,exportBackups;
+    Runnable exportFolder,exportBackups,exportKapa;
     private final Runnable openAsw;
     private final Executor worker;
     private final boolean bench;
@@ -53,10 +53,10 @@ final class PaChannelPanel {
     String label(){return state.model+" · "+(demo()?"Демо":bench?"Имитатор":uncertain?"Подключитесь снова":direct?"Управление DSP":"Только чтение · карта не подтверждена");}
     void menu(){
         if(busy||!writable())return;
-        String[] items={"Выбрать пресет",direct?"Сохранить на телефон":"Сохранить пресет","Источники","Сохранить ячейку в ASW","Все ячейки в папку ASW"};
+        String[] items={"Выбрать пресет",direct?"Сохранить на телефон":"Сохранить пресет","Источники","Сохранить ячейку в ASW","Все ячейки в папку ASW","Один файл KAPA"};
         popup=new AlertDialog.Builder(context).setTitle(label()).setItems(
             items,(dialog,n)->{
-                if(n<2)slots(n==1);else if(n==2)inputSelection();else if(n==3)chooseExportSlot();else exportFolder.run();
+                if(n<2)slots(n==1);else if(n==2)inputSelection();else if(n==3)chooseExportSlot();else if(n==4)exportFolder.run();else exportKapa.run();
             }).setNegativeButton("Отмена",null).show();
     }
     PaChannelPanel(android.app.Activity context, PaProtocol.State state, PaDemoDevice demo, Runnable update,

@@ -961,6 +961,7 @@ public class MainActivity extends Activity {
   PaChannelPanel session=pa;
   session.slotChanged=(current,lostAck)->refreshPaSession(session,paScreen,current,lostAck);
   session.exportFolder=this::chooseAswFolder;
+  session.exportKapa=this::exportKapa;
   session.exportBackups=this::showPresetBackups;
   refreshPa();
  }
@@ -1864,10 +1865,22 @@ public class MainActivity extends Activity {
   byte[] before=settings;
   String[] names=presetNames;
   boolean c8=c8Connected;
+  String[] menuRows=new String[slots.length+1];
+  menuRows[0]="Экспорт";
+  System.arraycopy(slots,0,menuRows,1,slots.length);
   android.app.AlertDialog.Builder list=new android.app.AlertDialog.Builder(this)
    .setTitle(demo!=null?"Пресеты · Демо":c8?"Пресеты C8":"Пресеты процессора")
-   .setItems(slots,(dialog,index)->{
+   .setItems(menuRows,(dialog,row)->{
     if(owner!=viewTarget()||before!=settings||names!=presetNames)return;
+    if(row==0){
+     new android.app.AlertDialog.Builder(this).setTitle("Экспорт всех ячеек")
+      .setItems(new String[]{"Один файл KAPA","Отдельные ASW в папку"},(d,i)->{
+       if(owner!=viewTarget()||before!=settings||names!=presetNames)return;
+       if(i==0)exportKapa();else chooseAswFolder();
+      }).setNegativeButton("Отмена",null).show();
+     return;
+    }
+    int index=row-1;
     int slot=index+1;
     boolean available=slot>=2&&slot!=active;
     PresetDialogs menu=new PresetDialogs(this,slot);
@@ -1879,11 +1892,7 @@ public class MainActivity extends Activity {
      available?()->menu.edit(names[index],true,demo!=null,null,rename):c8?null:()->showPresetRename(slot),
      slot==active?this::saveCurrentAsw:null,slot==active&&!c8?()->pickPresetFile(0):null,this::showPresetBackups);
    });
-  if(c8)list.setNeutralButton("Все ячейки в папку ASW",(d,w)->chooseAswFolder());
-  else list.setNeutralButton("Экспорт",(dialog,which)->new android.app.AlertDialog.Builder(this)
-    .setTitle("Экспорт всех ячеек").setItems(new String[]{"Один файл KAPA","Отдельные ASW в папку"},
-     (d,i)->{if(i==0)exportPresets();else chooseAswFolder();}).setNegativeButton("Отмена",null).show())
-   .setPositiveButton("Импорт KAPA",(dialog,which)->pickArchive());
+  if(!c8)list.setPositiveButton("Импорт KAPA",(dialog,which)->pickArchive());
   list.setNegativeButton("Закрыть",null).show();
  }
 
@@ -2201,9 +2210,29 @@ public class MainActivity extends Activity {
   if(owner==null||owner!=(pa!=null?pa:viewTarget())){
    toast("Сеанс изменился. Выбери папку повторно.");return;
   }
+  collectSlots(folder);
+ }
+
+ private void exportKapa(){
+  if(pa==null&&!c8Connected){exportPresets();return;}
+  collectSlots(null);
+ }
+
+ private void saveCollected(android.net.Uri folder,String model,byte[][] files){
+  if(folder!=null){writeAswFiles(folder,model,files);return;}
+  try{
+   kapaToSave=PresetArchive.encodeAsw(model,files);
+   createFile("application/octet-stream",model+"-presets.kapa",SAVE_KAPA);
+  }catch(IOException|RuntimeException error){
+   kapaToSave=null;toast("Не удалось сохранить KAPA. "+error.getMessage());
+  }
+ }
+
+ private void collectSlots(android.net.Uri folder){
   if(pa!=null){
+   PaChannelPanel source=pa;
    String model=pa.state.outputs==12?"PA8":"PA6";
-   pa.exportAll(files->writeAswFiles(folder,model,files));
+   source.exportAll(files->{if(!closing&&!disconnecting&&pa==source)saveCollected(folder,model,files);});
    return;
   }
   DeviceTarget target=viewTarget();
@@ -2220,7 +2249,7 @@ public class MainActivity extends Activity {
     runOnUiThread(()->{
      if(closing||disconnecting||target!=viewTarget())return;
      setPresetControls(true);status.setText("Ячейки прочитаны");
-     writeAswFiles(folder,c8?"C8":"A8",files);
+     saveCollected(folder,c8?"C8":"A8",files);
     });
    }catch(IOException|RuntimeException error){
     runOnUiThread(()->{
@@ -2809,7 +2838,7 @@ public class MainActivity extends Activity {
    byte[] archive=kapaToSave;kapaToSave=null;
    if(uri!=null&&archive!=null)saveBytes(uri,archive,()->toast("Экспортировано 10 пресетов"));
    else status.setText("Сохранение KAPA отменено");
-   setPresetControls(settings!=null);allowSessionChoice();
+   if(pa!=null)refreshPa();else {setPresetControls(settings!=null);allowSessionChoice();}
    return;
   }
   if(request==SAVE_LOG){

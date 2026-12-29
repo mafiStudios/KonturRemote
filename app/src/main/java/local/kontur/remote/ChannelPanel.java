@@ -890,8 +890,8 @@ final class ChannelPanel extends LinearLayout {
    name.setEllipsize(android.text.TextUtils.TruncateAt.END);
    top.addView(name,new LayoutParams(0,-2,1));
    if(editable()){
-    name.setOnClickListener(v->rename(c));
-    badge.setOnClickListener(v->rename(c));
+    name.setOnClickListener(v->channelActions(c));
+    badge.setOnClickListener(v->channelActions(c));
    }
    MuteButton mute=new MuteButton(getContext(),activeColors(),wide);mutes[c]=mute;
    mute.setOnClickListener(v->{
@@ -1071,7 +1071,7 @@ final class ChannelPanel extends LinearLayout {
    TextView label=channelNames[c];
    String newName=displayName(c);
    if(!newName.contentEquals(label.getText()))label.setText(newName);
-   label.setContentDescription(editable()?"Переименовать "+channelLabel(c)+", "+name(c):name(c));
+   label.setContentDescription(editable()?"Действия · "+channelLabel(c)+", "+name(c):name(c));
    mutes[c].bind(channelLabel(c),channels[c].isMuted(),editable()||canTestMute(c));
   }
   if(digitalSource!=null){
@@ -1090,6 +1090,61 @@ final class ChannelPanel extends LinearLayout {
      d.dismiss();if(which==source)return;
      byte[] before=snapshot;write((conn,log)->Protocol.setVerifiedDigitalInput(conn,before,which==1,log),changes->changes.digitalInput(which==1));
     }).setNegativeButton("Отмена",null).show();
+ }
+
+ // The clipboard belongs to this panel and this exact settings revision.
+ private byte[] copiedRevision;
+ private int copiedChannel=-1;
+
+ private boolean sameChannelView(byte[] before){
+  return isAttachedToWindow()&&page==Page.CHANNELS&&editable()&&!busy&&snapshot==before;
+ }
+
+ private void channelActions(int target){
+  byte[] before=snapshot;
+  if(!sameChannelView(before))return;
+  int source=copiedRevision==before?copiedChannel:-1;
+  boolean paste=source>=0&&source!=target&&(source<inputCount)==(target<inputCount);
+  String[] choices=paste?new String[]{"Переименовать","Копировать настройки",
+    "Вставить из «"+channelLabel(source)+" · "+name(source)+"»"}:
+    new String[]{"Переименовать","Копировать настройки"};
+  new AlertDialog.Builder(getContext()).setTitle(channelLabel(target)+" · "+name(target))
+   .setItems(choices,(dialog,which)->{
+    if(!sameChannelView(before))return;
+    if(which==0){rename(target);return;}
+    if(which==1){
+     copiedRevision=before;copiedChannel=target;
+     android.widget.Toast.makeText(getContext(),channelLabel(target)+" скопирован. Нажми на название другого "+
+       (target<inputCount?"входа":"выхода")+".",android.widget.Toast.LENGTH_LONG).show();
+     return;
+    }
+    confirmCopy(before,source,target);
+   }).setNegativeButton("Отмена",null).show();
+ }
+
+ private void confirmCopy(byte[] before,int source,int target){
+  try{
+   ChannelCopy plan=ChannelCopy.plan(before,paState,c8,source,target);
+   AlertDialog.Builder question=new AlertDialog.Builder(getContext())
+    .setTitle(channelLabel(source)+" → "+channelLabel(target))
+    .setMessage(name(source)+" → "+name(target)+"\n\n"+plan.description()+
+     (plan.isEmpty()?"":"\n\nИзменится только выбранный канал. Отключи усилители. При обрыве часть изменений может сохраниться."))
+    .setNegativeButton(plan.isEmpty()?"Закрыть":"Отмена",null);
+   if(!plan.isEmpty())question.setPositiveButton("Вставить",(dialog,which)->{
+    if(!sameChannelView(before)||copiedRevision!=before||copiedChannel!=source){
+     android.widget.Toast.makeText(getContext(),"Настройки изменились. Скопируй канал заново.",android.widget.Toast.LENGTH_LONG).show();
+     return;
+    }
+    write(null,new FastEdit(){
+     public void prepare(Protocol.EditSet changes)throws IOException{plan.prepare(changes);}
+     public boolean resetsEq(){return true;}
+    });
+   });
+   question.show();
+  }catch(IOException|IllegalArgumentException error){
+   new AlertDialog.Builder(getContext()).setTitle("Канал не скопирован")
+    .setMessage(error.getMessage()).setPositiveButton("Закрыть",null).show();
+  }
  }
 
  private void rename(int channel){

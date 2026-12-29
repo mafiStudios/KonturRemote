@@ -40,9 +40,32 @@ def export_asw(model, label):
     print(model, 'ASW exact match', len(data), flush=True)
 
 
+def export_kapa(model):
+    import zlib
+    smoke.tap('Пресеты: сохранённые настройки звука', 'content-desc', scroll=True)
+    if model in ('A8', 'C8'):
+        smoke.tap('Экспорт')
+    smoke.tap('Один файл KAPA')
+    smoke.tap('Save', scroll=None)
+    smoke.find('Демо-режим')
+    filename = 'Kontur_Demo.kapa' if model == 'A8' else model+'-presets.kapa'
+    body = bytearray(5) + bytes([10])
+    for slot in range(1,11):
+        record = (Path(os.environ['ASW_REFERENCE']) / f'{model}-slot-{slot}.asw').read_bytes()
+        body.extend(bytes([0,slot])+(len(record)+4).to_bytes(4,'little')+record)
+    expected = zlib.crc32(body).to_bytes(4,'big') + body
+    for _ in range(20):
+        paths = smoke.adb('shell','find','/sdcard/','-name',filename,check=False).decode().splitlines()
+        if any(p.endswith('/'+filename) and smoke.adb('exec-out','cat',p,check=False)==expected for p in paths):
+            print(model, 'KAPA exact match',len(expected),flush=True)
+            return
+        time.sleep(.5)
+    raise AssertionError((model, filename, paths))
+
+
 def export_folder(model):
     smoke.tap('Пресеты: сохранённые настройки звука', 'content-desc', scroll=True)
-    if model == 'A8':
+    if model in ('A8','C8'):
         smoke.tap('Экспорт')
         smoke.tap('Отдельные ASW в папку')
     else:
@@ -82,6 +105,7 @@ def check(model):
     if {'A8','C8','PA6','PA8','Отмена'} <= {n.get('text') for n in smoke.hierarchy().iter('node')}:
         smoke.tap(model)
     if os.environ.get('ASW_BATCH'):
+        export_kapa(model)
         export_folder(model)
         smoke.tap('Выйти из демо',scroll=True)
         smoke.find('Попробовать демо · без процессора')
@@ -140,4 +164,5 @@ if __name__ == '__main__':
             check(model)
         except Exception:
             print([n.get('text') for n in smoke.hierarchy().iter('node') if n.get('text')])
+            print([(n.get('resource-id'),n.get('content-desc')) for n in smoke.hierarchy().iter('node') if n.get('clickable')=='true'])
             raise
