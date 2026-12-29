@@ -323,6 +323,22 @@ public class PaAdaptiveTest {
    if(opens[0]!=1||sent.length!=expected||sent[33]!=0x45||sent[39]!=2||
       (received==complete.length&&sent[listOffset+1]!=0x43))throw new AssertionError("Unexpected selection retry");
   }
+  // Lengths from the KADSP slot simulator (ASW plus slot id). No protected content.
+  ByteArrayOutputStream extended=new ByteArrayOutputStream();
+  extended.write(before.identity);
+  transfer(extended,10,Arrays.copyOf(selected,model==6?15163:17265));
+  Wire unknown=new Wire(extended.toByteArray());
+  int[] attempts={0};
+  try{
+   PaProtocol.switchSlot(()->{attempts[0]++;return unknown;},before,2,()->false);
+   throw new AssertionError("Extended slot accepted as normal");
+  }catch(PaProtocol.SlotChanged changed){
+   if(changed.current!=null||!(changed.getCause() instanceof IOException)
+      ||changed.getCause() instanceof EOFException)throw new AssertionError("Unexpected slot failure",changed);
+  }
+  byte[] commands=unknown.out.toByteArray();
+  if(attempts[0]!=1||commands.length!=64||commands[33]!=0x45||commands[39]!=2)
+   throw new AssertionError("Unexpected commands after extended slot header");
   byte[] foreign=before.identity.clone();
   foreign[4]^=1;
   Wire refused=new Wire(foreign);
