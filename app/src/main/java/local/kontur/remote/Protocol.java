@@ -906,11 +906,45 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
  // Never select the destination or retry an upload after a missing reply.
  static String[] storeSlot(Connect connect,byte[] displayed,String[] names,int slot,String title,boolean renameOnly,
                            File backupDir,boolean skipBackup,Log logger,WriteCancelled cancelled)throws IOException{
+  return writeStoredSlot(connect,displayed,names,slot,title,renameOnly,null,backupDir,skipBackup,logger,cancelled);
+ }
+
+ // Raw ASW starts with the preset title. Its source slot is never the destination or the active slot.
+ private static byte[] importSnapshot(byte[] displayed,byte[] asw)throws IOException{
+  if(displayed==null||displayed.length!=SIZE||asw==null||asw.length!=SIZE-2)
+   throw new IOException("Неверный размер ASW для A8/C8");
+  byte[] imported=displayed.clone();
+  System.arraycopy(asw,0,imported,2,asw.length);
+  Snapshot.requireCompatiblePreset(displayed,imported);
+  Snapshot.requireSafePreset(imported);
+  return imported;
+ }
+
+ static String validateImport(byte[] displayed,boolean c8,byte[] asw)throws IOException{
+  Snapshot.requireWritableMap(displayed,c8);
+  byte[] imported=importSnapshot(displayed,asw);
+  Snapshot.requireWritableMap(imported,c8);
+  String title=Snapshot.name(imported,2,32);
+  try{encodeName(title);}catch(IllegalArgumentException invalid){throw new IOException(invalid.getMessage(),invalid);}
+  return title;
+ }
+
+ static String[] importSlot(Connect connect,byte[] displayed,String[] names,int slot,byte[] asw,
+                            File backupDir,boolean skipBackup,Log logger,WriteCancelled cancelled)throws IOException{
+  if(asw==null)throw new SlotNotSent(new IOException("Не выбран файл ASW"));
+  return writeStoredSlot(connect,displayed,names,slot,null,false,asw,backupDir,skipBackup,logger,cancelled);
+ }
+
+ private static String[] writeStoredSlot(Connect connect,byte[] displayed,String[] names,int slot,String title,
+                                        boolean renameOnly,byte[] asw,File backupDir,boolean skipBackup,
+                                        Log logger,WriteCancelled cancelled)throws IOException{
   WriteSession first=null;
   try{
    if(displayed==null||displayed.length!=SIZE||names==null||names.length!=PresetArchive.SLOT_COUNT||
       slot<2||slot>names.length||activeSlot(displayed)<1||activeSlot(displayed)>names.length||activeSlot(displayed)==slot)
     throw new IOException("Выберите неактивный слот 2–10");
+   byte[] imported=asw==null?null:importSnapshot(displayed,asw);
+   if(imported!=null)title=Snapshot.name(imported,2,32);
    if(title==null)throw new IOException("Введите имя пресета");
    byte[] name;
    try{name=presetNamePacket(title);}catch(IllegalArgumentException invalid){throw new IOException(invalid.getMessage(),invalid);}
@@ -925,10 +959,16 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
     byte[] original=readStoredSlot(session,slot,logger);
     if(!Snapshot.name(original,2,32).equals(names[slot-1]))throw new IOException("Имя ячейки не совпадает со списком");
     // Preserve the wire representation, including factory compressor Knee = 100.
-    wanted=(renameOnly?original:displayed).clone();
-    System.arraycopy(name,4,wanted,2,32);
+    if(imported!=null){
+     Snapshot.requireWritableMap(imported,session.c8);
+     Snapshot.requireCompatiblePreset(original,imported);
+     wanted=imported;
+    }else{
+     wanted=(renameOnly?original:displayed).clone();
+     System.arraycopy(name,4,wanted,2,32);
+    }
     if(Arrays.equals(original,wanted))return expected;
-    if(!renameOnly)Snapshot.requireSafePreset(wanted);
+    if(imported==null&&!renameOnly)Snapshot.requireSafePreset(wanted);
     if(!skipBackup){
      if(backupDir==null)throw new BackupFailure(new IOException("Папка копий недоступна"));
      backupPreset(original,"slot-"+slot+"-"+(session.c8?"C8":"A8")+"-"+session.serial,backupDir,logger);

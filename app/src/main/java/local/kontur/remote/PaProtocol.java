@@ -568,6 +568,54 @@ final class PaProtocol {
         Protocol.log(log,"Резервная копия: "+copy.getName());
     }
 
+    /** A KAPA entry is an ASW body. Its slot and identity always come from this session. */
+    static String validateImport(State before,byte[] asw)throws IOException{
+        return name(importSnapshot(before,asw),2);
+    }
+
+    static byte[] importSnapshot(State before,byte[] asw)throws IOException{
+        if(before==null||asw==null||asw.length!=before.settings.length-2)
+            throw new IOException("Размер ASW не соответствует модели PA");
+        PaEditor editor=new PaEditor(before);
+        State saved=editor.readAsw(new java.io.ByteArrayInputStream(asw));
+        try{
+            // recall intentionally ignores the title. Reject hidden bytes rather than
+            // rewriting them when committing an exact file to non-volatile memory.
+            String title=name(saved.settings,2);
+            byte[] canonical=editor.named(title);
+            for(int i=2;i<34;i++)if(canonical[i]!=saved.settings[i]||Snapshot.u(canonical,i)<32&&canonical[i]!=0)
+                throw new IOException("Некорректное имя пресета PA");
+            for(int i=0;i<14+saved.outputs;i++){
+                int tag=saved.gainTag(i);
+                if(Snapshot.value(saved.settings,tag+5)>Snapshot.encode(ControlBounds.maxGain(true)))
+                    throw new IOException("Усиление пресета PA выше допустимого");
+                if((i<8||i>=14)&&Snapshot.value(saved.settings,tag+16)>Math.round(ControlBounds.delayMax(true,i>=14)*96))
+                    throw new IOException("Задержка пресета PA вне диапазона");
+            }
+            // Simulate all changes including their encoders, without sending any.
+            // recall requires a byte-for-byte match outside the slot and title.
+            editor.recall(saved);
+            return saved.settings;
+        }catch(IllegalArgumentException invalid){
+            throw new IOException("Некорректный параметр ASW. "+(invalid.getMessage()==null?"":invalid.getMessage()),invalid);
+        }
+    }
+
+    static State importSlot(Protocol.Connect link,State before,int slot,byte[] asw,File backupDir,
+                            boolean skipBackup,Protocol.Log log,Protocol.WriteCancelled cancelled)throws IOException{
+        byte[] snapshot;
+        try{
+            if(before==null||slot<2||slot>before.names.length||slot==(before.settings[0]&255))
+                throw new IOException("Выберите неактивный слот со второго");
+            snapshot=importSnapshot(before,asw);
+        }catch(IOException rejected){
+            throw new NotSent(rejected);
+        }
+        if(cancelled==null||cancelled.requested()||Thread.currentThread().isInterrupted())
+            throw new NotSent(new IOException("Операция отменена"));
+        return storeSlotData(link,before,slot,snapshot,false,backupDir,skipBackup,log,cancelled);
+    }
+
     /** Explicit nonvolatile operation only. Normal live changes never enter this path. */
     static State storeSlot(Protocol.Connect link,State before,int slot,String title,boolean renameOnly,
                            File backupDir,boolean skipBackup,Protocol.Log log,Protocol.WriteCancelled cancelled)throws IOException{
@@ -576,7 +624,12 @@ final class PaProtocol {
             throw new IOException("Выберите неактивный слот со второго");
         if(cancelled==null||cancelled.requested()||Thread.currentThread().isInterrupted())
             throw new NotSent(new IOException("Операция отменена"));
-        byte[] named=new PaEditor(before).named(title);
+        return storeSlotData(link,before,slot,new PaEditor(before).named(title),renameOnly,
+                backupDir,skipBackup,log,cancelled);
+    }
+
+    private static State storeSlotData(Protocol.Connect link,State before,int slot,byte[] named,boolean renameOnly,
+                                       File backupDir,boolean skipBackup,Protocol.Log log,Protocol.WriteCancelled cancelled)throws IOException{
         boolean attempted=false;
         try(Socket socket=link.open()){
             socket.setTcpNoDelay(true);

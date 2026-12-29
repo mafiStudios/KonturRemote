@@ -12,6 +12,7 @@ public final class AswReference {
         Path dir = Files.createDirectories(Path.of(args[0]));
         String root = "app/src/main/assets/demo/";
         for (String model : new String[]{"A8","C8","PA6","PA8"}) {
+            byte[][] records=new byte[10][];
             for (int slot=1;slot<=10;slot++) {
                 byte[] data;
                 if (model.startsWith("PA")) {
@@ -30,7 +31,12 @@ public final class AswReference {
                 if (data.length != (model.equals("PA6") ? 15029 : model.equals("PA8") ? 17121 : 15003))
                     throw new AssertionError(model + " unexpected length " + data.length);
                 Files.write(dir.resolve(model+"-slot-"+slot+".asw"),data);
+                records[slot-1]=data.clone();
+                Arrays.fill(records[slot-1],0,32,(byte)0);
+                byte[] title=("Import"+slot).getBytes("US-ASCII");
+                System.arraycopy(title,0,records[slot-1],0,title.length);
             }
+            Files.write(dir.resolve(model+".kapa"),PresetArchive.encodeAsw(model,records));
         }
     }
 }

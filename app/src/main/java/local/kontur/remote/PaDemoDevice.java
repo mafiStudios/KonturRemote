@@ -60,6 +60,19 @@ final class PaDemoDevice {
         current=new PaProtocol.State(identity,current.settings.clone(),names.clone(),current.meters);
     }
 
+    void importSlot(int slot,byte[] asw)throws IOException{
+        if(slot<2||slot>slots.length||slot==(current.settings[0]&255))
+            throw new IOException("Выберите неактивный слот со второго");
+        byte[] data=PaProtocol.importSnapshot(current,asw);
+        data[0]=(byte)slot;
+        byte[] updated=names.clone();
+        System.arraycopy(data,2,updated,(slot-1)*32,32);
+        PaProtocol.State next=new PaProtocol.State(identity,current.settings.clone(),updated,current.meters);
+        slots[slot-1]=data;
+        System.arraycopy(updated,0,names,0,names.length);
+        current=next;
+    }
+
     void save(int slot,String title)throws IOException{
         if(slot<1||slot>10)throw new IOException("Неизвестный слот");
         byte[] data=new PaEditor(current).named(title);

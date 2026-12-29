@@ -962,6 +962,7 @@ public class MainActivity extends Activity {
   session.slotChanged=(current,lostAck)->refreshPaSession(session,paScreen,current,lostAck);
   session.exportFolder=this::chooseAswFolder;
   session.exportKapa=this::exportKapa;
+  session.importArchive=this::pickArchive;
   session.exportBackups=this::showPresetBackups;
   refreshPa();
  }
@@ -1892,7 +1893,7 @@ public class MainActivity extends Activity {
      available?()->menu.edit(names[index],true,demo!=null,null,rename):c8?null:()->showPresetRename(slot),
      slot==active?this::saveCurrentAsw:null,slot==active&&!c8?()->pickPresetFile(0):null,this::showPresetBackups);
    });
-  if(!c8)list.setPositiveButton("Импорт KAPA",(dialog,which)->pickArchive());
+  list.setPositiveButton("Импорт",(dialog,which)->pickArchive());
   list.setNegativeButton("Закрыть",null).show();
  }
 
@@ -1903,93 +1904,68 @@ public class MainActivity extends Activity {
    .setPositiveButton("Закрыть",null).show();
  }
 
+ private ArchiveSession selectingArchive;
+
  private void pickArchive(){
-  presetFileTarget=viewTarget();presetFileSnapshot=settings;
-  startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
-   .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),OPEN_KAPA_BATCH);
+  selectingArchive=new ArchiveSession();
+  try{
+   startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true).setType("*/*"),OPEN_KAPA_BATCH);
+  }catch(ActivityNotFoundException failure){selectingArchive=null;toast("Нет приложения для выбора файлов");}
  }
 
- private void confirmArchiveRestore(android.net.Uri uri){
-  if(settings==null||settingsTarget==null||presetNames==null){
-   Toast.makeText(this,"Считай настройки процессора повторно перед записью",Toast.LENGTH_LONG).show();
-   return;
+ private final class ArchiveSession {
+  final PaChannelPanel panel=pa;
+  final DeviceTarget target=viewTarget();
+  final byte[] before=settings;
+  final boolean c8=c8Connected;
+  final boolean preview=panel!=null?panel.demo():demo!=null;
+  PaProtocol.State state=panel==null?null:panel.state;
+  String[] names=panel==null?presetNames:state.names;
+
+  boolean current(){
+   if(closing||disconnecting||panel!=pa||names==null)return false;
+   if(panel!=null)return panel.state==state&&panel.writable()&&!panel.busy;
+   return target!=null&&target==viewTarget()&&before!=null&&before==settings&&names==presetNames
+    &&canWrite()&&!channelWrite&&read.isEnabled();
   }
-  byte[] before=settings;
-  fileJob(()->{
-   byte[][] slots=readPresets(uri);
-   if(slots.length!=PresetArchive.SLOT_COUNT)throw new IOException("Выбери KAPA с десятью пресетами");
-   for(int i=1;i<slots.length;i++){
-    if(i+1==Protocol.activeSlot(before))continue;
-    Snapshot.requireCompatiblePreset(before,slots[i]);
-    Snapshot.requireSafePreset(slots[i]);
-   }
-   return slots;
-  },slots->{
-   if(settings!=before||presetNames==null){fileError(new IOException("Настройки изменились. Выбери файл ещё раз."));return;}
-   int active=Protocol.activeSlot(settings);
-   StringBuilder names=new StringBuilder("Будут заменены:\n");
-   for(int slot=2;slot<=slots.length;slot++){
-    if(slot==active)continue;
-    names.append(slot).append(" · ").append(presetNames[slot-1]).append(" → ")
-     .append(Snapshot.name(slots[slot-1],2,32)).append('\n');
-   }
-   names.append("\nСлот 1 и активный слот пропускаются. Перед каждой перезаписью сохраняется копия ASW.");
-   new android.app.AlertDialog.Builder(this).setTitle("Восстановить слоты из KAPA?")
-    .setMessage(names.toString()).setNegativeButton("Отмена",null)
-    .setPositiveButton("Восстановить",(dialog,which)->{
-     if(settings==before)restoreArchive(slots);
-     else fileError(new IOException("Настройки изменились. Выбери файл ещё раз."));
-    }).show();
-  },this::fileError);
- }
 
- private void restoreArchive(byte[][] slots){
-  byte[] displayed=settings;
-  DeviceTarget target=settingsTarget;
-  String[] names=presetNames;
-  if(!canWrite()||!read.isEnabled()||displayed==null||target==null||names==null)return;
-  File backups=backupFolder(demo!=null);
-  setPresetControls(false);
-  status.setText("Восстановление пресетов…");
-  deviceWorker.execute(()->{
-   java.util.List<Integer> confirmed=new java.util.ArrayList<>();
-   int current=0;
-   try{
-    Protocol.Connect connect=exclusiveConnection(target);
-    int active=Protocol.activeSlot(displayed);
-    for(int slot=2;slot<=slots.length;slot++){
-     if(slot==active)continue;
-     current=slot;
-     Snapshot.requireCompatiblePreset(displayed,slots[slot-1]);
-     Snapshot.requireSafePreset(slots[slot-1]);
+  void read(Intent result){
+   if(!current()){toast("Сеанс изменился. Выбери файлы повторно.");return;}
+   android.content.ClipData clip=result.getClipData();
+   int count=clip==null?1:clip.getItemCount();
+   if(count<1||count>10){toast("Выбери до десяти пресетов");return;}
+   String model=panel==null?(c8?"C8":"A8"):(state.outputs==12?"PA8":"PA6");
+   int active=panel==null?Protocol.activeSlot(before):state.settings[0]&255;
+   fileJob(()->{
+    java.util.List<ArchiveImport.Row> rows=new java.util.ArrayList<>();
+    for(int i=0;i<count;i++){
+     android.net.Uri file=clip==null?result.getData():clip.getItemAt(i).getUri();
+     if(file==null)throw new IOException("Файл недоступен");
+     try(InputStream in=getContentResolver().openInputStream(file)){
+      ArchiveImport.read(in,model,rows,raw->panel==null?Protocol.validateImport(before,c8,raw):PaProtocol.validateImport(state,raw));
+     }
+     if(rows.size()>10)throw new IOException("Выбери один KAPA или до десяти ASW");
     }
-    beginDeviceWrite("Импорт архива пресетов");
-    for(int slot=2;slot<=slots.length;slot++){
-     if(slot==active)continue;
-     if(closing||disconnecting)throw new IOException("Импорт прерван перед записью следующего слота");
-     final int progress=slot;
-     current=slot;
-     runOnUiThread(()->{if(!closing)status.setText("Проверка и запись слота "+progress+"…");});
-     Protocol.restorePreset(connect,displayed,slot,names[slot-1],slots[slot-1],backups,this::line,()->channelWriteCancelled(target));
-     confirmed.add(slot);
-    }
-    String[] updated=Protocol.presets(connect,this::line);
-    completeDeviceWrite();
-    runOnUiThread(()->{
-     if(closing||disconnecting||target!=viewTarget())return;
-     presetNames=updated;
-     setPresetControls(true);
-     status.setText("Проверены слоты "+confirmed);
-    });
-   }catch(IOException|RuntimeException error){
-    int failed=current;
-    line("Импорт KAPA: "+error.getMessage());
-    runOnUiThread(()->{
-     if(closing||disconnecting||target!=viewTarget())return;
-     stopWrites("Импорт остановлен на слоте "+failed+". Подтверждены "+(confirmed.isEmpty()?"ни одного":confirmed),error);
+    return rows;
+   },rows->{
+    if(!current()){toast("Настройки изменились. Выбери файлы повторно.");return;}
+    ArchiveImport.choose(MainActivity.this,rows,names,active,preview,this::send);
+   },MainActivity.this::fileError);
+  }
+
+  void send(int slot,byte[] raw,boolean skip,Runnable next,Runnable noCopy){
+   if(!current()){toast("Сеанс изменился. Загрузка остановлена перед ячейкой "+slot);return;}
+   if(panel!=null){
+    panel.importArchiveSlot(state,slot,raw,skip,()->{
+     state=panel.state;names=state.names;next.run();
+    },noCopy);
+   }else{
+    storeClassicSlot(target,before,names,slot,null,false,skip,noCopy,raw,()->{
+     names=presetNames;next.run();
     });
    }
-  });
+  }
  }
 
  private void confirmActivation(int slot){
@@ -2101,6 +2077,11 @@ public class MainActivity extends Activity {
 
  private void storeClassicSlot(DeviceTarget target,byte[] before,String[] names,int slot,String title,
                                boolean renameOnly,boolean skipBackup,Runnable backupFailed){
+  storeClassicSlot(target,before,names,slot,title,renameOnly,skipBackup,backupFailed,null,null);
+ }
+
+ private void storeClassicSlot(DeviceTarget target,byte[] before,String[] names,int slot,String title,
+                               boolean renameOnly,boolean skipBackup,Runnable backupFailed,byte[] raw,Runnable next){
   if(closing||disconnecting||!canWrite()||channelWrite||!read.isEnabled()||
      target==null||target!=viewTarget()||before!=settings||names!=presetNames){
    toast("Сеанс изменился. Команда не отправлена.");return;
@@ -2114,15 +2095,19 @@ public class MainActivity extends Activity {
    try{
     Protocol.Connect connection=exclusiveConnection(target);
     beginDeviceWrite(operation);marked=true;
-    String[] updated=Protocol.storeSlot(connection,before,names,slot,title,renameOnly,
+    String[] updated=raw!=null?Protocol.importSlot(connection,before,names,slot,raw,
+     backupFolder(preview),skipBackup,this::line,()->channelWriteCancelled(target)):
+     Protocol.storeSlot(connection,before,names,slot,title,renameOnly,
      backupFolder(preview),skipBackup,this::line,()->channelWriteCancelled(target));
     String warning;
     try{completeDeviceWrite();warning="";}
     catch(IOException local){warning=" · "+local.getMessage();line(warning);}
+    boolean continueBatch=warning.isEmpty();
     String done=(preview?"Демо":"DSP")+" · слот "+slot+(renameOnly?" переименован":" сохранён")+warning;
     runOnUiThread(()->{
      if(closing||disconnecting||target!=viewTarget())return;
-     presetNames=updated;setPresetControls(true);status.setText(done);toast(done);
+     presetNames=updated;setPresetControls(true);status.setText(done);
+     if(next!=null&&continueBatch)next.run();else toast(done);
     });
    }catch(IOException|RuntimeException error){
     boolean unsent=!marked||error instanceof Protocol.BackupFailure||error instanceof Protocol.SlotNotSent;
@@ -2822,7 +2807,14 @@ public class MainActivity extends Activity {
    else if(uri!=null)toast("Повторите экспорт пресета");
    return;
   }
-  if(request==OPEN_PRESET||request==OPEN_KAPA_BATCH){
+  if(request==OPEN_KAPA_BATCH){
+   ArchiveSession session=selectingArchive;selectingArchive=null;
+   if(result==RESULT_OK&&data!=null){
+    if(session==null)toast("Выбери файлы повторно.");else session.read(data);
+   }
+   return;
+  }
+  if(request==OPEN_PRESET){
    boolean valid=presetFileTarget!=null&&presetFileTarget==viewTarget()&&presetFileSnapshot==settings;
    presetFileTarget=null;presetFileSnapshot=null;
    if(uri!=null&&!valid){restoreSlot=-1;toast("Сеанс изменился. Выбери файл повторно.");return;}
@@ -2878,7 +2870,7 @@ public class MainActivity extends Activity {
   }
   if(uri==null)return;
   switch(request){
-   case OPEN_KAPA_BATCH:confirmArchiveRestore(uri);break;
+
    case OPEN_BIN:
     fileJob(()->{
      try(InputStream input=getContentResolver().openInputStream(uri)){

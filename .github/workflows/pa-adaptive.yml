@@ -140,5 +140,8 @@ jobs:
       - name: Select channel copy
         if: contains(github.event.head_commit.message, '[copy]')
         run: echo "COPY_ONLY=1" >> "$GITHUB_ENV"
+      - name: Select KAPA import
+        if: contains(github.event.head_commit.message, '[import]')
+        run: echo "IMPORT_ONLY=1" >> "$GITHUB_ENV"
       - name: Check four offline preset menus
         run: ANDROID_API=35 PRESET_MENU_ONLY=1 bash tests/android-candidate.sh

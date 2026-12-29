@@ -21,7 +21,7 @@ final class PaChannelPanel {
     private final Protocol.Connect link;
     interface Export { void save(byte[] asw,int slot); }
     private final Export export;
-    Runnable exportFolder,exportBackups,exportKapa;
+    Runnable exportFolder,exportBackups,exportKapa,importArchive;
     private final Runnable openAsw;
     private final Executor worker;
     private final boolean bench;
@@ -53,10 +53,10 @@ final class PaChannelPanel {
     String label(){return state.model+" · "+(demo()?"Демо":bench?"Имитатор":uncertain?"Подключитесь снова":direct?"Управление DSP":"Только чтение · карта не подтверждена");}
     void menu(){
         if(busy||!writable())return;
-        String[] items={"Выбрать пресет",direct?"Сохранить на телефон":"Сохранить пресет","Источники","Сохранить ячейку в ASW","Все ячейки в папку ASW","Один файл KAPA"};
+        String[] items={"Выбрать пресет",direct?"Сохранить на телефон":"Сохранить пресет","Источники","Сохранить ячейку в ASW","Все ячейки в папку ASW","Один файл KAPA","Загрузить несколько пресетов на устройство"};
         popup=new AlertDialog.Builder(context).setTitle(label()).setItems(
             items,(dialog,n)->{
-                if(n<2)slots(n==1);else if(n==2)inputSelection();else if(n==3)chooseExportSlot();else if(n==4)exportFolder.run();else exportKapa.run();
+                if(n<2)slots(n==1);else if(n==2)inputSelection();else if(n==3)chooseExportSlot();else if(n==4)exportFolder.run();else if(n==5)exportKapa.run();else importArchive.run();
             }).setNegativeButton("Отмена",null).show();
     }
     PaChannelPanel(android.app.Activity context, PaProtocol.State state, PaDemoDevice demo, Runnable update,
@@ -446,6 +446,19 @@ final class PaChannelPanel {
 
     private void storePaSlot(PaProtocol.State before,int slot,String title,boolean renameOnly,
                              boolean skipBackup,Runnable backupFailed){
+        storePaSlot(before,slot,title,renameOnly,skipBackup,backupFailed,null,null);
+    }
+
+    void importArchiveSlot(PaProtocol.State before,int slot,byte[] raw,boolean skip,Runnable next,Runnable noCopy){
+        if(demo()){
+            if(state!=before||busy||!writable())return;
+            try{demo.importSlot(slot,raw);state=demo.state();render();next.run();}
+            catch(IOException|IllegalArgumentException failure){note(failure.getMessage());}
+        }else storePaSlot(before,slot,null,false,skip,noCopy,raw,next);
+    }
+
+    private void storePaSlot(PaProtocol.State before,int slot,String title,boolean renameOnly,
+                             boolean skipBackup,Runnable backupFailed,byte[] raw,Runnable next){
         if(!direct||busy||!writable()||state!=before){
             note("Сеанс изменился. Команда не отправлена.");return;
         }
@@ -454,11 +467,13 @@ final class PaChannelPanel {
         worker.execute(()->{
             try{
                 live.close();
-                PaProtocol.State result=PaProtocol.storeSlot(link,before,slot,title,renameOnly,
+                PaProtocol.State result=raw!=null?PaProtocol.importSlot(link,before,slot,raw,
+                    context.getFilesDir(),skipBackup,log,()->detached||uncertain||state!=before):
+                    PaProtocol.storeSlot(link,before,slot,title,renameOnly,
                     context.getFilesDir(),skipBackup,log,()->detached||uncertain||state!=before);
                 post(()->{
                     busy=false;state=result;render();
-                    note("DSP · слот "+slot+(renameOnly?" переименован":" сохранён"));
+                    if(next!=null)next.run();else note("DSP · слот "+slot+(renameOnly?" переименован":" сохранён"));
                 });
             }catch(Protocol.BackupFailure error){
                 Protocol.log(log,error.getMessage());

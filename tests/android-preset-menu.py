@@ -130,12 +130,47 @@ def copy_channel(model):
     print(model,'copy confirmed and no residual changes',flush=True)
 
 
+def import_kapa(model):
+    name = model+'.kapa'
+    path = '/sdcard/Download/'+name
+    smoke.adb('push', str(Path(os.environ['ASW_REFERENCE']) / name), path)
+    smoke.adb('shell','am','broadcast','-a','android.intent.action.MEDIA_SCANNER_SCAN_FILE','-d','file://'+path)
+    smoke.tap('Пресеты: сохранённые настройки звука','content-desc',scroll=True)
+    smoke.tap('Загрузить несколько пресетов на устройство' if model.startswith('PA') else 'Импорт')
+    time.sleep(1)
+    if name not in [n.get('text') for n in smoke.hierarchy().iter('node')]:
+        smoke.tap('Show roots','content-desc')
+        smoke.tap('Downloads')
+    smoke.tap(name)
+    smoke.find('Загрузка пресетов · Демо')
+    smoke.tap('Далее')
+    smoke.find('Заменить в демо?')
+    smoke.tap('Назад')
+    smoke.tap('Далее')
+    smoke.tap('Начать загрузку')
+    for _ in range(10):
+        rows=list(smoke.hierarchy().iter('node'))
+        if any(n.get('content-desc')=='Пресеты: сохранённые настройки звука' and n.get('enabled')=='true' for n in rows):
+            break
+        time.sleep(.3)
+    names=cells(model)
+    if any(n.startswith('1 · Import') for n in names) or not all(f'{i} · Import{i}' in names for i in (2,3)):
+        raise AssertionError((model,names))
+    smoke.tap('Отмена' if model.startswith('PA') else 'Закрыть')
+    smoke.tap('Выйти из демо',scroll=True)
+    smoke.find('Попробовать демо · без процессора')
+    print(model,'KAPA import confirmed, slot 1 preserved',flush=True)
+
+
 def check(model):
     smoke.tap('Попробовать демо · без процессора')
     smoke.tap(model)
     smoke.find('Демо-режим')
     if {'A8','C8','PA6','PA8','Отмена'} <= {n.get('text') for n in smoke.hierarchy().iter('node')}:
         smoke.tap(model)
+    if os.environ.get('IMPORT_ONLY'):
+        import_kapa(model)
+        return
     if os.environ.get('COPY_ONLY'):
         copy_channel(model)
         return
