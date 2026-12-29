@@ -98,12 +98,47 @@ def export_folder(model):
     print(model, '10 ASW exact matches', flush=True)
 
 
+def copy_channel(model):
+    smoke.tap('Настроить каналы  ›', scroll=True)
+    smoke.tap('Выходы')
+    smoke.find('Выход 1')
+
+    def prepare():
+        smoke.tap('Выход 1')
+        smoke.tap('Копировать настройки')
+        smoke.tap('Выход 2')
+        smoke.find('Копировать настройки')
+        option = next(n.get('text') for n in smoke.hierarchy().iter('node')
+                      if n.get('text','').startswith('Вставить из «Выход 1'))
+        smoke.tap(option)
+        smoke.find('Выход 1 → Выход 2')
+
+    prepare()
+    smoke.tap('Отмена')
+    prepare()
+    smoke.tap('Вставить')
+    time.sleep(1)
+    prepare()
+    if not any('Нет изменений.' in n.get('text','') for n in smoke.hierarchy().iter('node')):
+        raise AssertionError('Channel still differs after paste')
+    smoke.tap('Закрыть')
+    smoke.tap('Назад','content-desc')
+    smoke.tap('Выйти из демо',scroll=True)
+    if model.startswith('PA'):
+        smoke.tap('Да')
+    smoke.find('Попробовать демо · без процессора')
+    print(model,'copy confirmed and no residual changes',flush=True)
+
+
 def check(model):
     smoke.tap('Попробовать демо · без процессора')
     smoke.tap(model)
     smoke.find('Демо-режим')
     if {'A8','C8','PA6','PA8','Отмена'} <= {n.get('text') for n in smoke.hierarchy().iter('node')}:
         smoke.tap(model)
+    if os.environ.get('COPY_ONLY'):
+        copy_channel(model)
+        return
     if os.environ.get('ASW_BATCH'):
         export_kapa(model)
         export_folder(model)
