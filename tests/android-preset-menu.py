@@ -40,7 +40,7 @@ def export_asw(model, label):
     print(model, 'ASW exact match', len(data), flush=True)
 
 
-def export_kapa(model):
+def export_kapa(model, replacements=None):
     import zlib
     smoke.tap('Пресеты: сохранённые настройки звука', 'content-desc', scroll=True)
     if model in ('A8', 'C8'):
@@ -52,6 +52,7 @@ def export_kapa(model):
     body = bytearray(5) + bytes([10])
     for slot in range(1,11):
         record = (Path(os.environ['ASW_REFERENCE']) / f'{model}-slot-{slot}.asw').read_bytes()
+        record = (replacements or {}).get(slot, record)
         body.extend(bytes([0,slot])+(len(record)+4).to_bytes(4,'little')+record)
     expected = zlib.crc32(body).to_bytes(4,'big') + body
     for _ in range(20):
@@ -162,12 +163,64 @@ def import_kapa(model):
     print(model,'KAPA import confirmed, slot 1 preserved',flush=True)
 
 
+def import_multiple(model):
+    root = Path(os.environ['ASW_REFERENCE'])
+    files = {}
+    for slot in (2, 3):
+        name = f'{model}-{slot}.asw'
+        record = (root / f'{model}-slot-{slot}.asw').read_bytes()
+        files[f'Batch{slot}'] = f'Batch{slot}'.encode().ljust(32, bytes(1)) + record[32:]
+        (root / name).write_bytes(files[f'Batch{slot}'])
+        path = '/sdcard/Download/' + name
+        smoke.adb('push', str(root / name), path)
+        smoke.adb('shell','am','broadcast','-a','android.intent.action.MEDIA_SCANNER_SCAN_FILE','-d','file://'+path)
+    smoke.tap('Пресеты: сохранённые настройки звука','content-desc',scroll=True)
+    smoke.tap('Загрузить несколько пресетов на устройство' if model.startswith('PA') else 'Импорт')
+    time.sleep(1)
+    first = model+'-2.asw'
+    if first not in [n.get('text') for n in smoke.hierarchy().iter('node')]:
+        smoke.tap('Show roots','content-desc')
+        smoke.tap('Downloads')
+    x,y = map(str,smoke.bounds(smoke.find(first)))
+    smoke.adb('shell','input','swipe',x,y,x,y,'900')
+    smoke.tap(model+'-3.asw')
+    buttons = list(smoke.hierarchy().iter('node'))
+    accept = next(n for n in buttons if n.get('text','').lower() in ('open','select')
+                  or n.get('content-desc','').lower() in ('open','select'))
+    smoke.adb('shell','input','tap',*map(str,smoke.bounds(accept)))
+    smoke.find('Загрузка пресетов · Демо')
+    expected = {}
+    for index, slot in enumerate((4,5)):
+        nodes = list(smoke.hierarchy().iter('node'))
+        name = next(n.get('text').split(' · ')[1] for n in nodes
+                    if n.get('text','').startswith(f'{index+1} · Batch'))
+        expected[slot] = files[name]
+        picker = [n for n in nodes if n.get('class')=='android.widget.Spinner'][index]
+        smoke.adb('shell','input','tap',*map(str,smoke.bounds(picker)))
+        choice = next(n for n in smoke.hierarchy().iter('node') if n.get('text','').startswith(f'[{slot}] '))
+        smoke.adb('shell','input','tap',*map(str,smoke.bounds(choice)))
+    smoke.tap('Далее')
+    smoke.find('Заменить в демо?')
+    smoke.tap('Начать загрузку')
+    for _ in range(10):
+        if any(n.get('content-desc')=='Пресеты: сохранённые настройки звука' and n.get('enabled')=='true'
+               for n in smoke.hierarchy().iter('node')):
+            break
+        time.sleep(.3)
+    export_kapa(model, expected)
+    smoke.tap('Выйти из демо',scroll=True)
+    smoke.find('Попробовать демо · без процессора')
+
+
 def check(model):
     smoke.tap('Попробовать демо · без процессора')
     smoke.tap(model)
     smoke.find('Демо-режим')
     if {'A8','C8','PA6','PA8','Отмена'} <= {n.get('text') for n in smoke.hierarchy().iter('node')}:
         smoke.tap(model)
+    if os.environ.get('MULTI_ONLY'):
+        import_multiple(model)
+        return
     if os.environ.get('IMPORT_ONLY'):
         import_kapa(model)
         return

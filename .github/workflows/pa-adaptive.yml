@@ -143,6 +143,9 @@ jobs:
       - name: Select KAPA import
         if: contains(github.event.head_commit.message, '[import]')
         run: echo "IMPORT_ONLY=1" >> "$GITHUB_ENV"
+      - name: Select multi-file ASW import and round trip
+        if: contains(github.event.head_commit.message, '[multi]')
+        run: echo "MULTI_ONLY=1" >> "$GITHUB_ENV"
       - name: Check selected offline actions
         env:
           TEST_LINKS: ${{ contains(github.event.head_commit.message, '[link]') && '1' || '0' }}
