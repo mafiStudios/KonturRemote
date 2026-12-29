@@ -17,6 +17,7 @@ public final class Protocol {
  // One guard per user connection. All transport reopens share the original identity.
  static final class SessionIdentity {
   private byte[] original;
+  synchronized byte[] snapshot(){return original==null?null:original.clone();}
   synchronized void accept(byte[] id)throws IOException{
    if(id.length!=128)throw new IOException("Неполный ответ DSP");
    if(original==null){original=id.clone();return;}
@@ -158,7 +159,7 @@ public final class Protocol {
  private static int blockNumber(byte[] b){return (b[4]&255)|((b[5]&255)<<8);}
  static final class ProtectedPresetHint extends IOException {
   ProtectedPresetHint(long actual,int expected){
-   super("Похоже, пресет зашифрован и защищён паролем. В Kontur Remote доступна только информация. Откройте пресет в KADSP. Размер ответа "+actual+" байт вместо "+expected+".");
+   super("Похоже, пресет зашифрован и защищён паролем. Редактирование недоступно. Для работы с этим пресетом используйте KADSP. Размер ответа "+actual+" байт вместо "+expected+".");
   }
  }
  // Sizes observed on the KADSP simulator are a hint, never a compatibility decision.
@@ -829,6 +830,37 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
   if(!Arrays.equals(expected,after))throw new IOException("Повторное чтение не подтвердило настройки EQ");
   log(logger,"EQ: изменения подтверждены повторным чтением");
   return after;
+ }
+
+ // The protected active snapshot is never decoded or used as a write baseline.
+ static String[] protectedMenu(Connect link,byte[] id,Log log)throws IOException{
+  return protectedAccess(link,id,0,null,log,()->false);
+ }
+ static String[] protectedAccess(Connect link,byte[] id,int slot,String expected,Log log,WriteCancelled cancelled)throws IOException{
+  if(slot<0||slot>10||id==null||id.length!=128)throw new IOException("Нет данных процессора");
+  String model=identificationModel(id);
+  if(model.equals("Kontur Audio PA6")||model.equals("Kontur Audio PA8"))
+   return PaProtocol.protectedAccess(link,id,slot,expected,cancelled);
+  boolean c8=c8Model(id);
+  if(!c8&&!model.equals("KonturAudio A8"))throw new IOException("Неизвестный процессор");
+  try(Socket socket=link.open()){
+   byte[] actual=identify(socket,log,deadlineAfter(IDENTIFY_TIMEOUT_MS),IDENTIFY_TIMEOUT_MS,true);
+   link.verifyIdentity(actual);
+   SessionIdentity guard=new SessionIdentity();guard.accept(id);guard.accept(actual);
+   if(slot==0)return c8?readBlockPresetNames(socket,log):readPresetNames(socket,log,PRESET_READY_TIMEOUT_MS,PRESET_DATA_TIMEOUT_MS);
+   byte[] candidate=transferSettings(socket,null,log,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,
+    deadlineAfter(SETTINGS_TOTAL_TIMEOUT_MS),0x41,new byte[]{(byte)slot,0});
+   if(activeSlot(candidate)<1||activeSlot(candidate)>10)throw new IOException("Неизвестный активный пресет");
+   if(!Snapshot.name(candidate,2,32).equals(expected))throw new IOException("Название пресета изменилось. Обновите список.");
+   Snapshot.requireWritableMap(candidate,c8);
+   Snapshot.requireSafePreset(candidate);
+   checkWriteCancelled(cancelled);
+   byte[] result=transferSettings(socket,null,log,SETTINGS_HEADER_TIMEOUT_MS,SETTINGS_BLOCK_TIMEOUT_MS,
+    deadlineAfter(SETTINGS_TOTAL_TIMEOUT_MS),0x45,new byte[]{(byte)slot});
+   if(activeSlot(result)!=slot||!Arrays.equals(Arrays.copyOfRange(candidate,2,SIZE),Arrays.copyOfRange(result,2,SIZE)))
+    throw new IOException("Смена пресета не подтверждена");
+   return null;
+  }
  }
 
  static byte[] switchPreset(Connect connect,byte[] displayed,int slot,Log logger)throws IOException{
@@ -1848,7 +1880,7 @@ private static void requireOnlyRange(byte[] before,byte[] after,int offset,int s
     }
     log(l,"ЧТЕНИЕ НАСТРОЕК УСПЕШНО: "+result.length+" байт; SHA-256 "+hash(result));
     return new ReadSnapshot(result,c8Model(model),firmwareVersion(model),le(model,4));
-   }catch(IOException e){
+   }catch(ProtectedPresetHint protectedFile){throw protectedFile;}catch(IOException e){
     last=e;log(l,"ПОПЫТКА "+attempt+" ЗАВЕРШИЛАСЬ ОШИБКОЙ: "+e.getClass().getSimpleName()+": "+e.getMessage());
     if(attempt<attempts&&System.nanoTime()<operationDeadline){
      log(l,"Повторное подключение через 1 секунду");

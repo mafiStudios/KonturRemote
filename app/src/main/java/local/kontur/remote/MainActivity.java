@@ -954,6 +954,7 @@ public class MainActivity extends Activity {
  }
 
  private PaChannelPanel pa;
+ private InetAddress paAddress;
  private void enterPa(PaProtocol.State state,Protocol.Connect link,Protocol.Connect liveLink,PaDemoDevice local){
   settings=null;settingsTarget=null;c8Connected=false;c8Target=null;demo=null;presetNames=null;
   mixerMemory.clear();
@@ -998,6 +999,8 @@ public class MainActivity extends Activity {
      if(closing||session!=pa)return;
      session.close();pa=null;setPresetControls(false);allowSessionChoice();refreshHome();
      status.setText(failure instanceof Protocol.ProtectedPresetHint?failure.getMessage():reason+" Не удалось обновить настройки. Подключитесь снова.");
+     if(failure instanceof Protocol.ProtectedPresetHint&&!session.demo()&&paAddress!=null)
+      protectedInfo(paAddress,session.state.identity,failure.getMessage());
     });
    }
   });
@@ -1673,7 +1676,7 @@ public class MainActivity extends Activity {
  }
 
  private Protocol.LiveChannels preferredSession(DeviceTarget target)throws IOException{return preferredSession(target,demo!=null&&c8Connected);}
- private Protocol.LiveChannels preferredSession(DeviceTarget target,boolean allowC8)throws Protocol.PaDetected{
+ private Protocol.LiveChannels preferredSession(DeviceTarget target,boolean allowC8)throws Protocol.PaDetected,Protocol.ProtectedPresetHint{
   if(live!=null&&liveTarget==target)return live;
   closeLive();
   if(legacyTarget==target)return null;
@@ -1681,7 +1684,7 @@ public class MainActivity extends Activity {
    live=new Protocol.LiveChannels(target.connect(false),this::line,allowC8);
    liveTarget=target;
    return live;
-  }catch(Protocol.PaDetected pa){
+  }catch(Protocol.PaDetected|Protocol.ProtectedPresetHint pa){
    throw pa;
   }catch(IOException error){
    closeLive();
@@ -2608,6 +2611,7 @@ public class MainActivity extends Activity {
     try{session=preferredSession(device,true);}
     catch(Protocol.PaDetected pa){
      if(connectingDevice!=attempt||closing)return;
+     identity.accept(pa.identity);
      detectedPa=pa.getMessage();
      attempt.model=" · "+Protocol.identificationModel(pa.identity);
      connectionStage(attempt,"Считываем настройки…");
@@ -2626,6 +2630,7 @@ public class MainActivity extends Activity {
       if(reconnectDialog!=null)reconnectDialog.dismiss();
       status.setText(state.model+" · "+state.firmware+" · Снимок прочитан");
       allowSessionChoice();updateReconnect();
+      paAddress=target;
       enterPa(state,paLink,new Protocol.Connect(){
        public Socket open()throws IOException{return device.connect(true).open();}
        public Socket openForEdit()throws IOException{
@@ -2715,11 +2720,71 @@ public class MainActivity extends Activity {
     String compatibilityNotice=PaCompatibilityNotice.forError(detectedPa,detectedPaFirmware,e.getMessage(),detectedPaDetails);
     if(compatibilityNotice!=null)line(compatibilityNotice);
      runOnUiThread(()->{if(finishConnection(attempt)){
+      if(e instanceof Protocol.ProtectedPresetHint&&identity.snapshot()!=null){
+       allowSessionChoice();status.setText(e.getMessage());updateReconnect();
+       protectedInfo(target,identity.snapshot(),e.getMessage());
+       return;
+      }
       String explanation=connectionFailureText(e,compatibilityNotice);
       if(compatibilityNotice==null)status.setText(explanation);
       else compatibilityHelp(explanation);
       allowSessionChoice();updateReconnect();
      }});
+   }
+  });
+ }
+
+ private void protectedInfo(InetAddress target,byte[] id,String detail){
+  if(closing||isFinishing()||!foreground)return;
+  String info=Protocol.identificationModel(id)+" · "+Protocol.firmwareVersion(id)+" · SN "+Protocol.le(id,4);
+  new android.app.AlertDialog.Builder(this).setTitle("Пресет может быть зашифрован")
+   .setMessage(info+"\n\n"+detail+"\n\nМожно выбрать другой, незашифрованный пресет.")
+   .setNegativeButton("Закрыть",null)
+   .setPositiveButton("Выбрать пресет",(d,w)->protectedRequest(target,id,0,null)).show();
+ }
+
+ private void protectedRequest(InetAddress target,byte[] id,int slot,String name){
+  if(closing||!foreground||disconnecting||connectingDevice!=null||channelWrite||settings!=null||pa!=null||demo!=null)return;
+  ConnectionAttempt attempt=new ConnectionAttempt();
+  connectingDevice=attempt;
+  read.setEnabled(false);demoMode.setEnabled(false);
+  connecting.setVisibility(View.VISIBLE);
+  connectionStage(attempt,slot==0?"Чтение списка пресетов…":"Выбор пресета "+slot+"…");
+  deviceWorker.execute(()->{
+   try{
+    Protocol.Connect link=connection(target,false,attempt);
+    String[] names=slot==0?Protocol.protectedMenu(link,id,this::line):
+      Protocol.protectedAccess(link,id,slot,name,this::line,()->closing||connectingDevice!=attempt);
+    runOnUiThread(()->{
+     if(!finishConnection(attempt))return;
+     allowSessionChoice();
+     if(slot!=0){
+      status.setText("Выбран пресет "+slot);
+      if(foreground&&!isFinishing())start(false);
+      return;
+     }
+     status.setText("Редактирование защищённого пресета недоступно.");updateReconnect();
+     if(!foreground||isFinishing())return;
+     String[] labels=new String[names.length];
+     for(int i=0;i<names.length;i++)labels[i]=(i+1)+" · "+names[i];
+     new android.app.AlertDialog.Builder(this).setTitle("Выбрать другой пресет")
+      .setItems(labels,(d,i)->new android.app.AlertDialog.Builder(this)
+       .setTitle("Включить "+labels[i]+"?")
+       .setMessage("Могут измениться громкость, фильтры и Mute. Уменьшите громкость источника перед переключением.")
+       .setNegativeButton("Отмена",null)
+       .setPositiveButton("Включить",(dialog,w)->protectedRequest(target,id,i+1,names[i])).show())
+      .setNegativeButton("Отмена",null).show();
+    });
+   }catch(IOException|RuntimeException failure){
+    line("Пресеты: "+failure.getMessage());
+    runOnUiThread(()->{
+     if(!finishConnection(attempt))return;
+     allowSessionChoice();
+     String reason=failure instanceof Protocol.ProtectedPresetHint?failure.getMessage():
+       (slot==0?"Список недоступен. ":"Переключение не подтверждено. Проверьте активный пресет. ")+failure.getMessage();
+     status.setText(reason);updateReconnect();
+     if(slot!=0&&failure instanceof Protocol.ProtectedPresetHint)protectedInfo(target,id,reason);
+    });
    }
   });
  }

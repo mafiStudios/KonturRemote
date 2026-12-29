@@ -461,7 +461,65 @@ public class PaAdaptiveTest {
    if(peer.getInputStream().read()!=-1)throw new AssertionError("Repeated write");
   }
  }
+ static void protectedExit(int model)throws Exception{
+  PaProtocol.State state=new PaDemoDevice(new FileInputStream("app/src/main/assets/demo/pa"+model+".bin")).state();
+  byte[] id=state.identity.clone();
+  if(Protocol.le(id,4)==0)id[4]=1;
+  byte[] names=state.slots.clone(), preset=state.settings.clone();
+  System.arraycopy(preset,2,names,32,32);
+  String title=PaProtocol.name(names,32);
+  for(String mode:new String[]{"list","ok","cancel","protected","lost","changed","map"}){
+   ByteArrayOutputStream rx=new ByteArrayOutputStream();
+   byte[] replyId=id.clone();
+   if(mode.equals("changed"))replyId[4]^=1;
+   rx.write(replyId);
+   int seq=transfer(rx,10,names);
+   byte[] data=preset.clone();
+   if(mode.equals("protected"))data=Arrays.copyOf(data,model==6?15163:17265);
+   if(mode.equals("map"))data[34]^=1;
+   seq=transfer(rx,seq,data);
+   if(!mode.equals("lost")){data[0]=2;transfer(rx,seq,data);}
+   Wire wire=new Wire(rx.toByteArray());
+   int[] opens={0};
+   Protocol.Connect con=()->{opens[0]++;return wire;};
+   try{
+    if(mode.equals("list")){
+     if(!Protocol.protectedMenu(con,id,null)[1].equals(title))throw new AssertionError("Wrong list");
+    }else{
+     Protocol.protectedAccess(con,id,2,title,null,()->mode.equals("cancel"));
+     if(!mode.equals("ok"))throw new AssertionError("Unexpected success "+mode);
+    }
+   }catch(IOException ex){
+    if(mode.equals("ok")||mode.equals("list")||mode.equals("protected")&&!(ex instanceof Protocol.ProtectedPresetHint))throw ex;
+   }
+   int count=0;
+   byte[] sent=wire.out.toByteArray();
+   for(int k=0;k<sent.length;){
+    if(sent[k]==(byte)174){k+=5;continue;}
+    if(sent[k]!=123)throw new AssertionError("Bad request");
+    int op=sent[k+1]&255;
+    if(op==0x45)count++;
+    else if(op!=0x30&&op!=0x41&&op!=0x43)throw new AssertionError("Unexpected write");
+    k+=32;
+   }
+   if(opens[0]!=1||count!=(mode.equals("ok")||mode.equals("lost")?1:0))throw new AssertionError(mode);
+  }
+ }
+ static void classicExit(boolean c8)throws Exception{
+  DemoDevice demo=c8?new DemoDevice(new FileInputStream("app/src/main/assets/demo/c8-addresses.txt")):new DemoDevice();
+  Protocol.SessionIdentity guard=new Protocol.SessionIdentity();
+  Protocol.Connect con=guard.bind(demo::open);
+  try(Protocol.LiveChannels live=new Protocol.LiveChannels(con,null,true)){live.snapshot();}
+  String[] names=Protocol.protectedMenu(con,guard.snapshot(),null);
+  try{Protocol.protectedAccess(con,guard.snapshot(),2,names[1],null,()->true);throw new AssertionError("cancel");}
+  catch(IOException expected){}
+  Protocol.protectedAccess(con,guard.snapshot(),2,names[1],null,()->false);
+  try(Protocol.LiveChannels live=new Protocol.LiveChannels(con,null,true)){
+   if(Protocol.activeSlot(live.snapshot())!=2)throw new AssertionError("classic switch");
+  }
+ }
  public static void main(String[] args)throws Exception{
+  protectedExit(6);protectedExit(8);classicExit(false);classicExit(true);
   retryExtended(6);retryExtended(8);
   optionalTelemetry(6);optionalTelemetry(8);
   switchAndInterrupt(6);switchAndInterrupt(8);

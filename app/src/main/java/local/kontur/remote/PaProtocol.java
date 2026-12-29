@@ -823,6 +823,32 @@ final class PaProtocol {
         }
     }
 
+    static String[] protectedAccess(Protocol.Connect link,byte[] id,int slot,String expected,Protocol.WriteCancelled cancelled)throws IOException{
+        try(Socket socket=link.open()){
+            PaProtocol pa=new PaProtocol(socket);
+            Protocol.send(pa.output,Protocol.frame(0x30,new byte[0]));
+            byte[] actual=pa.read(128);
+            link.verifyIdentity(actual);
+            validateIdentity(actual);
+            sameDevice(id,actual);
+            byte[] names=pa.readData(0x43,0);
+            if(names.length!=320||(u16(actual,28)!=0&&u16(actual,28)!=10))throw new IOException("Неполный список пресетов PA");
+            String[] labels=new String[10];
+            for(int i=0;i<10;i++)labels[i]=name(names,i*32);
+            if(slot==0)return labels;
+            int n=Protocol.identificationModel(id).equals("Kontur Audio PA8")?17123:15031;
+            byte[] candidate=pa.transfer(pa.request(0x41,slot),n);
+            if(!labels[slot-1].equals(expected)||!name(candidate,2).equals(expected))
+                throw new IOException("Название пресета изменилось. Обновите список.");
+            requireMap(new State(actual,candidate,names,new byte[0]));
+            if(cancelled.requested())throw new IOException("Переключение отменено");
+            byte[] result=pa.transfer(pa.request(0x45,slot),n);
+            candidate[0]=(byte)slot;
+            if(!Arrays.equals(candidate,result))throw new IOException("Смена пресета PA не подтверждена");
+            return null;
+        }
+    }
+
     static State refreshActive(Protocol.Connect link,State previous)throws IOException{
         byte[] settings=fetch(link,previous.identity,0x41,previous.settings.length);
         State current=new State(previous.identity,settings,previous.slots,new byte[0]);
