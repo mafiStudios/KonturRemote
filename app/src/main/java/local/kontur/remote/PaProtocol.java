@@ -117,6 +117,7 @@ final class PaProtocol {
         if(request[1]==0x24||request[1]==0x25||request[1]==0x43||request[1]==0x41&&expected==0){
             expected=(int)announced;
         }else if(announced!=expected){
+            if(request[1]==0x41||request[1]==0x45)throw Protocol.settingsSizeError(announced,expected,"Неверный размер ответа PA");
             throw new IOException("Неверный размер ответа PA");
         }
         byte[] result = new byte[expected];
@@ -162,7 +163,9 @@ final class PaProtocol {
             firmware = Protocol.firmwareVersion(identity);
             serial = Protocol.le(identity, 4);
             outputs = model.equals("Kontur Audio PA8") ? 12 : 10;
-            if (settings.length != (outputs == 12 ? 17123 : 15031) || slots.length==0 || slots.length%32!=0 || slots.length/32>255 ||
+            int expectedSize=outputs==12?17123:15031;
+            if(settings.length!=expectedSize)throw Protocol.settingsSizeError(settings.length,expectedSize,"Размер данных PA");
+            if (slots.length==0 || slots.length%32!=0 || slots.length/32>255 ||
                     (meters.length!=0 && !knownLevels(outputs,meters.length))) throw new IOException("Размер данных PA");
             names=new String[slots.length/32];
             int declared=u16(identity,28);

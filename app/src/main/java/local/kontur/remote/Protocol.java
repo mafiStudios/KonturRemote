@@ -156,6 +156,12 @@ public final class Protocol {
   return info;
  }
  private static int blockNumber(byte[] b){return (b[4]&255)|((b[5]&255)<<8);}
+ // Sizes observed on the KADSP simulator are a hint, never a compatibility decision.
+ static IOException settingsSizeError(long actual,int expected,String fallback){
+  if((expected==SIZE&&actual==15117)||(expected==15031&&actual==15163)||(expected==17123&&actual==17265))
+   return new IOException("Настройки недоступны. Возможно, пресет защищён паролем. Проверьте его в KADSP. Устройство объявило "+actual+" байт вместо "+expected);
+  return new IOException(fallback);
+ }
  private static int packetSize(int block){return 6+Math.min(BLOCK,SIZE-block*BLOCK);}
  private static void finishStaleTransfer(DataInputStream in,OutputStream out,Socket socket,byte[] prefix,Log l,long operationDeadline,int timeoutMs)throws IOException{
   long recoveryDeadline=earlier(deadlineAfter(20000),operationDeadline);
@@ -196,7 +202,7 @@ public final class Protocol {
    log(l,"Настройки: повтор модели пропущен");
   }
   long announced=le(header,0);
-  if(announced!=SIZE)throw new IOException("Настройки недоступны: устройство объявило размер "+announced+" байт вместо "+SIZE);
+  if(announced!=SIZE)throw settingsSizeError(announced,SIZE,"Настройки недоступны: устройство объявило размер "+announced+" байт вместо "+SIZE);
   log(l,"Настройки: размер подтверждён — "+SIZE+" байт, ожидается 30 блоков");
   byte[][] accepted=new byte[30][];ByteArrayOutputStream data=new ByteArrayOutputStream(SIZE);
   int next=0,dup=0,bad=0;

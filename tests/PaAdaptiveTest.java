@@ -323,6 +323,13 @@ public class PaAdaptiveTest {
    if(opens[0]!=1||sent.length!=expected||sent[33]!=0x45||sent[39]!=2||
       (received==complete.length&&sent[listOffset+1]!=0x43))throw new AssertionError("Unexpected selection retry");
   }
+  if(!Protocol.settingsSizeError(15117,15005,"unknown").getMessage().contains("парол")
+     ||!Protocol.settingsSizeError(15117,15031,"unknown").getMessage().equals("unknown"))
+   throw new AssertionError("Wrong classic preset size hint");
+  try{
+   new PaProtocol.State(before.identity,Arrays.copyOf(selected,model==6?15163:17265),before.slots,new byte[0]);
+   throw new AssertionError("Extended preset opened as normal");
+  }catch(IOException ex){if(!ex.getMessage().contains("парол"))throw ex;}
   // Lengths from the KADSP slot simulator (ASW plus slot id). No protected content.
   ByteArrayOutputStream extended=new ByteArrayOutputStream();
   extended.write(before.identity);
