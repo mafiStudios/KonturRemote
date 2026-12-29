@@ -858,10 +858,9 @@ final class ChannelPanel extends LinearLayout {
  }
 
  private boolean showGroups;
- private static final int[] LIGHT_GROUPS={0xff007468,0xff6947a5,0xff99500d,0xff225eb0,0xffa33565};
- private static final int[] DARK_GROUPS={0xff65d6bd,0xffbca2f3,0xfff7b86a,0xff82bbfb,0xfff698be};
- private int groupColor(int number){return (activeColors().dark?DARK_GROUPS:LIGHT_GROUPS)[number-1];}
- private int groupInk(){return activeColors().dark?0xff101f36:FriendlyUi.WHITE;}
+ private static final int[] GROUP_COLORS={0xff79b5d9,0xff52998f,0xff8586b1,0xff3c6488,0xffc5cbd2};
+ private int groupColor(int number){return GROUP_COLORS[number-1];}
+ private int groupInk(int number){return number==4?FriendlyUi.WHITE:0xff08101b;}
 
  private void selectGroup(int c,int group){
   byte[] before=snapshot;
@@ -917,7 +916,7 @@ final class ChannelPanel extends LinearLayout {
    if(links.group(c)!=0){
     int color=groupColor(links.group(c));
     badge.setBackground(FriendlyUi.surface(getContext(),color,7,color));
-    badge.setTextColor(groupInk());
+    badge.setTextColor(groupInk(links.group(c)));
     if(wide)badge.setPadding(dp(6),dp(4),dp(6),dp(4));
    }else if(!wide)badge.setBackground(FriendlyUi.surface(getContext(),colors.tint,7,colors.line));
    top.addView(badge);
@@ -960,7 +959,7 @@ final class ChannelPanel extends LinearLayout {
     for(int i=1;i<=ChannelLinks.GROUP_COUNT;i++){
      final int number=i;
      Button b=action(groupRow,"Г"+i,links.group(c)==i,1);
-     if(links.group(c)==i)FriendlyUi.paintButton(b,groupColor(i),groupColor(i),groupInk(),groupColor(i));
+     if(links.group(c)==i)FriendlyUi.paintButton(b,groupColor(i),groupColor(i),groupInk(i),groupColor(i));
      b.setSelected(links.group(c)==i);
      b.setContentDescription(channelLabel(c)+" · Г"+i);
      b.setOnClickListener(v->selectGroup(c,number));
