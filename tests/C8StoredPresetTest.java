@@ -119,7 +119,7 @@ public final class C8StoredPresetTest {
      if(Snapshot.validDelay(before,0,981)||Snapshot.validDelay(before,16,981))throw new AssertionError("Extended non-output");
     }else{
      try{new Protocol.ChannelChanges(before).delay(8,2880);throw new AssertionError("Extended A8");}
-     catch(IOException expected){}
+     catch(IllegalArgumentException expected){}
     }
  }
  public static void main(String[] args)throws Exception{

@@ -2209,10 +2209,7 @@ final class ChannelPanel extends LinearLayout {
   button.setPadding(dp(3),dp(2),dp(3),dp(2));button.setMinHeight(0);style(button,primary);return button;
  }
  private void style(Button button,boolean primary){
-  if(!wide){FriendlyUi.styleButton(button,primary);return;}
-  FriendlyUi.Colors palette=activeColors();
-  FriendlyUi.paintButton(button,primary?0xff167fd9:palette.surface,primary?0xff085d9c:palette.cardEnd,
-   primary?FriendlyUi.WHITE:palette.ink,primary?0xff2589d6:palette.line);
+  FriendlyUi.styleButton(button,primary);
  }
  private static double parse(String text){return ControlNumber.parse(text);}
 

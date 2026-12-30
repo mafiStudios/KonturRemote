@@ -162,9 +162,10 @@ public final class Snapshot {
 
  // The addresses in packets are still read from the live snapshot. An
  // unfamiliar but plausible address map is only supported for reading.
+ private static final String C8_MAP="0f7ecd62f77695b5a318f36b62576850ae7cd5519d1708b67bf0da0bd2c69902";
  static void requireWritableMap(byte[] snapshot,boolean c8)throws IOException{
   // C8 and A8 captures tested by OutputWriteAudit.
-  String expected=c8?"0f7ecd62f77695b5a318f36b62576850ae7cd5519d1708b67bf0da0bd2c69902"
+  String expected=c8?C8_MAP
    :"b2cb3efc00df0f018c9c02ad013305fab4311d4866118e54fa956a33d82fe86e";
   if(!expected.equals(addressFingerprint(snapshot)))
    throw new IOException("Карта адресов этой прошивки не подтверждена. Доступно только чтение.");
@@ -302,8 +303,7 @@ public final class Snapshot {
   if(samples<0)return false;
   if(samples<=980)return true;
   if(channel<8||channel>=16||samples>2880)return false;
-  requireWritableMap(data,true);
-  return true;
+  return C8_MAP.equals(addressFingerprint(data));
  }
 
  static void requireSafePreset(byte[] data)throws IOException{
