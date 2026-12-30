@@ -350,10 +350,11 @@ public class PaAdaptiveTest {
   byte[] commands=unknown.out.toByteArray();
   if(attempts[0]!=1||commands.length!=64||commands[33]!=0x41||commands[39]!=2)
    throw new AssertionError("Unexpected commands after extended slot header");
-  for(int off:new int[]{5,16,944,53,836,31,31+14*48+16,753,846+60}){
+  for(int off:new int[]{-1,-5,-4,-71,5,16,944,53,836,31,31+14*48+16,753,846+60}){
    byte[] malformed=target.clone();
    int at=before.gainTag(14)+off;
-   if(off==53||off==836)ByteBuffer.wrap(malformed).putDouble(at,Double.NaN);
+   if(off<0)malformed[off==-71?71:at]=2;
+   else if(off==53||off==836)ByteBuffer.wrap(malformed).putDouble(at,Double.NaN);
    else if(off==31||off==31+14*48+16||off==753||off==846+60)malformed[at]^=0x40;
    else ByteBuffer.wrap(malformed).putInt(at,-1);
    ByteArrayOutputStream data=new ByteArrayOutputStream();data.write(before.identity);
@@ -485,7 +486,7 @@ public class PaAdaptiveTest {
   byte[] names=state.slots.clone(), preset=state.settings.clone();
   System.arraycopy(preset,2,names,32,32);
   String title=PaProtocol.name(names,32);
-  for(String mode:new String[]{"list","ok","cancel","protected","lost","changed","map","gain","eq","hpf","lpf","mismatch"}){
+  for(String mode:new String[]{"list","ok","cancel","protected","lost","changed","map","gain","eq","hpf","lpf","source","mute","polarity","mismatch"}){
    ByteArrayOutputStream rx=new ByteArrayOutputStream();
    byte[] replyId=id.clone();
    if(mode.equals("changed"))replyId[4]^=1;
@@ -495,6 +496,9 @@ public class PaAdaptiveTest {
    if(mode.equals("protected"))data=Arrays.copyOf(data,model==6?15163:17265);
    if(mode.equals("map"))data[34]^=1;
    if(mode.equals("gain"))ByteBuffer.wrap(data).putInt(state.gainTag(14)+5,-1);
+   if(mode.equals("source"))data[71]=2;
+   if(mode.equals("mute"))data[state.gainTag(14)-5]=2;
+   if(mode.equals("polarity"))data[state.gainTag(14)-1]=2;
    if(mode.equals("eq"))data[state.gainTag(14)+31]^=0x40;
    if(mode.equals("hpf"))data[state.gainTag(14)+753]^=0x40;
    if(mode.equals("lpf"))data[state.gainTag(14)+846+60]^=0x40;

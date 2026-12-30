@@ -178,14 +178,23 @@ final class PaEditor {
         boolean eq=normal.message.length==61;
         int count=eq?1:4;
         if(!normal.mapped||wanted[p+20*count]!=0)return normal;
-        if(eq&&wanted[p+21]!=0)return normal;
-        if(!eq&&(wanted[p+81]!=OutputControl.LINKWITZ||wanted[p+82]!=2))return normal;
-        ByteBuffer file=ByteBuffer.wrap(wanted);
-        double hz=file.getDouble(p+(eq?22:83));
-        if(hz!=Math.rint(hz))return normal;
         boolean exact=true;
         for(int j=0;j<count*20;j++)if(normal.data[p+j]!=wanted[p+j]){exact=false;break;}
         if(exact)return normal;
+        int[][] match=roundedStages(wanted,p,eq,highPass);
+        return match==null?normal:coefficients(normal.data,p,match,true);
+    }
+
+    // KADSP stores integer Hz for some PEQ/LR12 banks computed at fractional Hz.
+    // Accept only if every Q24 word is reproduced, never a coefficient tolerance.
+    static int[][] roundedStages(byte[] wanted,int p,boolean eq,boolean highPass){
+        int count=eq?1:4;
+        if(wanted[p+20*count]!=0)return null;
+        if(eq&&wanted[p+21]!=0)return null;
+        if(!eq&&(wanted[p+81]!=OutputControl.LINKWITZ||wanted[p+82]!=2))return null;
+        ByteBuffer file=ByteBuffer.wrap(wanted);
+        double hz=file.getDouble(p+(eq?22:83));
+        if(hz!=Math.rint(hz))return null;
         double feedback=file.getInt(p+(eq?12:16));
         double q=eq?file.getDouble(p+30):0,db=eq?file.getDouble(p+38):0;
         for(double fraction:new double[]{0,0.25,-0.25}){
@@ -205,9 +214,9 @@ final class PaEditor {
                     :OutputControl.filterCoefficients(candidate,highPass,true,OutputControl.LINKWITZ,2,j);
                 for(int k=0;k<5;k++)if(stages[j][k]!=file.getInt(p+j*20+k*4)){match=false;break;}
             }
-            if(match)return coefficients(normal.data,p,stages,true);
+            if(match)return stages;
         }
-        return normal;
+        return null;
     }
 
     // A stored bank is applied by the DSP as-is. Validate every Q24 word,
@@ -241,6 +250,7 @@ final class PaEditor {
     Change recall(PaProtocol.State saved) throws IOException {
         PaProtocol.requireMap(state);
         PaProtocol.requireMap(saved);
+        PaProtocol.requireSafeValues(saved);
         if(!Arrays.equals(state.identity,saved.identity))throw new IOException("Другой процессор PA");
         Restore plan=new Restore(state);
         byte[] wanted=saved.settings.clone();

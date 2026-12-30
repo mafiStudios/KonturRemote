@@ -18,6 +18,12 @@ public final class PaImportBoundaryTest {
    byte[] original=state.settings.clone();
    PaEditor editor=new PaEditor(state);
    byte[] asw=editor.asw("boundary");
+   for(int pos:new int[]{71,state.gainTag(0)-1,state.gainTag(14)-5,state.gainTag(14)-4}){
+    byte[] invalid=asw.clone();invalid[pos-2]=2;
+    reject("invalid PA status",()->PaProtocol.importSnapshot(state,invalid));
+    reject("invalid PA recall",()->editor.recall(editor.readAsw(new ByteArrayInputStream(invalid))));
+    if(!Arrays.equals(original,state.settings))throw new AssertionError("Active settings changed");
+   }
    byte[] foreign=new PaEditor(profile(14-model)).asw("foreign");
    for(byte[] malformed:new byte[][]{foreign,new byte[0],Arrays.copyOf(asw,asw.length-1),Arrays.copyOf(asw,asw.length+1)}){
     reject("wrong ASW size",()->editor.readAsw(new ByteArrayInputStream(malformed)));

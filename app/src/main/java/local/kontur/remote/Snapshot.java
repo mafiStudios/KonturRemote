@@ -329,10 +329,29 @@ public final class Snapshot {
     for(EqBand band:entry.eqBands){
      if(!band.flagsKnown)throw new IOException("Неизвестный тип или состояние полосы EQ, канал "+(channel+1));
      PeqPreview.requireStableFeedback(band.coefficients);
+     int[] expected=PeqPreview.coefficients(band.type,band.frequencyHz,band.q,band.gainDb);
+     if(!band.bypassed&&!java.util.Arrays.equals(expected,band.coefficients)
+        &&PaEditor.roundedStages(data,peqOffset(channel,band.number)+2,true,false)==null)
+      throw new IOException("Коэффициенты EQ не соответствуют настройкам, канал "+(channel+1)+", полоса "+band.number);
     }
-    for(int[] stage:entry.crossover)PeqPreview.requireStableFeedback(stage);
+    if(channel>=8)for(boolean hp:new boolean[]{true,false}){
+     int p=OutputControl.offset(channel,hp)+2;
+     double hz=doubleBE(data,p+83);
+     if(!(hz>=PeqPreview.MIN_HZ&&hz<=PeqPreview.MAX_HZ))throw new IOException("Недопустимая частота среза");
+     boolean matches=true;
+     for(int stage=0;stage<4;stage++){
+      int[] actual=coefficients(data,p+stage*20);
+      PeqPreview.requireStableFeedback(actual);
+      int[] expected=OutputControl.filterCoefficients(hz,hp,OutputControl.filterEnabled(data,channel,hp),
+       OutputControl.filterFamily(data,channel,hp),OutputControl.filterOrder(data,channel,hp),stage);
+      matches&=java.util.Arrays.equals(actual,expected);
+     }
+     if(!matches&&PaEditor.roundedStages(data,p,false,hp)==null)
+      throw new IOException("Коэффициенты среза не соответствуют настройкам, канал "+(channel+1));
+    }
    }catch(IllegalArgumentException unsafe){
-    throw new IOException("Неустойчивые коэффициенты фильтра, канал "+(channel+1),unsafe);
+    throw new IOException((unsafe.getMessage()!=null&&unsafe.getMessage().contains("неустойчив")?
+      "Неустойчивые коэффициенты фильтра":"Недопустимые параметры фильтра")+", канал "+(channel+1),unsafe);
    }
   }
  }

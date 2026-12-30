@@ -363,7 +363,8 @@ public class OutputWriteAudit{
   int mute=Snapshot.muteOffset(8);
   before[mute]=1;before[mute+4]=0;
   byte[] after=before.clone();after[mute]=0;
-  assertUnsafePresetNeverActivates(before,model);
+  assertUnsafePresetNeverActivates(original,model(),false);
+  assertUnsafePresetNeverActivates(before,model,true);
   ByteArrayOutputStream responses=new ByteArrayOutputStream();
   responses.write(model);responses.write(settingsResponse(before));responses.write(status());responses.write(new byte[]{1,10});
   Session write=new Session(responses.toByteArray());
@@ -479,7 +480,7 @@ public class OutputWriteAudit{
   require(writes[poll+1]==0x24&&writes[poll+33]==0x28,"status poll must separate the filter headers");
  }
 
- static void assertUnsafePresetNeverActivates(byte[] before,byte[] identity)throws Exception{
+ static void assertUnsafePresetNeverActivates(byte[] before,byte[] identity,boolean c8)throws Exception{
   int slot=Protocol.activeSlot(before)==2?3:2;
   byte[] unsafe=before.clone();
   int band=Snapshot.peqOffset(0,1);
@@ -491,12 +492,23 @@ public class OutputWriteAudit{
   responses.write(settingsResponse(unsafe));
   Session wire=new Session(responses.toByteArray());
   try{
-   Protocol.switchPreset(()->wire,before,slot,true,null);
+   Protocol.switchPreset(()->wire,before,slot,c8,null);
    throw new AssertionError("unsafe preset activated");
   }catch(IOException expected){
    require(expected.getMessage().contains("Неустойчив"),"wrong rejection: "+expected);
    require(wire.output.size()==190,"unexpected commands after preset inspection");
    require(wire.output.toByteArray()[128]==0x41,"preset should be read without activating");
+  }
+  for(int pos:new int[]{band+2,band+10,OutputControl.offset(8,true)+2,OutputControl.offset(8,false)+62}){
+   unsafe=before.clone();unsafe[pos]^=0x40;
+   responses.reset();
+   responses.write(identity);responses.write(settingsResponse(before));responses.write(status());
+   responses.write(settingsResponse(unsafe));
+   Session corrupt=new Session(responses.toByteArray());
+   try{Protocol.switchPreset(()->corrupt,before,slot,c8,null);throw new AssertionError("Inconsistent Q24 activated");}
+   catch(IOException expected){
+    require(corrupt.output.size()==190&&corrupt.output.toByteArray()[128]==0x41,"Write after bad Q24");
+   }
   }
   unsafe=before.clone();
   int gain=Snapshot.gainOffset(8)+4;
@@ -506,7 +518,7 @@ public class OutputWriteAudit{
   responses.write(settingsResponse(unsafe));
   Session excessGain=new Session(responses.toByteArray());
   try{
-   Protocol.switchPreset(()->excessGain,before,slot,true,null);
+   Protocol.switchPreset(()->excessGain,before,slot,c8,null);
    throw new AssertionError("excess gain preset activated");
   }catch(IOException expected){
    require(expected.getMessage().contains("Усиление")&&excessGain.output.size()==190,"excess gain should fail before activation");

@@ -589,7 +589,7 @@ final class PaProtocol {
             byte[] canonical=editor.named(title);
             for(int i=2;i<34;i++)if(canonical[i]!=saved.settings[i]||Snapshot.u(canonical,i)<32&&canonical[i]!=0)
                 throw new IOException("Некорректное имя пресета PA");
-            requireSafeValues(saved);
+            // recall validates all values once, including unchanged fields.
             // Simulate all changes including their encoders, without sending any.
             // recall requires a byte-for-byte match outside the slot and title.
             editor.recall(saved);
@@ -694,9 +694,14 @@ final class PaProtocol {
 
     static void requireSafeValues(State saved)throws IOException{
         PaEditor editor=new PaEditor(saved);
+        if(PaEditor.digitalInput(saved.settings)<0)throw new IOException("Недопустимый источник SPDIF PA");
         try{
             for(int i=0;i<14+saved.outputs;i++){
                 int tag=saved.gainTag(i);
+                int polarity=saved.settings[tag-1]&255;
+                long mute=Snapshot.value(saved.settings,tag-5);
+                if(polarity>1||(mute!=0&&mute!=(polarity==0?0x01000000L:0xff000000L)))
+                    throw new IOException("Недопустимое состояние Mute или полярности PA, канал "+(i+1));
                 if(Snapshot.value(saved.settings,tag+5)>Snapshot.encode(ControlBounds.maxGain(true)))
                     throw new IOException("Усиление пресета PA выше допустимого");
                 if((i<8||i>=14)&&Snapshot.value(saved.settings,tag+16)>Math.round(ControlBounds.delayMax(true,i>=14)*96))

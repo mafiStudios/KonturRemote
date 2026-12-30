@@ -102,6 +102,16 @@ public final class C8StoredPresetTest {
 
  private static void delayBounds(boolean c8)throws IOException{
   byte[] before=new Peer(c8).active;
+  int eq=Snapshot.peqOffset(8,1),hp=OutputControl.offset(8,true),lp=OutputControl.offset(8,false);
+  Snapshot.requireSafePreset(before);
+  for(int pos:new int[]{eq+2,eq+10,eq+22,eq+24,eq+40,hp+2,hp+62,lp+10,lp+85}){
+   byte[] broken=before.clone();
+   broken[pos]^=0x40;
+   try{Snapshot.requireSafePreset(broken);throw new AssertionError("Unsafe preset "+pos);}
+   catch(IOException expected){}
+   try{Protocol.validateImport(before,c8,Arrays.copyOfRange(broken,2,broken.length));throw new AssertionError("Unsafe ASW "+pos);}
+   catch(IOException expected){}
+  }
     if(c8){
      check(ChannelLinks.shiftedDelay(false,true,true,0,2800,100)==2880,"C8 link limit");
      for(int i=8;i<16;i++){

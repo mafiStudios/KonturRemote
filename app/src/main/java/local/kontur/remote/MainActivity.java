@@ -2617,7 +2617,7 @@ public class MainActivity extends Activity implements FriendlyUi.PaletteOwner {
      settings=result;
      presetNames=names;
      original.setEnabled(originalAvailable);
-     status.setText((c8Connected?"C8 · ":"")+"Можно пробовать настройки и следить за уровнем тестового сигнала.");
+     status.setText((c8Connected?"C8":"A8")+" · Демо · без аппаратной прошивки");
      setPresetControls(true);
     });
    }catch(IOException error){
