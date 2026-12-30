@@ -147,7 +147,7 @@ def screenshot(directory, name):
     (directory / (name + '.png')).write_bytes(adb('exec-out', 'screencap', '-p'))
 
 
-def assert_blue(node):
+def assert_primary(node):
     x1, y1, x2, y2 = rectangle(node)
     x, y = x1 + (x2 - x1) // 6, (y1 + y2) // 2
     raw = adb('exec-out', 'screencap')
@@ -156,7 +156,9 @@ def assert_blue(node):
     assert 0 <= x < width and 0 <= y < height
     offset = 16 + (y * width + x) * 4
     red, green, blue = raw[offset:offset+3]
-    assert red < 70 and red + 55 < blue and green < blue, (node.attrib, red, green, blue)
+    # Includes the seasonal green and ochre palettes as well as light/dark blue.
+    palette = [(0,85,196),(8,117,216),(49,93,120),(40,101,94),(45,97,163),(118,88,57),(40,102,79)]
+    assert any(max(abs(red-r),abs(green-g),abs(blue-b))<=18 for r,g,b in palette), (node.attrib,red,green,blue)
 
 
 def tools_menu():
@@ -453,7 +455,7 @@ def run(directory):
         find(muted, 'content-desc')
         tab = find('Входы')
         assert tab.get('selected') == 'true' and tab.get('enabled') == 'true'
-        assert_blue(tab)
+        assert_primary(tab)
         tap(muted, 'content-desc')
         find(audible, 'content-desc')
 
@@ -472,7 +474,7 @@ def run(directory):
     find('Вход 2. Звук включён. Отключить звук', 'content-desc')
 
     tap('Настроить')
-    assert_blue(find('Полярность +'))
+    assert_primary(find('Полярность +'))
     tap('Тип: PEQ ▾', scroll=True)
     tap('Low-shelf')
     find('Тип: Low-shelf ▾')
@@ -491,10 +493,10 @@ def run(directory):
     scroll_to('Тип: PEQ ▾', down=False)
     scroll_to('Полоса включена', 'content-desc', down=False)
     find('Изменения применены')
-    assert_blue(scroll_to('Полоса включена', 'content-desc'))
+    assert_primary(scroll_to('Полоса включена', 'content-desc'))
     first_band = scroll_to('Полоса 1 из 10', 'content-desc', down=False)
     assert first_band.get('selected') == 'true'
-    assert_blue(first_band)
+    assert_primary(first_band)
     screenshot(directory, '02-equalizer-light')
     tap('Выключить все полосы EQ', scroll=False)
     scroll_to('Полоса выключена', 'content-desc')

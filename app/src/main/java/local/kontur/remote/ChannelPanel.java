@@ -613,6 +613,7 @@ final class ChannelPanel extends LinearLayout {
   more.setContentDescription("Прибавить · "+title);less.setContentDescription("Убавить · "+title);
   SeekBar slider=new SeekBar(getContext());
   slider.setContentDescription(title);
+  tintSlider(slider);
   slider.setMax(0);
   slider.setKeyProgressIncrement(4);
   if(wide){
@@ -1407,6 +1408,28 @@ final class ChannelPanel extends LinearLayout {
   buildEqualizer(selected,plot,filters,refresh,gain,delay,polarity);
  }
 
+ private final EqSwitch eqSwitch=new EqSwitch();
+ private EqSwitch.Plan pendingEq;
+
+ private void switchEq(int channel,int band,BandDraft[] drafts){
+  if(!editable()||busy||dirty||typing!=null||trackingSlider){
+   showFeedback("Сначала заверши текущее изменение");return;
+  }
+  validated(()->{
+   eqSwitch.reconcile(activePreset(),channels);
+   int linked=links.synchronizedChannels(channel,Parameter.EQ);
+   EqSwitch.Plan plan=eqSwitch.plan(channels,channel,linked,band,pa);
+   if(plan.source.isEmpty()){showFeedback("Все полосы отключены отдельно. Включи нужную полосу.");return;}
+   byte[] before=snapshot;
+   // Keep any subsequent edit made during the ACK on the requested bypass state.
+   // The visible state and history are refreshed from the confirmed snapshot.
+   for(Protocol.PeqEdit edit:plan.source)drafts[edit.band-1].bypassed=edit.bypass;
+   pendingEq=plan;
+   write(plan.affected==(1<<channel)?(conn,log)->Protocol.setVerifiedPeqBands(conn,before,channel,plan.source,log):null,
+         plan::prepare);
+  });
+ }
+
  private void buildEqualizer(Snapshot.Channel selected,Graph plot,Filter[] filters,Runnable refresh,Numeric gain,Numeric delay,Button polarity){
   int channel=index;
   Snapshot.EqBand[] bands=selected.eqBands;
@@ -1421,7 +1444,8 @@ final class ChannelPanel extends LinearLayout {
    Button bypass=button("",true);
    Button allBands=button("Все полосы",false);
    // Each supported band uses its own mapped command.
-   if(demo||pa)addSpaced(eq,allBands,-1,controlSize(),6);
+   eqSwitch.reconcile(activePreset(),channels);
+   addSpaced(eq,allBands,-1,controlSize(),6);
    HorizontalScrollView strip=new HorizontalScrollView(getContext());
    strip.setHorizontalScrollBarEnabled(true);strip.setContentDescription("Полосы эквалайзера. Листай вправо");
    LinearLayout keys=row();strip.addView(keys);addSpaced(eq,strip,-1,-2,8);
@@ -1480,17 +1504,13 @@ final class ChannelPanel extends LinearLayout {
     style(bypass,!draft.bypassed);bypass.setEnabled(allowed);
     boolean any=false,allSupported=true;
     for(int b=0;b<drafts.length;b++){any|=!drafts[b].bypassed;allSupported&=drafts[b].type!=null&&supportsBand(channel,bands[b]);}
-    allBands.setText(any?"Выключить все полосы EQ":"Включить все полосы EQ");
-    allBands.setEnabled((demo||pa)&&editable()&&allSupported);
+    boolean suspended=eqSwitch.suspended(channel);
+    allBands.setText(any?"Выключить EQ":suspended?"Включить EQ":"EQ выкл · все полосы выключены");
+    allBands.setEnabled(editable()&&allSupported&&(any||suspended));
     plot.selected=bandIndex;plot.invalidate();
    };
-   bypass.setOnClickListener(v->{if(editable()){drafts[bandIndex].bypassed=!drafts[bandIndex].bypassed;drafts[bandIndex].edited=true;bindBand.run();refresh.run();}});
-   allBands.setOnClickListener(v->{
-    if(!allBands.isEnabled()||!editable())return;
-    boolean any=false;for(BandDraft draft:drafts)any|=!draft.bypassed;
-    for(BandDraft draft:drafts)if(draft.bypassed!=any){draft.bypassed=any;draft.edited=true;}
-    bindBand.run();refresh.run();
-   });
+   bypass.setOnClickListener(v->switchEq(channel,bandIndex,drafts));
+   allBands.setOnClickListener(v->switchEq(channel,-1,drafts));
    PeqPreview.Type[] types=PeqPreview.Type.values();
    String[] labels=new String[types.length];
    for(int t=0;t<types.length;t++)labels[t]=types[t].label;
@@ -1768,6 +1788,11 @@ final class ChannelPanel extends LinearLayout {
  private abstract static class DragListener implements SeekBar.OnSeekBarChangeListener {
   boolean cancelled;
  }
+ private void tintSlider(SeekBar bar){
+  bar.setProgressTintList(ColorStateList.valueOf(colors.accent));
+  bar.setProgressBackgroundTintList(ColorStateList.valueOf(colors.track));
+  bar.setThumbTintList(ColorStateList.valueOf(colors.accent));
+ }
  private void relativeDrag(SeekBar bar,DragListener listener){
   int slop=android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
   bar.setOnSeekBarChangeListener(listener);
@@ -1848,7 +1873,7 @@ final class ChannelPanel extends LinearLayout {
    this.slider=slider?new SeekBar(getContext()):null;
    if(slider){
     this.slider.setMax((int)Math.min(10000,Math.round((max-min)/step)));
-    this.slider.setProgressTintList(ColorStateList.valueOf(FriendlyUi.SKY));this.slider.setThumbTintList(ColorStateList.valueOf(colors.accent));
+    tintSlider(this.slider);
 
     this.slider.setContentDescription(label);addSpaced(parent,this.slider,-1,controlSize(),4);
     syncSlider(value);
@@ -1990,6 +2015,7 @@ final class ChannelPanel extends LinearLayout {
 
  void showWriteRejected(){showNotSent("Команда не отправлена · обнови соединение");}
  void showNotSent(String message){
+  pendingEq=null;
   boolean discarded=dirty||volumePending();
   busy=false;dirty=false;leaveAfterWrite=false;activeMute=null;volumeTicket=null;gainWrite=false;cancelVolume();
   if(page==Page.CHANNELS)updateChannelRows();else render(scroll.getScrollY());
@@ -2000,7 +2026,10 @@ final class ChannelPanel extends LinearLayout {
   String previousVolume=page==Page.VOLUME?volumeHistorySignature():null;
   channels=pa?Snapshot.paChannels(actual,channels.length):Snapshot.channels(actual);snapshot=actual;
   reconcileMute();
+  boolean eqChanged=pendingEq!=null;
+  eqSwitch.confirm(pendingEq,activePreset(),channels);pendingEq=null;
   busy=false;stale=false;
+  if(eqChanged&&!dirty&&!leaveAfterWrite)render(scroll.getScrollY());
   String feedback=verified||demo?"Изменения применены":"Процессор принял команду";
   if(page==Page.VOLUME){
    boolean acceptedGain=gainWrite&&volumeSession.confirm(volumeTicket);
@@ -2026,6 +2055,7 @@ final class ChannelPanel extends LinearLayout {
  }
 
  void showFailure(String message){
+  pendingEq=null;
   forgetPendingMute();
   stale=true;busy=false;leaveAfterWrite=false;dirty=false;
   gainWrite=false;volumeTicket=null;cancelVolume();
@@ -2039,6 +2069,7 @@ final class ChannelPanel extends LinearLayout {
  }
 
  void showRecovered(byte[] actual,FastEdit pending,String message)throws IOException{
+  pendingEq=null;
   boolean unsent=dirty||volumePending();
   GlobalMute interrupted=activeMute;
   VolumeSession.Ticket interruptedGain=volumeTicket;
@@ -2337,7 +2368,7 @@ final class ChannelPanel extends LinearLayout {
    }
    if(!valid)return;
    Path fill=new Path(curve);fill.lineTo(right,bottom);fill.lineTo(left,bottom);fill.close();
-   paint.setColor(0x4d339bee);canvas.drawPath(fill,paint);
+   paint.setColor((colors.primary&0x00ffffff)|0x60000000);canvas.drawPath(fill,paint);
    paint.setColor(colors.accent);paint.setStrokeWidth(2.5f*scale);paint.setStyle(Paint.Style.STROKE);
    if(!dynamics&&Snapshot.hasUnresolvedPeqFlags(channel))paint.setPathEffect(new DashPathEffect(new float[]{5*scale,3*scale},0));
    canvas.drawPath(curve,paint);paint.setPathEffect(null);
