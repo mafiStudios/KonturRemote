@@ -8,6 +8,20 @@ public class StorageFailureTest {
  public static void main(String[] args)throws Exception{
   File unavailable=Files.createTempFile("kontur-not-a-directory",".tmp").toFile();
   try{
+   for(int model:new int[]{6,8}){
+    PaProtocol.State state=new PaDemoDevice(new FileInputStream("app/src/main/assets/demo/pa"+model+".bin")).state();
+    try{new PaCheckpoint(unavailable,state).save();throw new AssertionError("PA backup appeared successful");}
+    catch(IOException expected){}
+    File dir=Files.createTempDirectory("pa-checkpoint").toFile();
+    PaCheckpoint backup=new PaCheckpoint(dir,state);
+    backup.save();
+    File original=dir.listFiles()[0];
+    Files.move(original.toPath(),new File(original+".previous").toPath());
+    Files.write(new File(dir,"pa-checkpoint-broken.tmp").toPath(),new byte[16]);
+    if(!Arrays.equals(state.settings,backup.load().settings))throw new AssertionError("Lost previous checkpoint");
+    for(File f:dir.listFiles())Files.delete(f.toPath());
+    Files.delete(dir.toPath());
+   }
    for(boolean c8:new boolean[]{false,true}){
     DemoDevice dsp=c8?new DemoDevice(new FileInputStream("app/src/main/assets/demo/c8-addresses.txt")):new DemoDevice();
     Protocol.Connect link=dsp::open;

@@ -12,9 +12,10 @@ final class ChannelCopy {
     private final List<Edit> edits = new ArrayList<>();
     private final StringBuilder changes = new StringBuilder(), exclusions = new StringBuilder();
     private final int target;
-    private final boolean pa;
+    private final boolean pa,c8;
 
-    private ChannelCopy(int target, boolean pa) {
+    private ChannelCopy(int target, boolean pa, boolean c8) {
+        this.c8 = c8;
         this.target = target;
         this.pa = pa;
     }
@@ -32,7 +33,7 @@ final class ChannelCopy {
         if (source < 0 || source >= all.length || target < 0 || target >= all.length || source == target
                 || (source < inputs) != (target < inputs))
             throw new IOException("Выберите два разных входа или два разных выхода");
-        ChannelCopy plan = new ChannelCopy(target, pa);
+        ChannelCopy plan = new ChannelCopy(target, pa, c8);
         try {
             plan.build(snapshot, source, all[source], all[target], source >= inputs);
             // Validate the complete group before showing confirmation, without opening any connections.
@@ -89,7 +90,7 @@ final class ChannelCopy {
             add("Полярность " + (from.inverted ? "обратная" : "прямая"), b -> b.polarity(target, from.inverted));
         if (!from.hasDelay || !to.hasDelay) skip("задержка");
         else if (from.delayRaw != to.delayRaw) {
-            if (from.delayRaw > Math.round(ControlBounds.delayMax(pa, output) * 96))
+            if (from.delayRaw > Math.round(ControlBounds.delayMax(pa, output, c8) * 96))
                 throw new IOException("Задержка вне диапазона канала");
             add(String.format(Locale.ROOT, "Задержка %.3f мс", from.delayRaw / 96.0).replace('.', ','),
                     b -> b.delay(target, (int) from.delayRaw));

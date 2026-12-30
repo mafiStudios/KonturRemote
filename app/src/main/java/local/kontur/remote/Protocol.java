@@ -634,7 +634,7 @@ public final class Protocol {
   }
 
   void delay(int channel,int samples)throws IOException{
-   if(channel<0||channel>=16||samples<0||samples>980)throw new IllegalArgumentException("Задержка: 0–10,208 мс");
+   if(channel<0||channel>=16||!Snapshot.validDelay(expected,channel,samples))throw new IllegalArgumentException("Задержка вне диапазона канала");
    Snapshot.Channel selected=Snapshot.channels(expected)[channel];
    if(!selected.hasDelay)throw new IOException("Запись задержки недоступна для этого канала");
    if(selected.delayRaw==samples)return;
@@ -1733,7 +1733,7 @@ static byte[] setVerifiedPeq(Connect connect,byte[] displayed,int channel,int nu
  }
 
  static byte[] setChannelDelay(Connect connect,byte[] displayed,int channel,int samples,Log logger)throws IOException{
-  if(channel<0||channel>=16||samples<0||samples>980)throw new IllegalArgumentException("Задержка: 0–10,208 мс");
+  if(channel<0||channel>=16||!Snapshot.validDelay(displayed,channel,samples))throw new IllegalArgumentException("Задержка вне диапазона канала");
   int address=Snapshot.channels(displayed)[channel].delayAddress;
   byte[] request=scalarPacket(channel,Snapshot.gainOffset(channel)+12,address,4,samples,0x0a);
   return setVerifiedScalar(connect,displayed,channel,Snapshot.Scalar.DELAY,samples,request,logger);

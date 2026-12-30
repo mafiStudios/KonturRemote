@@ -92,7 +92,10 @@ final class ChannelLinks {
  }
 
  static int shiftedDelay(boolean pa,boolean output,long from,long to,int samples){
-  long max=Math.round(ControlBounds.delayMax(pa,output)*96);
+  return shiftedDelay(pa,output,false,from,to,samples);
+ }
+ static int shiftedDelay(boolean pa,boolean output,boolean c8,long from,long to,int samples){
+  long max=Math.round(ControlBounds.delayMax(pa,output,c8)*96);
   if(from<0||to<0||from>max||to>max)throw new IllegalArgumentException("Задержка канала вне диапазона");
   return (int)Math.max(0,Math.min(max,to+samples-from));
  }

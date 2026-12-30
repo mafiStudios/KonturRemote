@@ -296,12 +296,22 @@ public final class Snapshot {
   }
  }
 
+ // KADSP C8 uses 2880 samples for outputs 1–8. Only consult the
+ // fingerprint for extended values, never infer C8 from the delay itself.
+ static boolean validDelay(byte[] data,int channel,long samples)throws IOException{
+  if(samples<0)return false;
+  if(samples<=980)return true;
+  if(channel<8||channel>=16||samples>2880)return false;
+  requireWritableMap(data,true);
+  return true;
+ }
+
  static void requireSafePreset(byte[] data)throws IOException{
   Channel[] decoded=channels(data);
   long maximumGain=encode(15)+1;
   for(int channel=0;channel<decoded.length;channel++){
    Channel entry=decoded[channel];
-   if(entry.gainRaw>maximumGain||entry.delayRaw>980)
+   if(entry.gainRaw>maximumGain||!validDelay(data,channel,entry.delayRaw))
     throw new IOException("Усиление или задержка пресета вне диапазона, канал "+(channel+1));
    for(long route:mixerLevels(data,channel))if(route>0x01000000L)
     throw new IOException("Усиление маршрута пресета выше 0 дБ, канал "+(channel+1));

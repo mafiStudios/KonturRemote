@@ -100,7 +100,30 @@ public final class C8StoredPresetTest {
   }
  }
 
+ private static void delayBounds(boolean c8)throws IOException{
+  byte[] before=new Peer(c8).active;
+    if(c8){
+     check(ChannelLinks.shiftedDelay(false,true,true,0,2800,100)==2880,"C8 link limit");
+     for(int i=8;i<16;i++){
+      Protocol.ChannelChanges edits=new Protocol.ChannelChanges(before);
+      edits.delay(i,2880);
+      check(Snapshot.channels(before)[i].delayAddress==0x540+i-8,"C8 delay address "+i);
+      byte[] imported=before.clone();
+      java.nio.ByteBuffer.wrap(imported).putInt(Snapshot.gainOffset(i)+14,2880);
+      Snapshot.requireSafePreset(imported);
+      java.nio.ByteBuffer.wrap(imported).putInt(Snapshot.gainOffset(i)+14,2881);
+      try{Snapshot.requireSafePreset(imported);throw new AssertionError("C8 excessive stored delay");}
+      catch(IOException expected){}
+      if(!Snapshot.validDelay(before,i,2880)||Snapshot.validDelay(before,i,2881))throw new AssertionError("C8 maximum");
+     }
+     if(Snapshot.validDelay(before,0,981)||Snapshot.validDelay(before,16,981))throw new AssertionError("Extended non-output");
+    }else{
+     try{new Protocol.ChannelChanges(before).delay(8,2880);throw new AssertionError("Extended A8");}
+     catch(IOException expected){}
+    }
+ }
  public static void main(String[] args)throws Exception{
+  delayBounds(false);delayBounds(true);
   Path dir=Files.createTempDirectory("slot-copy-");
   try{
    for(boolean c8:new boolean[]{false,true}){

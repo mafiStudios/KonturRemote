@@ -89,6 +89,19 @@ def check_appearances(model, expected, directory):
 
 def check_remote(model, rotate=False, themes=None):
     check_master(model, '+0.00 дБ')
+    if themes and model == 'A8':
+        button = smoke.find('Следующий трек', 'content-desc')
+        x,y = smoke.bounds(button)
+        smoke.adb('shell', '; '.join([f'input tap {x} {y}']*10))
+        smoke.find('Blue Hour')
+        if smoke.rectangle(button) != smoke.rectangle(smoke.find('Следующий трек','content-desc')):
+            raise AssertionError('Player moved during rapid taps')
+        check_master(model, '+0.00 дБ')
+        print('Ten player taps, stable layout and volume')
+        x,y = smoke.bounds(smoke.find('Общая громкость','content-desc'))
+        smoke.adb('shell', f'input motionevent DOWN {x} {y}; input motionevent MOVE {x} {y+65}; input motionevent CANCEL {x} {y+65}')
+        check_master(model, '+0.00 дБ')
+        print('Master after cancellation unchanged')
     smoke.tap('Глобальный Mute', 'content-desc')
     smoke.find('Снять глобальный Mute', 'content-desc')
     smoke.tap('Снять глобальный Mute', 'content-desc')

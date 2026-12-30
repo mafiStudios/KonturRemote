@@ -41,6 +41,7 @@ jobs:
     needs: regression
     timeout-minutes: 100
     env:
+      TEST180: ${{ github.event_name == 'push' && startsWith(github.event.head_commit.message, '[apk180]') && '1' || '0' }}
       RC180: ${{ startsWith(github.event.head_commit.message, '[rc180]') && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
@@ -114,6 +115,12 @@ jobs:
               exit 1
             fi
             echo 'Verified release variant. Upgrade uses the temporary runner identity only.'
+          elif [[ "$TEST180" == 1 ]]; then
+            [[ "$version" == 1.8.0 ]]
+            grep -q "^package: name='local.kontur.remote' versionCode='75'" <<< "$metadata"
+            cmp docs/branding/kontur_remote_approved.xml app/src/main/res/drawable/kontur_remote.xml
+            echo "RC180=1" >> "$GITHUB_ENV"
+            echo "exportable=true" >> "$GITHUB_OUTPUT"
           elif [[ ! "$version" =~ ^1\.(6\.8|8\.0)([^0-9]|$) ]]; then
             echo "exportable=true" >> "$GITHUB_OUTPUT"
           fi
@@ -122,15 +129,15 @@ jobs:
         timeout-minutes: 38
         run: ANDROID_API=35 bash tests/android-candidate.sh
       - name: Test candidate on API 33
-        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        if: ${{ !cancelled() && env.TEST180 != '1' && steps.package.outcome == 'success' }}
         timeout-minutes: 24
         run: ANDROID_API=33 bash tests/android-candidate.sh
       - name: Test candidate on API 36
-        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        if: ${{ !cancelled() && env.TEST180 != '1' && steps.package.outcome == 'success' }}
         timeout-minutes: 24
         run: ANDROID_API=36 bash tests/android-candidate.sh
       - name: Save requested test APK
-        if: github.event_name == 'workflow_dispatch' && inputs.upload_apk && steps.package.outputs.exportable == 'true'
+        if: steps.package.outputs.exportable == 'true' && (env.TEST180 == '1' || (github.event_name == 'workflow_dispatch' && inputs.upload_apk))
         uses: actions/upload-artifact@v4
         with:
           name: KonturRemote-${{ steps.package.outputs.version }}-APK

@@ -8,6 +8,17 @@ public class BackupTest {
   if(new File(dir,"original.bin").exists())throw new AssertionError("Saved invalid snapshot");
   if(!Arrays.equals(a,Backup.preserve(dir,a,a)))throw new AssertionError();
   if(!Arrays.equals(a,Backup.preserve(dir,b,b)))throw new AssertionError("Overwritten");
+  for(int limit:new int[]{0,64,256}){
+   try{
+    Backup.export(new OutputStream(){
+     int remaining=limit;
+     public void write(int b)throws IOException{if(remaining--<=0)throw new IOException("No space left");}
+    },Backup.load(dir));
+    throw new AssertionError("Reported incomplete export as complete");
+   }catch(IOException expected){
+    if(!Arrays.equals(a,Backup.load(dir)))throw new AssertionError("Lost original during interrupted export");
+   }
+  }
   File first=Backup.originalFolder(dir,1),second=Backup.originalFolder(dir,2);
   Backup.preserveRead(first,a);Backup.preserveRead(second,b);
   if(!Arrays.equals(a,Backup.load(first))||!Arrays.equals(b,Backup.load(second)))throw new AssertionError("Serial scope");

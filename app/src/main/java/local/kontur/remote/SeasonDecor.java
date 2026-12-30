@@ -139,7 +139,8 @@ final class SeasonDecor extends View {
     @Override protected void onDraw(Canvas canvas){
         long elapsed=accumulated+(active?SystemClock.uptimeMillis()-started:0);
         double seconds=elapsed*.001;
-        long delay=80;
+        // Slow motion uses elapsed time, not frame count. Align wakeups with display frames.
+        long delay=season==SPRING?200:season==SUMMER?166:125;
         canvas.save();
         canvas.scale(density,density);
         switch(season){
@@ -153,7 +154,7 @@ final class SeasonDecor extends View {
                 break;
         }
         canvas.restore();
-        if(active){removeCallbacks(tick);postDelayed(tick,delay);}
+        if(active){removeCallbacks(tick);postOnAnimationDelayed(tick,delay);}
     }
 
     // Stable positions throughout each cycle and across relayouts, without a timer per object.
@@ -169,7 +170,7 @@ final class SeasonDecor extends View {
 
     private void fall(Canvas c,double seconds){
         boolean snow=season==WINTER;
-        int count=snow?30:18;
+        int count=snow?24:16;
         for(int i=0;i<count;i++){
             int seed=97*i+17;
             float portion=unit(seed);

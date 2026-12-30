@@ -668,11 +668,20 @@ final class ChannelPanel extends LinearLayout {
    dialog.show();
   });
   relativeDrag(slider,new DragListener(){
-   public void onStartTrackingTouch(SeekBar bar){draggingVolume[fader]=true;refreshMasterMode();}
+   int lastRaw,shown;
+   public void onStartTrackingTouch(SeekBar bar){
+    lastRaw=shown=VolumeScale.value(control.range.floor,control.range.ceiling,bar.getProgress());
+    draggingVolume[fader]=true;refreshMasterMode();}
    public void onProgressChanged(SeekBar bar,int progress,boolean user){
     if(!user)return;
     int next=VolumeScale.value(control.range.floor,control.range.ceiling,progress);
-    if(draggingVolume[fader])next=VolumeScale.snapDrag(control.range.floor,control.range.ceiling,next);
+    if(draggingVolume[fader]){
+     if(next!=lastRaw){
+      shown=VolumeScale.dragStep(control.range.floor,control.range.ceiling,lastRaw,next);
+      lastRaw=next;
+     }
+     next=shown;
+    }
     control.preview(next);
     if(!draggingVolume[fader])requestVolume(fader,next);
    }
@@ -1382,7 +1391,7 @@ final class ChannelPanel extends LinearLayout {
    for(int i=0;i<channels.length;i++)if((affected&(1<<i))!=0)targets.add(channelLabel(i));
    gainDelay.addView(label("Усиление также изменится на каналах: "+android.text.TextUtils.join(", ",targets),12,colors.muted,false));
   }
-  Numeric delay=selected.hasDelay?new Numeric(gainDelay,"Задержка, мс",round(selected.delayRaw/96.0,0.001),0,ControlBounds.delayMax(pa,channel>=inputCount),1/96.0,3,false,editable,refresh):null;
+  Numeric delay=selected.hasDelay?new Numeric(gainDelay,"Задержка, мс",round(selected.delayRaw/96.0,0.001),0,ControlBounds.delayMax(pa,channel>=inputCount,c8),1/96.0,3,false,editable,refresh):null;
   Button polarity=null;
   if(pa||channel<16){
    Button toggle=button(selected.inverted?"Полярность −":"Полярность +",!selected.inverted);
@@ -1580,7 +1589,7 @@ final class ChannelPanel extends LinearLayout {
     boolean relative=links.group(channel)!=0;
     multi|=linked(channel,Parameter.DELAY,(batch,target)->{
      if(currentChannels[target].hasDelay)batch.delay(target,relative&&target!=channel?
-      ChannelLinks.shiftedDelay(pa,target>=inputCount,currentChannels[channel].delayRaw,currentChannels[target].delayRaw,samples):samples);
+      ChannelLinks.shiftedDelay(pa,target>=inputCount,c8,currentChannels[channel].delayRaw,currentChannels[target].delayRaw,samples):samples);
     },fast);
    }
    if(polarity!=null&&(boolean)polarity.getTag()!=channels[channel].inverted){
