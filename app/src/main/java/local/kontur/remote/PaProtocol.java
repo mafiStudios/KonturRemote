@@ -705,15 +705,11 @@ final class PaProtocol {
                     for(int j=0;j<14;j++)if(Snapshot.value(saved.settings,tag+944+4*j)>(1L<<24))
                         throw new IOException("Уровень микшера PA вне диапазона");
                     for(boolean hp:new boolean[]{true,false}){
-                        int p=editor.filterPosition(i,hp);
-                        double hz=saved.crossoverHz(i,hp);
-                        if(!(hz>=5&&hz<=22000)||!OutputControl.supportedFilterType(saved.settings[p+81],saved.settings[p+82]))
-                            throw new IOException("Недопустимый срез PA");
+                        editor.checkCoefficients(i,-1,hp);
                     }
                 }
                 for(int j=0;j<saved.bands(i);j++){
-                    int p=editor.eqPosition(i,j);
-                    PeqPreview.validate(PeqPreview.Type.fromCode(saved.settings[p+21]),saved.eq(i,j,0),saved.eq(i,j,1),saved.eq(i,j,2));
+                    editor.checkCoefficients(i,j,false);
                 }
             }
         }catch(IllegalArgumentException ex){throw new IOException("Недопустимый параметр пресета PA. "+ex.getMessage(),ex);}

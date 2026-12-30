@@ -116,10 +116,21 @@ final class PaEditor {
         if(i<14) throw new IllegalArgumentException("Срезы только на выходах");
         return state.gainTag(i)+(hp ? 753 : 846);
     }
-    Change eq(int i,int band,double hz,double q,double db,int type,boolean bypass) {
-        int p=eqPosition(i,band);
+    private static int[] eqValues(double hz,double q,double db,int type,boolean bypass){
         int[] values=PeqPreview.coefficients(PeqPreview.Type.fromCode(type),hz,q,db);
         if(bypass) values=new int[]{0,0,1<<24,0,0};
+        return values;
+    }
+    private static int[][] filterValues(boolean hp,double hz,int family,int order,boolean enabled){
+        if(!(hz>=5 && hz<=22000) || !OutputControl.supportedFilterType(family,order))
+            throw new IllegalArgumentException("Проверьте частоту 5–22000 Гц и порядок фильтра");
+        int[][] stages=new int[4][];
+        for(int j=0;j<4;j++) stages[j]=OutputControl.filterCoefficients(hz,hp,enabled,family,order,j);
+        return stages;
+    }
+    Change eq(int i,int band,double hz,double q,double db,int type,boolean bypass) {
+        int p=eqPosition(i,band);
+        int[] values=eqValues(hz,q,db,type,bypass);
         byte[] data=state.settings.clone();
         ByteBuffer out=ByteBuffer.wrap(data);
         out.position(p+20);
@@ -130,10 +141,7 @@ final class PaEditor {
     }
     Change filter(int i,boolean hp,double hz,int family,int order,boolean enabled) {
         int p=filterPosition(i,hp);
-        if(!(hz>=5 && hz<=22000) || !OutputControl.supportedFilterType(family,order))
-            throw new IllegalArgumentException("Проверьте частоту 5–22000 Гц и порядок фильтра");
-        int[][] stages=new int[4][];
-        for(int j=0;j<4;j++) stages[j]=OutputControl.filterCoefficients(hz,hp,enabled,family,order,j);
+        int[][] stages=filterValues(hp,hz,family,order,enabled);
         byte[] data=state.settings.clone();
         ByteBuffer out=ByteBuffer.wrap(data);
         out.position(p+80);
@@ -200,6 +208,33 @@ final class PaEditor {
             if(match)return coefficients(normal.data,p,stages,true);
         }
         return normal;
+    }
+
+    // A stored bank is applied by the DSP as-is. Validate every Q24 word,
+    // including bypassed stages and bands unchanged from the current slot.
+    void checkCoefficients(int channel,int band,boolean highPass)throws IOException{
+        boolean eq=band>=0;
+        int p=eq?eqPosition(channel,band):filterPosition(channel,highPass);
+        int size=eq?20:80;
+        byte[] raw=state.settings;
+        if(raw[p+size]!=0&&raw[p+size]!=1)throw new IOException("Недопустимый статус фильтра PA");
+        int[][] words=eq?new int[][]{eqValues(state.eq(channel,band,0),state.eq(channel,band,1),
+                state.eq(channel,band,2),raw[p+21],raw[p+20]!=0)}
+            :filterValues(highPass,state.crossoverHz(channel,highPass),raw[p+81],raw[p+82],raw[p+80]==0);
+        ByteBuffer stored=ByteBuffer.wrap(raw,p,size);
+        boolean matches=true;
+        for(int[] stage:words){
+            PeqPreview.requireStableFeedback(stage);
+            for(int word:stage)matches &= stored.getInt()==word;
+        }
+        if(matches)return;
+        // Only try the importer's KADSP frequency rounding path on a mismatch.
+        Change normal=eq?eq(channel,band,state.eq(channel,band,0),state.eq(channel,band,1),
+                state.eq(channel,band,2),raw[p+21],raw[p+20]!=0)
+            :filter(channel,highPass,state.crossoverHz(channel,highPass),raw[p+81],raw[p+82],raw[p+80]==0);
+        Change verified=restoreBand(normal,raw,p,highPass);
+        for(int i=0;i<size;i++)if(verified.data[p+i]!=raw[p+i])
+            throw new IOException("Коэффициенты "+(eq?"EQ":highPass?"ФВЧ":"ФНЧ")+" не соответствуют параметрам PA, канал "+(channel+1));
     }
 
     // Prepare the entire recall before sending anything. Ignore the local title only.
