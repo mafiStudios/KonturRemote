@@ -173,6 +173,8 @@ public class MainActivity extends Activity implements FriendlyUi.PaletteOwner {
  private String[] presetNames;
  private volatile boolean closing;
 
+ // Keep previous stored choices: 0 seasonal, 1 light, 2 dark. Missing means follow Android.
+ private static final int FOLLOW_SYSTEM=3;
  private static final String APPEARANCE="appearance", THEME_MODE="themeMode", TABLET_MODE="tabletMode";
  private static final String START_WITH_PLAYER="startWithPlayer", PLAYER_STAY_AWAKE="playerStayAwake";
 
@@ -207,9 +209,10 @@ public class MainActivity extends Activity implements FriendlyUi.PaletteOwner {
  }
 
  @Override protected void attachBaseContext(Context base){
-  int mode=base.getSharedPreferences(APPEARANCE,MODE_PRIVATE).getInt(THEME_MODE,0);
+  int mode=base.getSharedPreferences(APPEARANCE,MODE_PRIVATE).getInt(THEME_MODE,FOLLOW_SYSTEM);
 
-  Configuration config=new Configuration(base.getResources().getConfiguration());
+  if(mode==FOLLOW_SYSTEM){super.attachBaseContext(base);return;}
+  Configuration config=new Configuration();
   config.uiMode=(config.uiMode&~Configuration.UI_MODE_NIGHT_MASK)|(mode==1?Configuration.UI_MODE_NIGHT_NO:Configuration.UI_MODE_NIGHT_YES);
   super.attachBaseContext(base.createConfigurationContext(config));
  }
@@ -411,8 +414,10 @@ public class MainActivity extends Activity implements FriendlyUi.PaletteOwner {
   }
   boolean restorePlayer=retained instanceof LastSession&&state!=null
    ?state.getBoolean("volumeOpen"):startWithPlayer();
-  if(interruptedWrite.isEmpty()&&(restorePlayer||RemoteWidget.OPEN_REMOTE.equals(getIntent().getAction())))
-   root.post(()->{if(!closing)openVolume();});
+  boolean resumePlayer=interruptedWrite.isEmpty()&&(restorePlayer||RemoteWidget.OPEN_REMOTE.equals(getIntent().getAction()));
+  Runnable next=()->{if(resumePlayer&&!closing)openVolume();};
+  if(firstAppearance())showAppearance(true,next);
+  else if(resumePlayer)root.post(next);
  }
 
  @Override protected void onNewIntent(Intent intent){
@@ -672,7 +677,7 @@ public class MainActivity extends Activity implements FriendlyUi.PaletteOwner {
 
  private void setTabletMode(boolean enabled){
   getSharedPreferences(APPEARANCE,MODE_PRIVATE).edit().putBoolean(TABLET_MODE,enabled).apply();
-  if(homeColumns!=null)layoutHomeColumns();
+  if(homeColumns!=null){layoutHomeColumns();applyHomeAppearance();}
  }
 
  private LinearLayout homeRoot;
@@ -684,7 +689,11 @@ public class MainActivity extends Activity implements FriendlyUi.PaletteOwner {
 
  @Override public FriendlyUi.Colors activePalette(){return colors!=null?colors:selectedPalette();}
  private FriendlyUi.Colors selectedPalette(){
-  int mode=getSharedPreferences(APPEARANCE,MODE_PRIVATE).getInt(THEME_MODE,0);
+  int mode=getSharedPreferences(APPEARANCE,MODE_PRIVATE).getInt(THEME_MODE,FOLLOW_SYSTEM);
+  if(mode==FOLLOW_SYSTEM){
+   int night=getApplicationContext().getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK;
+   mode=night==Configuration.UI_MODE_NIGHT_YES?2:1;
+  }
   return FriendlyUi.palette(mode,SeasonCalendar.current());
  }
  private void applyBars(android.view.Window window){
@@ -761,14 +770,34 @@ public class MainActivity extends Activity implements FriendlyUi.PaletteOwner {
   if(focused&&foreground)applyHomeAppearance();
  }
 
- private void showAppearance(){
+ private boolean firstAppearance(){
   SharedPreferences prefs=getSharedPreferences(APPEARANCE,MODE_PRIVATE);
-  int mode=prefs.getInt(THEME_MODE,0);
-  new android.app.AlertDialog.Builder(this).setTitle("Оформление")
-   .setSingleChoiceItems(new String[]{SeasonCalendar.label(SeasonCalendar.current()),"Светлое","Тёмное"},mode,(dialog,selected)->{
+  if(prefs.contains(THEME_MODE))return false;
+  try{
+   android.content.pm.PackageInfo info=getPackageManager().getPackageInfo(getPackageName(),0);
+   if(info.firstInstallTime==info.lastUpdateTime)return true;
+  }catch(android.content.pm.PackageManager.NameNotFoundException ignored){}
+  return false;
+ }
+
+ private void showAppearance(){showAppearance(false,null);}
+ private void showAppearance(boolean first,Runnable after){
+  SharedPreferences prefs=getSharedPreferences(APPEARANCE,MODE_PRIVATE);
+  int mode=prefs.getInt(THEME_MODE,FOLLOW_SYSTEM);
+  int[] modes={FOLLOW_SYSTEM,1,2,0};
+  int selected=mode==0?3:mode==1?1:mode==2?2:0;
+  android.app.AlertDialog.Builder picker=new android.app.AlertDialog.Builder(this)
+   .setTitle(first?"Какую тему включить?":"Оформление")
+   .setSingleChoiceItems(new String[]{"По умолчанию · как на телефоне","Светлая","Тёмная",
+      SeasonCalendar.label(SeasonCalendar.current())},selected,(dialog,index)->{
+    prefs.edit().putInt(THEME_MODE,modes[index]).apply();
     dialog.dismiss();
-    if(selected!=mode){prefs.edit().putInt(THEME_MODE,selected).apply();applyHomeAppearance();}
-   }).setNegativeButton("Закрыть",null).show();
+    applyHomeAppearance();
+    if(after!=null)after.run();
+   });
+  if(first)picker.setCancelable(false);
+  else picker.setNegativeButton("Закрыть",null);
+  picker.show();
  }
 
  private String diagnosticReport(){
@@ -840,7 +869,7 @@ public class MainActivity extends Activity implements FriendlyUi.PaletteOwner {
 
  @Override public void onConfigurationChanged(android.content.res.Configuration config){
   super.onConfigurationChanged(config);
-  if(homeColumns!=null)layoutHomeColumns();
+  if(homeColumns!=null){layoutHomeColumns();applyHomeAppearance();}
  }
 
  private void layoutHomeColumns(){

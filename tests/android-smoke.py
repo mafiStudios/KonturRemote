@@ -295,7 +295,7 @@ def run(directory):
     find('Kontur Remote')
     time.sleep(2)
 
-    appearance('Светлое')
+    appearance('Светлая')
     find('Подключи Контур')
     screenshot(directory, '01-home-light')
     # The widget only opens the pult in this first iteration; no background writes.
@@ -556,7 +556,7 @@ def run(directory):
     find('Копировать')
     screenshot(directory, '07-diagnostics-light')
     tap('Вернуться на главный экран', 'content-desc')
-    appearance('Тёмное')
+    appearance('Тёмная')
     find('Демо-режим')
     screenshot(directory, '04-home-dark')
     tap('Настроить каналы  ›')

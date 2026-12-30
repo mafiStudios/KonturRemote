@@ -119,6 +119,8 @@ jobs:
             [[ "$version" == 1.8.0 ]]
             grep -q "^package: name='local.kontur.remote' versionCode='75'" <<< "$metadata"
             cmp docs/branding/kontur_remote_approved.xml app/src/main/res/drawable/kontur_remote.xml
+            "$tools/apksigner" verify --print-certs previous/app/build/outputs/apk/debug/app-debug.apk > "$RUNNER_TEMP/previous-cert.txt"
+            diff <(grep 'certificate SHA-256 digest:' "$RUNNER_TEMP/previous-cert.txt") <(grep 'certificate SHA-256 digest:' "$RUNNER_TEMP/candidate-cert.txt")
             echo "RC180=1" >> "$GITHUB_ENV"
             echo "exportable=true" >> "$GITHUB_OUTPUT"
           elif [[ ! "$version" =~ ^1\.(6\.8|8\.0)([^0-9]|$) ]]; then
@@ -129,11 +131,11 @@ jobs:
         timeout-minutes: 38
         run: ANDROID_API=35 bash tests/android-candidate.sh
       - name: Test candidate on API 33
-        if: ${{ !cancelled() && env.TEST180 != '1' && steps.package.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         timeout-minutes: 24
         run: ANDROID_API=33 bash tests/android-candidate.sh
       - name: Test candidate on API 36
-        if: ${{ !cancelled() && env.TEST180 != '1' && steps.package.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         timeout-minutes: 24
         run: ANDROID_API=36 bash tests/android-candidate.sh
       - name: Save requested test APK

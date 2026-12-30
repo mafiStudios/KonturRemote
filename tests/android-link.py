@@ -31,7 +31,7 @@ def run(wide):
     ui.adb('shell','input','keyevent','82')
     ui.adb('shell','am','start','-W','-n','local.kontur.remote/.MainActivity')
     if wide:
-        ui.appearance('Тёмное')
+        ui.appearance('Тёмная')
     ui.tap('Попробовать демо · без процессора')
     ui.tap('PA8')
     ui.find('Демо-режим')

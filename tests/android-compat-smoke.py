@@ -62,11 +62,11 @@ def sample_frames(directory, theme):
 
 
 def check_appearances(model, expected, directory):
-    for theme, label in [('light','Светлое'),('dark','Тёмное'),('season',None)]:
+    for theme, label in [('light','Светлая'),('dark','Тёмная'),('season',None)]:
         smoke.tap('Назад','content-desc')
         smoke.tools_menu()
         smoke.tap('Оформление')
-        smoke.find('Светлое')
+        smoke.find('Светлая')
         if label is None:
             options = [n.get('text') for n in smoke.hierarchy().iter('node')
                        if n.get('text','').startswith('Сезонная')]

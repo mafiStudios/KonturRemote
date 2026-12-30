@@ -25,7 +25,7 @@ if os.environ.get('RC180') == '1':
     else:
         smoke.tools_menu()
         smoke.tap('Оформление')
-        if smoke.find('Светлое').get('checked') != 'true':
+        if smoke.find('Светлая').get('checked') != 'true':
             raise AssertionError('Explicit light appearance lost during update')
         smoke.tap('Закрыть')
         smoke.find('Подключиться')

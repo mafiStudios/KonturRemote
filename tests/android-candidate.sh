@@ -30,6 +30,7 @@ sha256sum -c "$RUNNER_TEMP/candidate.sha256"
 candidate="${CANDIDATE_APK:-app/build/outputs/apk/debug/app-debug.apk}"
 if [ "${PRESET_MENU_ONLY:-0}" = 1 ]; then
   timeout 120 adb install --no-streaming "$candidate"
+  python3 tests/android-first-theme.py
   if [ "${TEST_LINKS:-0}" = 1 ]; then
     python3 -u tests/android-link.py
   else
@@ -44,6 +45,8 @@ fi
 timeout 120 adb install -r --no-streaming "$candidate"
 if [ "$ANDROID_API" = 35 ]; then
   python3 tests/android-upgrade.py verify
+else
+  python3 tests/android-first-theme.py
 fi
 if [ "$ANDROID_API" = 36 ]; then
   python3 tests/android-cancel-smoke.py
