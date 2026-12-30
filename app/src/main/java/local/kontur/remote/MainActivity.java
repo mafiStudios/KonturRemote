@@ -399,7 +399,7 @@ public class MainActivity extends Activity implements FriendlyUi.PaletteOwner {
     DeviceTarget target=meters->connection(address,meters);
     if(c8Connected)c8Target=target;else settingsTarget=target;
    }
-   if(settings!=null){status.setText(c8Connected?"C8 подключён · настройки считаны":demo==null?"Настройки считаны. Можно менять звук.":"Можно пробовать настройки и следить за уровнем тестового сигнала.");setPresetControls(true);}
+   if(settings!=null){status.setText(demo!=null?demoStatus():c8Connected?"C8 подключён · настройки считаны":"Настройки считаны. Можно менять звук.");setPresetControls(true);}
   }
   try{if(demo!=null){Backup.load(backupFolder(true));original.setEnabled(true);}}catch(IOException ignored){}
   options.setOnClickListener(v->showTools(options));
@@ -2594,6 +2594,8 @@ public class MainActivity extends Activity implements FriendlyUi.PaletteOwner {
   loadDemo();
  }
 
+ private String demoStatus(){return (c8Connected?"C8":"A8")+" · Демо · без аппаратной прошивки";}
+
  private void loadDemo(){
   DeviceTarget target=settingsTarget;
   setPresetControls(false);
@@ -2617,7 +2619,7 @@ public class MainActivity extends Activity implements FriendlyUi.PaletteOwner {
      settings=result;
      presetNames=names;
      original.setEnabled(originalAvailable);
-     status.setText((c8Connected?"C8":"A8")+" · Демо · без аппаратной прошивки");
+     status.setText(demoStatus());
      setPresetControls(true);
     });
    }catch(IOException error){

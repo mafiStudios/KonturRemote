@@ -201,13 +201,17 @@ def run(directory, landscape=False):
         smoke.scroll_to('Усиление, дБ')
         smoke.screenshot(directory,f'{model}-settings')
         if rc35 and (model=='A8' and not landscape or model=='PA8' and landscape):
-            smoke.tap('Полоса включена','content-desc',scroll=True)
+            # Full controls are 36 px high on the 160 dpi head unit.
+            def eq_tap(label,prop='text',down=True):
+                node=smoke.scroll_to(label,prop,down=down,min_height=30 if landscape else 45)
+                smoke.adb('shell','input','tap',*map(str,smoke.bounds(node)))
+            eq_tap('Полоса включена','content-desc')
             smoke.find('Полоса выключена','content-desc')
-            smoke.tap('Выключить EQ',scroll=False)
+            eq_tap('Выключить EQ',down=False)
             smoke.find('Включить EQ')
             smoke.tap('Включить EQ')
             smoke.find('Выключить EQ')
-            smoke.scroll_to('Полоса выключена','content-desc')
+            smoke.scroll_to('Полоса выключена','content-desc',min_height=30 if landscape else 45)
             smoke.screenshot(directory,model+'-eq-restore')
             smoke.tap('Полоса выключена','content-desc')
             smoke.find('Полоса включена','content-desc')

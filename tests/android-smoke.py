@@ -58,7 +58,7 @@ def rectangle(node):
     return (x1, y1, x2, y2) if x1 < x2 and y1 < y2 else None
 
 
-def scroll_to(value, prop='text', down=True):
+def scroll_to(value, prop='text', down=True, min_height=45):
     for attempt in range(4):
         screen = hierarchy()
         scroll = next((node for node in screen.iter('node') if node.get('class') == 'android.widget.ScrollView'
@@ -68,7 +68,7 @@ def scroll_to(value, prop='text', down=True):
         x1, y1, x2, y2 = rectangle(scroll)
         for node in screen.iter('node'):
             rect = rectangle(node)
-            if node.get(prop, '').casefold() == value.casefold() and rect and rect[3] - rect[1] >= 45:
+            if node.get(prop, '').casefold() == value.casefold() and rect and rect[3] - rect[1] >= min_height:
                 return node
         if attempt == 3:
             break
